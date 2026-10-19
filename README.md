@@ -2,9 +2,9 @@
 
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
-Status: phase V2 (`github-slice`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its derive macros (`crates/cylinder-core-macros`) and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, and `cy gc` / `cy doctor`.
-Secrets, project policy, Linux privilege separation and protocol plugins come in later phases.
+Status: phases V2 (`github-slice`) and V4 (`core-rest`).
+The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`) and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, and `cy gc` / `cy doctor` / `cy policy status|check|accept`.
+Secrets, Linux privilege separation and protocol plugins come in later phases.
 
 ## Build
 
@@ -16,7 +16,7 @@ cargo run -- --help
 ```
 
 With nix, `nix build` builds `cy` with the same pinned toolchain and runs the test suite.
-`cy` keeps its state in `$CYLINDER_STATE_DIR`, else `$XDG_STATE_HOME/cylinder`, else `~/.local/state/cylinder`, and reads its config from `$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`.
+`cy` keeps its state in `$CYLINDER_STATE_DIR`, else `$XDG_STATE_HOME/cylinder`, else `~/.local/state/cylinder`, and reads its config from `$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`: `cylinder.toml` (`box`, `[identity]`, `[grants]`, `[profiles.*]`, `[kernel]`, `[plugins.*]`, `[projects."owner/repo"] url`, `[[label]]`) and `policy.toml` (`[[rule]]`).
 
 ## Set up a box
 
@@ -75,6 +75,10 @@ Limits that are true today:
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 
 Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` ends the grant when the worker exits, and a killed wrapper is noticed by the next `cy gc` (run it at boot) or any other non-hot `cy` command.
+
+## Project policy
+
+A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs the owner's passphrase at a terminal).
 
 ## Development
 

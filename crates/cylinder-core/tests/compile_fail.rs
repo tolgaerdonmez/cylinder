@@ -1,4 +1,5 @@
-//! plugin-runtime: using an event in the wrong mode fails to compile.
+//! plugin-runtime and service-macros: wrong event modes and misused `inject` attributes fail to
+//! compile.
 
 #[test]
 fn wrong_event_modes_fail_to_compile() {

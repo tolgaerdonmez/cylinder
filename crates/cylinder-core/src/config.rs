@@ -72,7 +72,7 @@ impl std::fmt::Debug for ConfigSet {
     }
 }
 
-fn merge(into: &mut toml::Table, from: &toml::Table) {
+pub(crate) fn merge(into: &mut toml::Table, from: &toml::Table) {
     for (key, value) in from {
         match (into.get_mut(key), value) {
             (Some(toml::Value::Table(a)), toml::Value::Table(b)) => merge(a, b),
@@ -253,6 +253,35 @@ impl ConfigSet {
         Ok(out)
     }
 
+    /// This set with one more layer, of highest precedence, holding `config` under
+    /// `[plugins.<plugin>.config]` and labelled `file`.
+    fn with_plugin_config(
+        &self,
+        file: &str,
+        plugin: &str,
+        config: &toml::Table,
+    ) -> Result<Self, ConfigError> {
+        let mut entry = toml::Table::new();
+        entry.insert("config".to_owned(), toml::Value::Table(config.clone()));
+        let mut plugins = toml::Table::new();
+        plugins.insert(plugin.to_owned(), toml::Value::Table(entry));
+        let mut root = toml::Table::new();
+        root.insert("plugins".to_owned(), toml::Value::Table(plugins));
+        let text = toml::to_string(&root).map_err(|e| ConfigError {
+            file: Some(file.to_owned()),
+            line: None,
+            path: format!("plugins.{plugin}.config"),
+            message: e.to_string(),
+        })?;
+        let mut sources: Vec<(String, String)> = self
+            .layers
+            .iter()
+            .map(|l| (l.file.clone(), l.text.clone()))
+            .collect();
+        sources.push((file.to_owned(), text));
+        Self::from_sources(&sources)
+    }
+
     fn file_defining(&self, path: &[&str]) -> Option<String> {
         self.layers.iter().rev().find_map(|layer| {
             let mut table = &layer.table;
@@ -325,12 +354,20 @@ impl Catalog {
         serde_json::to_value(schemars::schema_for!(T)).unwrap_or_default()
     }
 
-    /// Validates every enabled plugin's config, then loads them in name order.
+    /// The names of the plugins in the catalog, sorted.
+    #[must_use]
+    pub fn names(&self) -> Vec<&'static str> {
+        self.entries.keys().copied().collect()
+    }
+
+    /// Validates every enabled plugin's config, then loads them in name order into `ctx`'s scope.
+    /// Config intercepted by `ctx` (see [`Ctx::intercept`]) is merged over the set's config as
+    /// the highest-precedence layer, labelled `intercept <plugin>`.
     /// Nothing starts if any config is invalid or names an unknown plugin.
     ///
     /// # Errors
     ///
-    /// The first invalid or unknown entry, located by file and line.
+    /// The first invalid or unknown entry, located by file (or intercept) and line.
     pub async fn load(&self, ctx: &Ctx, set: &ConfigSet) -> Result<Vec<FiberHandle>, ConfigError> {
         for (name, entry) in &self.entries {
             ctx.shared_declare(name, &entry.provides);
@@ -346,7 +383,15 @@ impl Catalog {
                 });
             };
             if enabled {
-                specs.push((entry.build)(set)?);
+                let spec = match ctx.intercepted(&name) {
+                    Some(config) => (entry.build)(&set.with_plugin_config(
+                        &format!("intercept {name}"),
+                        &name,
+                        &config,
+                    )?)?,
+                    None => (entry.build)(set)?,
+                };
+                specs.push(spec);
             }
         }
         let mut handles = Vec::new();

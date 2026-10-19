@@ -5,7 +5,7 @@
 //! start, so dependency waiting is deterministic.
 
 use std::any::{Any, TypeId};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,7 +25,8 @@ pub struct ScopeId(usize);
 pub struct FiberId(usize);
 
 /// The lifecycle state of a fiber.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FiberState {
     /// Waiting for required services.
     Pending,
@@ -61,8 +62,22 @@ struct Slot {
 
 struct ScopeData {
     parent: Option<ScopeId>,
+    label: String,
     isolated: HashSet<String>,
     services: HashMap<String, Slot>,
+    intercepts: BTreeMap<String, toml::Table>,
+}
+
+impl ScopeData {
+    fn child(parent: ScopeId, label: String, isolated: &[&str]) -> Self {
+        Self {
+            parent: Some(parent),
+            label,
+            isolated: isolated.iter().map(|s| (*s).to_owned()).collect(),
+            services: HashMap::new(),
+            intercepts: BTreeMap::new(),
+        }
+    }
 }
 
 struct EffectEntry {
@@ -123,6 +138,16 @@ impl State {
                 None => return scope,
             }
         }
+    }
+
+    fn path(&self, mut scope: ScopeId) -> String {
+        let mut labels = vec![self.scopes[scope.0].label.as_str()];
+        while let Some(parent) = self.scopes[scope.0].parent {
+            labels.push(self.scopes[parent.0].label.as_str());
+            scope = parent;
+        }
+        labels.reverse();
+        labels.join(" > ")
     }
 
     fn has(&self, scope: ScopeId, name: &str) -> bool {
@@ -195,8 +220,10 @@ impl Runtime {
         let state = State {
             scopes: vec![ScopeData {
                 parent: None,
+                label: "root".to_owned(),
                 isolated: HashSet::new(),
                 services: HashMap::new(),
+                intercepts: BTreeMap::new(),
             }],
             fibers: vec![FiberData {
                 name: "root".to_owned(),
@@ -253,7 +280,8 @@ impl Runtime {
         dispose_fiber(&self.shared, FiberId(0), Final::Disposed).await;
     }
 
-    /// A snapshot of every fiber's state, waits, effects and failures, plus dependency cycles.
+    /// A snapshot of every fiber's state, scope, waits, effects and failures, every scope's
+    /// services, and dependency cycles.
     #[must_use]
     pub fn diagnostics(&self) -> Diagnostics {
         let state = self.shared.lock();
@@ -261,21 +289,55 @@ impl Runtime {
             .fibers
             .iter()
             .enumerate()
-            .map(|(i, f)| FiberReport {
-                name: f.name.clone(),
-                state: f.state,
-                waiting_for: if f.state == FiberState::Pending {
+            .map(|(i, f)| {
+                let waiting_for = if f.state == FiberState::Pending {
                     state.missing(FiberId(i))
                 } else {
                     Vec::new()
-                },
-                effects: f.effects.iter().map(|e| e.label.clone()).collect(),
-                failures: f.failures.clone(),
-                error: f.error.clone(),
+                };
+                FiberReport {
+                    name: f.name.clone(),
+                    state: f.state,
+                    scope: state.path(f.scope),
+                    missing: waiting_for
+                        .iter()
+                        .map(|name| MissingService {
+                            name: name.clone(),
+                            candidates: state.candidates(name, &f.name),
+                        })
+                        .collect(),
+                    waiting_for,
+                    effects: f.effects.iter().map(|e| e.label.clone()).collect(),
+                    failures: f.failures.clone(),
+                    error: f.error.clone(),
+                }
+            })
+            .collect();
+        let scopes = (0..state.scopes.len())
+            .map(|i| {
+                let scope = &state.scopes[i];
+                let mut isolated: Vec<String> = scope.isolated.iter().cloned().collect();
+                isolated.sort();
+                let mut services: Vec<ServiceReport> = scope
+                    .services
+                    .iter()
+                    .map(|(name, slot)| ServiceReport {
+                        name: name.clone(),
+                        provider: state.fibers[slot.owner.0].name.clone(),
+                    })
+                    .collect();
+                services.sort_by(|a, b| a.name.cmp(&b.name));
+                ScopeReport {
+                    path: state.path(ScopeId(i)),
+                    isolated,
+                    services,
+                    intercepts: scope.intercepts.keys().cloned().collect(),
+                }
             })
             .collect();
         Diagnostics {
             fibers,
+            scopes,
             cycles: cycles(&state),
             emit_failures: state.emit_failures.clone(),
         }
@@ -283,14 +345,18 @@ impl Runtime {
 }
 
 /// One fiber in [`Diagnostics`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct FiberReport {
-    /// The plugin name.
+    /// The plugin (or scope) name.
     pub name: String,
     /// Its state.
     pub state: FiberState,
+    /// The path of labels from the root scope to the fiber's scope, joined by ` > `.
+    pub scope: String,
     /// Required services it waits for (pending fibers only).
     pub waiting_for: Vec<String>,
+    /// The same services with the plugins known to provide each.
+    pub missing: Vec<MissingService>,
     /// Labels of its live effects, in registration order.
     pub effects: Vec<String>,
     /// Disposer failures and panics recorded while unloading.
@@ -299,11 +365,35 @@ pub struct FiberReport {
     pub error: Option<String>,
 }
 
+/// A provided service in a [`ScopeReport`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ServiceReport {
+    /// The service name.
+    pub name: String,
+    /// The plugin (fiber) that provided it.
+    pub provider: String,
+}
+
+/// One scope in [`Diagnostics`].
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ScopeReport {
+    /// The path of labels from the root scope, joined by ` > `.
+    pub path: String,
+    /// The service names isolated in it, sorted.
+    pub isolated: Vec<String>,
+    /// The services stored in it, sorted by name.
+    pub services: Vec<ServiceReport>,
+    /// The plugins whose config it intercepts.
+    pub intercepts: Vec<String>,
+}
+
 /// Runtime diagnostics.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct Diagnostics {
     /// Every fiber, in creation order.
     pub fibers: Vec<FiberReport>,
+    /// Every scope, in creation order (the root first).
+    pub scopes: Vec<ScopeReport>,
     /// Dependency cycles among pending fibers, as service names, first name repeated at the end.
     pub cycles: Vec<Vec<String>>,
     /// Errors isolated from `emit` listeners.
@@ -315,6 +405,12 @@ impl Diagnostics {
     #[must_use]
     pub fn fiber(&self, name: &str) -> Option<&FiberReport> {
         self.fibers.iter().find(|f| f.name == name)
+    }
+
+    /// The report of the first scope whose path is `path`.
+    #[must_use]
+    pub fn scope(&self, path: &str) -> Option<&ScopeReport> {
+        self.scopes.iter().find(|s| s.path == path)
     }
 }
 
@@ -390,20 +486,104 @@ impl Ctx {
 
     /// A child scope in which `names` are isolated: services with those names provided inside it
     /// stay inside it. Other names still resolve to the shared registry.
+    ///
+    /// The child scope shares this context's fiber; use [`Ctx::scope`] for a scope with its own
+    /// lifetime.
     #[must_use]
     pub fn isolate(&self, names: &[&str]) -> Ctx {
         let mut state = self.shared.lock();
-        state.scopes.push(ScopeData {
-            parent: Some(self.scope),
-            isolated: names.iter().map(|s| (*s).to_owned()).collect(),
-            services: HashMap::new(),
-        });
+        state
+            .scopes
+            .push(ScopeData::child(self.scope, "isolate".to_owned(), names));
         let scope = ScopeId(state.scopes.len() - 1);
         Ctx {
             shared: self.shared.clone(),
             scope,
             fiber: self.fiber,
         }
+    }
+
+    /// Opens a child scope named `label` in which `names` are isolated, owned by a new fiber of
+    /// the same name.
+    ///
+    /// Plugins loaded, services provided and effects registered through the scope's context
+    /// belong to that fiber, so disposing the scope tears them all down in reverse order. The
+    /// scope is itself an effect of this fiber: disposing this fiber disposes the scope.
+    #[must_use]
+    pub fn scope(&self, label: &str, names: &[&str]) -> ScopeHandle {
+        let (scope, fiber) = {
+            let mut state = self.shared.lock();
+            state
+                .scopes
+                .push(ScopeData::child(self.scope, label.to_owned(), names));
+            let scope = ScopeId(state.scopes.len() - 1);
+            state.fibers.push(FiberData {
+                name: label.to_owned(),
+                scope,
+                state: FiberState::Active,
+                spec: None,
+                effects: Vec::new(),
+                failures: Vec::new(),
+                error: None,
+            });
+            (scope, FiberId(state.fibers.len() - 1))
+        };
+        let shared = self.shared.clone();
+        self.add_disposer(
+            &format!("scope {label}"),
+            Disposer::new(move || async move {
+                dispose_fiber(&shared, fiber, Final::Disposed).await;
+                Ok(())
+            }),
+        );
+        ScopeHandle {
+            ctx: Ctx {
+                shared: self.shared.clone(),
+                scope,
+                fiber,
+            },
+        }
+    }
+
+    /// A child context whose plugins named `plugin` get `config` merged over their configured
+    /// `[plugins.<plugin>.config]` when loaded through [`crate::Catalog::load`] (innermost
+    /// intercept wins). Only config is intercepted, never whether a plugin is enabled.
+    #[must_use]
+    pub fn intercept(&self, plugin: &str, config: toml::Table) -> Ctx {
+        let mut state = self.shared.lock();
+        let mut data = ScopeData::child(self.scope, format!("intercept {plugin}"), &[]);
+        data.intercepts.insert(plugin.to_owned(), config);
+        state.scopes.push(data);
+        let scope = ScopeId(state.scopes.len() - 1);
+        Ctx {
+            shared: self.shared.clone(),
+            scope,
+            fiber: self.fiber,
+        }
+    }
+
+    /// The config overrides for `plugin` visible from this context, merged from the outermost
+    /// intercept inwards; `None` when nothing intercepts it.
+    #[must_use]
+    pub fn intercepted(&self, plugin: &str) -> Option<toml::Table> {
+        let state = self.shared.lock();
+        let mut chain = vec![self.scope];
+        while let Some(parent) = state.scopes[chain[chain.len() - 1].0].parent {
+            chain.push(parent);
+        }
+        let mut merged: Option<toml::Table> = None;
+        for scope in chain.into_iter().rev() {
+            if let Some(table) = state.scopes[scope.0].intercepts.get(plugin) {
+                crate::config::merge(merged.get_or_insert_with(toml::Table::new), table);
+            }
+        }
+        merged
+    }
+
+    /// The path of scope labels from the root to this context's scope, joined by ` > `.
+    #[must_use]
+    pub fn scope_path(&self) -> String {
+        self.shared.lock().path(self.scope)
     }
 
     /// The service under `key`, if provided and of that type.
@@ -545,6 +725,42 @@ impl Ctx {
             shared: self.shared.clone(),
             id,
         }
+    }
+}
+
+/// A handle to a scope opened with [`Ctx::scope`].
+#[derive(Clone)]
+pub struct ScopeHandle {
+    ctx: Ctx,
+}
+
+impl std::fmt::Debug for ScopeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScopeHandle")
+            .field("path", &self.ctx.scope_path())
+            .field("state", &self.state())
+            .finish()
+    }
+}
+
+impl ScopeHandle {
+    /// The scope's context: its scope and its owning fiber.
+    #[must_use]
+    pub fn ctx(&self) -> Ctx {
+        self.ctx.clone()
+    }
+
+    /// The owning fiber's state: `Active` until disposed.
+    #[must_use]
+    pub fn state(&self) -> FiberState {
+        self.ctx.shared.lock().fibers[self.ctx.fiber.0].state
+    }
+
+    /// Tears down everything the scope owns, in reverse order. Loading into a disposed scope is a
+    /// bug: nothing would ever tear it down.
+    pub async fn dispose(&self) {
+        dispose_fiber(&self.ctx.shared, self.ctx.fiber, Final::Disposed).await;
+        settle(&self.ctx.shared).await;
     }
 }
 

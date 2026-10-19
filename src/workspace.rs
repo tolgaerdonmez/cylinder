@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use crate::app::App;
 use crate::fsutil;
-use crate::host::NoConfig;
 use crate::output::{CyError, CyResult};
+use crate::plugins::NoConfig;
 
 /// The journaled removal of a grant's workspace, token cache and run lock.
 pub struct GrantFiles;

@@ -57,6 +57,33 @@ pub trait Service: Send + Sync + 'static {
     }
 }
 
+/// Declares a service type's registry name and a `Ctx` accessor for it.
+///
+/// `service!(pub dyn Greeter => "greeter", GreeterExt::greeter)` implements [`Service`] for
+/// `dyn Greeter` with the name `greeter` and generates `pub trait GreeterExt` with
+/// `fn greeter(&self) -> Option<Arc<dyn Greeter>>`, implemented for [`Ctx`]: bring the trait into
+/// scope and call `ctx.greeter()`.
+#[macro_export]
+macro_rules! service {
+    ($vis:vis $ty:ty => $name:literal, $ext:ident :: $method:ident) => {
+        impl $crate::Service for $ty {
+            const NAME: &'static str = $name;
+        }
+
+        #[doc = concat!("Access to the `", $name, "` service.")]
+        $vis trait $ext {
+            #[doc = concat!("The `", $name, "` service visible from this context, if provided.")]
+            fn $method(&self) -> ::std::option::Option<::std::sync::Arc<$ty>>;
+        }
+
+        impl $ext for $crate::Ctx {
+            fn $method(&self) -> ::std::option::Option<::std::sync::Arc<$ty>> {
+                self.service::<$ty>()
+            }
+        }
+    };
+}
+
 /// One dependency of a plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requirement {

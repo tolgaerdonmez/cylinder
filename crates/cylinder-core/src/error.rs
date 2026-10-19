@@ -6,7 +6,7 @@ use std::fmt;
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A service a pending plugin waits for, and the plugins known to provide it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MissingService {
     /// The service name.
     pub name: String,

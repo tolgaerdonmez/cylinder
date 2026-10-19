@@ -21,6 +21,7 @@
 //! accounts = { ada = 1234 }
 //! ```
 //!
+//! The kernel, plugin, project and label settings are read by [`Owner`] (see [`crate::policy`]).
 //! Values are plain data; nothing is expanded or executed. Errors name the file and line.
 
 use std::collections::BTreeMap;
@@ -33,6 +34,7 @@ use serde::de::DeserializeOwned;
 
 use crate::clock::{DAY, HOUR, parse_duration};
 use crate::output::CyError;
+use crate::policy::Owner;
 
 /// The owner config file name.
 pub const CONFIG_FILE: &str = "cylinder.toml";
@@ -102,8 +104,13 @@ struct Top {
     profiles: BTreeMap<String, Profile>,
     #[serde(default)]
     kernel: Option<KernelConfig>,
+    // Read by `Owner`.
     #[serde(default)]
     plugins: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    projects: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    label: Option<serde::de::IgnoredAny>,
 }
 
 /// The loaded owner configuration.
@@ -124,8 +131,10 @@ pub struct Config {
     pub profiles: BTreeMap<String, Profile>,
     /// `[kernel]`.
     pub kernel: KernelConfig,
-    /// The owner rule layer from `policy.toml`.
+    /// The owner rule layer from `policy.toml`, with the `[[label]]` entries.
     pub policy: RuleSet,
+    /// The kernel, plugin, project and label settings and the owner rules.
+    pub owner: Owner,
 }
 
 fn located(e: &ConfigError) -> CyError {
@@ -165,19 +174,8 @@ impl Config {
         let file = dir.join(CONFIG_FILE);
         let set = ConfigSet::from_files(&[file.as_path()]).map_err(|e| located(&e))?;
         let top: Top = set.get("").map_err(|e| located(&e))?;
-        let policy_path = dir.join(POLICY_FILE);
-        let policy = match std::fs::read_to_string(&policy_path) {
-            Ok(text) => RuleSet::from_toml(&policy_path.display().to_string(), &text)
-                .map_err(|e| located(&e))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => RuleSet::default(),
-            Err(e) => {
-                return Err(CyError::new(
-                    "config.unreadable",
-                    format!("{}: {e}", policy_path.display()),
-                ));
-            }
-        };
-        let _ = top.plugins;
+        let owner = Owner::load(Some(dir)).map_err(|e| located(&e))?;
+        let _ = (top.plugins, top.projects, top.label);
         Ok(Self {
             dir: dir.to_path_buf(),
             set,
@@ -187,7 +185,8 @@ impl Config {
             grants: top.grants,
             profiles: top.profiles,
             kernel: top.kernel.unwrap_or_default(),
-            policy,
+            policy: owner.rules.clone(),
+            owner,
         })
     }
 

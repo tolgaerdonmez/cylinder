@@ -33,9 +33,9 @@ rustPlatform.buildRustPackage {
   # Install only `cy`; test the whole workspace.
   cargoBuildFlags = [ "--package" "cylinder" ];
   cargoTestFlags = [ "--workspace" ];
-
-  # The tests run a fake GitHub on 127.0.0.1 and drive git (http-backend), openssl (test App
-  # keys) and ssh-keygen (agent signing); rustls needs a CA store in the sandbox.
+  # The tests run a fake GitHub on 127.0.0.1 and drive git (http-backend, and the project-policy
+  # tests' local repositories), openssl (test App keys) and ssh-keygen (agent signing); rustls
+  # needs a CA store in the sandbox.
   nativeCheckInputs = [
     cacert
     git
