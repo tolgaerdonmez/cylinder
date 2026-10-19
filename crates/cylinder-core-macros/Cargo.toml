@@ -1,0 +1,18 @@
+[package]
+name = "cylinder-core-macros"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Derive macros for cylinder-core"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[lints]
+workspace = true

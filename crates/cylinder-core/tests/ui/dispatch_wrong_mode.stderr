@@ -1,0 +1,16 @@
+error[E0271]: type mismatch resolving `<Decide as Event>::Mode == Parallel`
+  --> tests/ui/dispatch_wrong_mode.rs:14:33
+   |
+14 |     let _ = rt.ctx().parallel::<Decide>(1);
+   |                                 ^^^^^^ type mismatch resolving `<Decide as Event>::Mode == Parallel`
+   |
+note: expected this to be `Parallel`
+  --> tests/ui/dispatch_wrong_mode.rs:8:17
+   |
+ 8 |     type Mode = mode::Waterfall;
+   |                 ^^^^^^^^^^^^^^^
+note: required by a bound in `event::<impl Ctx>::parallel`
+  --> src/event.rs
+   |
+   |     pub async fn parallel<E: Event<Mode = mode::Parallel>>(&self, args: E::Args) -> Result<()> {
+   |                                    ^^^^^^^^^^^^^^^^^^^^^ required by this bound in `event::<impl Ctx>::parallel`
