@@ -111,10 +111,10 @@ fn absolute(dir: &Path) -> PathBuf {
 
 /// The fixed roots compensators may derive targets from.
 #[must_use]
-pub fn roots(dir: &Path) -> Roots {
+pub fn roots(dir: &Path, workspaces: &Path) -> Roots {
     let dir = absolute(dir);
     Roots::new()
-        .with("workspaces", absolute(&workspace_root(&dir)))
+        .with("workspaces", absolute(workspaces))
         .with("tokens", dir.join("tokens"))
         .with("run", dir.join("run"))
 }
@@ -125,15 +125,36 @@ pub fn exists(dir: &Path) -> bool {
     dir.join(DB_FILE).exists()
 }
 
-/// Opens (creating with mode 0700 if needed) the state directory's journal and cylinder's tables.
+/// Opens (creating with mode 0700 if needed) the state directory's journal and cylinder's tables,
+/// with workspaces in their default place.
 ///
 /// # Errors
 ///
 /// The directory cannot be created, the database cannot be opened, or cylinder's tables are
 /// newer than this build.
 pub fn open(dir: &Path) -> Result<Arc<Journal>, String> {
+    open_with(dir, &workspace_root(dir))
+}
+
+/// [`open`] with workspaces under `workspaces`.
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> {
     crate::fsutil::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let store = Store::open(&dir.join(DB_FILE)).map_err(|e| e.to_string())?;
+    let ready: Option<String> = store
+        .read(|conn| {
+            Ok(conn
+                .query_row("SELECT value FROM app_meta WHERE key = 'schema'", [], |r| r.get(0))
+                .optional()
+                .unwrap_or(None))
+        })
+        .map_err(|e| e.to_string())?;
+    if ready.as_deref() == Some("1") {
+        return Ok(Arc::new(Journal::new(Arc::new(store), roots(dir, workspaces))));
+    }
     store
         .write(|tx| {
             let conn = tx.conn();
@@ -166,5 +187,5 @@ pub fn open(dir: &Path) -> Result<Arc<Journal>, String> {
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-    Ok(Arc::new(Journal::new(Arc::new(store), roots(dir))))
+    Ok(Arc::new(Journal::new(Arc::new(store), roots(dir, workspaces))))
 }

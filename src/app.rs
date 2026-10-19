@@ -72,7 +72,8 @@ impl App {
         if let Some(j) = self.journal.get() {
             return Ok(j.clone());
         }
-        let j = state::open(&self.state_dir).map_err(|e| CyError::new("state.open", e))?;
+        let j = state::open_with(&self.state_dir, &self.workspace_root())
+            .map_err(|e| CyError::new("state.open", e))?;
         Ok(self.journal.get_or_init(|| j).clone())
     }
 
@@ -132,9 +133,19 @@ impl App {
         self.state_dir.join("tokens").join(grant)
     }
 
+    /// Where workspaces live: `[workspace] root`, else the platform default.
+    #[must_use]
+    pub fn workspace_root(&self) -> PathBuf {
+        self.config
+            .workspace
+            .root
+            .clone()
+            .unwrap_or_else(|| state::workspace_root(&self.state_dir))
+    }
+
     /// The workspace directory of a grant.
     #[must_use]
     pub fn workspace_dir(&self, grant: &str) -> PathBuf {
-        state::workspace_root(&self.state_dir).join(grant)
+        self.workspace_root().join(grant)
     }
 }

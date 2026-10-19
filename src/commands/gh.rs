@@ -109,7 +109,7 @@ pub fn resolve_owner(grant: &Grant, args: &[String], cwd_repo: Option<String>) -
 /// The real `gh`: the first on `PATH` that is not a workspace shim.
 #[must_use]
 pub fn real_gh(app: &App) -> Option<PathBuf> {
-    let root = crate::state::workspace_root(&app.state_dir);
+    let root = app.workspace_root();
     let root = std::fs::canonicalize(&root).unwrap_or(root);
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|d| d.join("gh"))

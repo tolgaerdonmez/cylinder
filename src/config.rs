@@ -57,6 +57,8 @@ pub struct Identity {
 pub struct WorkspaceConfig {
     /// The stable path workspaces use to run `cy`.
     pub cy: Option<PathBuf>,
+    /// Where workspaces are created (default: `$XDG_RUNTIME_DIR` on Linux, `$TMPDIR` on macOS).
+    pub root: Option<PathBuf>,
 }
 
 /// `[grants]`.
