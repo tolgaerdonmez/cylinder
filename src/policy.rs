@@ -38,7 +38,8 @@ pub const OWNER_POLICY: &str = "policy.toml";
 pub const BUILTIN_LABEL: &str = "built-in cylinder.toml";
 /// The built-in config layer: the first-party plugins enabled by default.
 pub const BUILTIN_CONFIG: &str = "[plugins.github-app]\n[plugins.policy-layers]\n\
-                                  [plugins.project-git]\n[plugins.workspace-fs]\n";
+                                  [plugins.project-git]\n[plugins.secrets-sops]\n\
+                                  [plugins.workspace-fs]\n";
 
 /// An owner `[projects."owner/repo"]` entry.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

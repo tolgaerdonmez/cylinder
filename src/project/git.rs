@@ -241,4 +241,26 @@ impl ProjectSource for GitSource {
         let result = self.resolve_sync(project, offline);
         Box::pin(async move { result })
     }
+
+    fn file(
+        &self,
+        project: &ProjectId,
+        commit: &str,
+        path: &str,
+    ) -> BoxFuture<'static, Result<Option<String>, String>> {
+        let dir = self.repo_dir(project);
+        let result = if !super::readable_path(path) {
+            Err(format!(
+                "refusing to read `{path}`: not a plain path under .cylinder/"
+            ))
+        } else if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            Err(format!("refusing to read at `{commit}`: not a commit id"))
+        } else if !dir.join("HEAD").exists() {
+            Err(format!("{project} was never fetched"))
+        } else {
+            Self::file(&dir, commit, path)
+        };
+        Box::pin(async move { result })
+    }
 }

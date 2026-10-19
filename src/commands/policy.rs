@@ -1,4 +1,4 @@
-//! `cy policy status|check|accept` and the plugin and project sections of `cy doctor`.
+//! `cy policy status|check|accept` and the plugin, project and secrets sections of `cy doctor`.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -19,6 +19,7 @@ use crate::policy::{Owner, ProjectView};
 use crate::project::acceptance;
 use crate::project::{MANIFEST_FILE, POLICY_FILE, ProjectId, ProjectInputs};
 use crate::scope::ProjectScope;
+use crate::secret_cli::{self, DoctorSecrets};
 
 fn policy_error(message: impl Into<String>) -> CyError {
     CyError::new("policy.error", message)
@@ -79,11 +80,12 @@ pub struct Extra {
     config_error: Option<String>,
     plugins: Vec<PluginOut>,
     projects: Vec<ProjectOut>,
+    secrets: DoctorSecrets,
 }
 
 impl Extra {
-    /// Whether the config is valid, no plugin failed or stopped and no project policy is
-    /// malformed. A plugin waiting for a service (such as `github-app` before the box is set up)
+    /// Whether the config is valid, no plugin failed or stopped, no project policy is
+    /// malformed and this box's secrets identity (if any) is usable. A plugin waiting for a service (such as `github-app` before the box is set up)
     /// is reported without making the report unhealthy.
     #[must_use]
     pub fn healthy(&self) -> bool {
@@ -96,6 +98,7 @@ impl Extra {
                 .projects
                 .iter()
                 .all(|p| p.state != ProjectState::Malformed)
+            && self.secrets.identity_problem.is_none()
     }
 
     /// The JSON fields `cy doctor` adds.
@@ -105,6 +108,7 @@ impl Extra {
             "config_error": self.config_error,
             "plugins": self.plugins,
             "projects": self.projects,
+            "secrets": self.secrets,
         })
     }
 
@@ -141,6 +145,22 @@ impl Extra {
         );
         for p in &self.projects {
             p.write(text);
+        }
+        let s = &self.secrets;
+        let _ = writeln!(text, "secrets:\n  sops: {}", s.sops);
+        let _ = writeln!(
+            text,
+            "  owner key: {}",
+            s.owner_key.as_deref().unwrap_or("not configured")
+        );
+        match (&s.recipient, &s.identity_problem) {
+            (_, Some(problem)) => {
+                let _ = writeln!(text, "  identity: {problem}");
+            }
+            (Some(r), None) => {
+                let _ = writeln!(text, "  identity: {r}");
+            }
+            (None, None) => text.push_str("  identity: none (run `cy box identity`)\n"),
         }
     }
 }
@@ -196,6 +216,7 @@ pub async fn doctor_extra(app: &App, host: &Host, journal: Option<&Journal>) -> 
         config_error,
         plugins,
         projects,
+        secrets: secret_cli::doctor(&app.state_dir, Some(&app.config.owner)),
     }
 }
 

@@ -4,6 +4,9 @@
 //!   the innermost default.
 //! - `project-git` provides `project-source` through private bare repositories. The host
 //!   intercepts its config with the state directory and the owner's URL overrides.
+//! - `secrets-sops` provides `secrets`: granted keys from sops files on the resolved default
+//!   branch, verified against the owner-signed manifest. The host intercepts its config with the
+//!   state directory.
 //! - `workspace-fs` ([`WorkspacePlugin`]) compensates grant workspaces.
 //! - `github-app` ([`GithubPlugin`]) provides `github`.
 //!
@@ -14,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cylinder_core::{BoxError, Catalog, Ctx, Plugin, Service};
+use cylinder_core::{BoxError, Catalog, Ctx, Inject, Plugin, Service};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -22,6 +25,8 @@ use crate::github::GithubPlugin;
 use crate::kernel::{Policy, PolicyLayers};
 use crate::project::git::GitSource;
 use crate::project::{ProjectId, ProjectSource};
+use crate::secrets::sops::Sops;
+use crate::secrets::{self, Secrets, SecretsConfig, SopsSecrets};
 use crate::workspace::WorkspacePlugin;
 
 /// No settings.
@@ -100,6 +105,56 @@ impl Plugin for ProjectGitPlugin {
     }
 }
 
+/// What `secrets-sops` injects.
+#[derive(Inject)]
+pub struct SecretsDeps {
+    source: Arc<dyn ProjectSource>,
+}
+
+/// The `secrets-sops` plugin: provides `secrets` from sops files verified against the
+/// owner-signed manifest.
+pub struct SecretsSopsPlugin;
+
+impl Plugin for SecretsSopsPlugin {
+    const NAME: &'static str = secrets::PLUGIN;
+    type Config = SecretsConfig;
+    type Deps = SecretsDeps;
+
+    fn provides() -> &'static [&'static str] {
+        &["secrets"]
+    }
+
+    fn apply(
+        ctx: Ctx,
+        config: SecretsConfig,
+        deps: SecretsDeps,
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let result = (|| -> Result<(), BoxError> {
+            let state_dir = config
+                .state_dir
+                .clone()
+                .ok_or("secrets-sops needs `state_dir`, the cylinder state directory")?;
+            let owner_key = match &config.owner_key {
+                Some(_) => Some(config.owner_verifying_key()?),
+                None => None,
+            };
+            let provider = SopsSecrets::new(
+                deps.source,
+                Sops::new(config.sops_program()),
+                PathBuf::from(state_dir),
+                config.identity,
+                owner_key,
+            );
+            ctx.provide(
+                &<dyn Secrets>::key(),
+                Arc::new(provider) as Arc<dyn Secrets>,
+            )?;
+            Ok(())
+        })();
+        std::future::ready(result)
+    }
+}
+
 /// Every first-party plugin.
 #[must_use]
 pub fn catalog() -> Catalog {
@@ -107,6 +162,7 @@ pub fn catalog() -> Catalog {
     catalog.register::<GithubPlugin>();
     catalog.register::<PolicyLayersPlugin>();
     catalog.register::<ProjectGitPlugin>();
+    catalog.register::<SecretsSopsPlugin>();
     catalog.register::<WorkspacePlugin>();
     catalog
 }
