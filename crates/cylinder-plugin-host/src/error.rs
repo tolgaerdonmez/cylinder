@@ -23,6 +23,23 @@ pub enum HostError {
         /// The hash found.
         found: String,
     },
+    /// The program the plugin's command runs under is gone or reports another version than
+    /// the one approved.
+    #[error(
+        "plugin `{plugin}`: its interpreter `{program}` changed (approved {expected}, found \
+         {found}); its code was not run - re-approve it with `cy plugin sync` or `cy plugin \
+         upgrade`"
+    )]
+    InterpreterChanged {
+        /// The plugin.
+        plugin: String,
+        /// The command's program name.
+        program: String,
+        /// The approved path and version.
+        expected: String,
+        /// What was found.
+        found: String,
+    },
     /// The plugin's process could not be started.
     #[error("plugin `{plugin}` could not start `{command}`: {error}")]
     Spawn {
@@ -101,6 +118,7 @@ impl HostError {
         match self {
             Self::NotLoaded(_) => "plugin-not-loaded",
             Self::Tampered { .. } => "plugin-tampered",
+            Self::InterpreterChanged { .. } => "plugin-interpreter-changed",
             Self::Spawn { .. } => "plugin-spawn-failed",
             Self::Version { .. } => "plugin-protocol-version",
             Self::Crashed { .. } => "plugin-crashed",

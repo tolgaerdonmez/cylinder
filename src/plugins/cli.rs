@@ -3,22 +3,26 @@
 //! Every command returns text or, with `--json`, one JSON object; errors carry a stable code, a
 //! message and a hint. Exit codes: 0 ok, 1 error, 2 usage, 3 pending approval, 4 denied.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::Subcommand;
 use cylinder_core::Journal;
-use cylinder_plugin_host::tree::tree_hash;
-use cylinder_plugin_host::{HostOptions, LogFn};
-use cylinder_plugin_sdk::manifest::{Manifest, diff};
+use cylinder_plugin_host::tree::{file_hash, tree_hash};
+use cylinder_plugin_host::{HostOptions, Interpreter, LogFn, interpreter};
+use cylinder_plugin_sdk::manifest::{Kind, MANIFEST_FILE, Manifest, diff};
 use serde_json::{Value, json};
 
+use super::approvals::{self, Approval as Approved};
+use super::index;
+use super::sources::{self, Fetcher, Hosts, Source, SourceError, Staged};
 use super::trust::{
-    self, Candidate, OwnerConfig, TrustError, candidate, open_effects, project_requires,
+    self, Candidate, OwnerConfig, Pin, TrustError, candidate, open_effects, project_requires,
     stored_manifest,
 };
 use super::{SECURITY_EVENTS, Session, Stream};
-use crate::kernel::{Approval, Kernel, KernelError, Layers, Verdict};
+use crate::kernel::{Approval, Decision, Kernel, KernelError, Layers, Verdict};
 use crate::state;
 
 /// Exit code: success.
@@ -44,10 +48,12 @@ pub struct Dirs {
 /// `cy plugin …`.
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
-    /// Install a plugin from a directory: shows its manifest, then pins it (`strong` by default).
+    /// Install a plugin: shows its manifest, then pins it (`strong` by default).
     Add {
-        /// The plugin directory (with `cylinder-plugin.toml`).
-        path: PathBuf,
+        /// A directory, `github:owner/repo[/subdir][@tag]`, an https `.tar.gz`/`.tgz`/`.zip`,
+        /// `npm:<package>[@version]`, `pypi:<package>[==version]` or an index name
+        /// (`[<index>/]<name>[@version]`).
+        source: String,
         /// Install even though it carries no signature.
         #[arg(long)]
         unsigned: bool,
@@ -59,8 +65,9 @@ pub enum PluginCommand {
     Upgrade {
         /// The installed plugin.
         name: String,
-        /// The new plugin directory.
-        path: PathBuf,
+        /// Where the new version comes from (any `add` source); without one, the newest index
+        /// entry for the plugin, else its pinned source.
+        source: Option<String>,
         /// Accept it without a signature.
         #[arg(long)]
         unsigned: bool,
@@ -102,6 +109,23 @@ pub enum PluginCommand {
         /// The plugin.
         name: String,
     },
+    /// Install every pinned plugin of the owner config on this machine, verified against its
+    /// pin; pins this machine has not approved need one install decision.
+    Sync {
+        /// The owner's words approving the new pins, for a `word` verdict.
+        #[arg(long)]
+        quote: Option<String>,
+    },
+    /// Manage plugin indexes.
+    Index {
+        #[command(subcommand)]
+        command: IndexCommand,
+    },
+    /// Search the indexes' plugins by name or description.
+    Search {
+        /// What to look for (every plugin when absent).
+        term: Option<String>,
+    },
     /// Print the plugin protocol's JSON Schema.
     Schema,
     /// Print a plugin directory's tree hash (what a publisher signs).
@@ -111,6 +135,25 @@ pub enum PluginCommand {
     },
     /// Check installed plugins and what the current project requests.
     Doctor,
+}
+
+/// `cy plugin index …`.
+#[derive(Debug, Subcommand)]
+pub enum IndexCommand {
+    /// Record an index: a directory, `github:` repository or archive with `cylinder-index.toml`.
+    Add {
+        /// The index's name.
+        name: String,
+        /// Where it is.
+        source: String,
+    },
+    /// Forget an index.
+    Remove {
+        /// The index's name.
+        name: String,
+    },
+    /// List the indexes.
+    List,
 }
 
 /// A structured error.
@@ -152,6 +195,12 @@ impl CyError {
     fn detail(mut self, detail: Report) -> Self {
         self.detail = Some(Box::new(detail));
         self
+    }
+}
+
+impl From<SourceError> for CyError {
+    fn from(e: SourceError) -> Self {
+        Self::new("plugin-source", e.0)
     }
 }
 
@@ -267,7 +316,8 @@ pub async fn session(
     journal: Arc<Journal>,
     logs: Option<Arc<Mutex<Vec<String>>>>,
 ) -> Result<(Session, Vec<(String, String)>), CyError> {
-    let (plugins, problems) = trust::installed(&dirs.state, config);
+    let approved = approvals::all(journal.store())?;
+    let (plugins, problems) = trust::installed(&dirs.state, config, &approved);
     let log: Option<LogFn> = logs.map(|logs| {
         let f: LogFn = Arc::new(move |plugin: &str, line: &str| {
             logs.lock()
@@ -282,27 +332,35 @@ pub async fn session(
     Ok((session, problems))
 }
 
-/// Decides `capability` through the kernel (with installed `policy/decide` listeners) and checks
-/// the approval its verdict needs.
-async fn approve(
+/// Decides `capabilities` through the kernel, in one session with the installed `policy/decide`
+/// listeners.
+async fn decide_all(
     dirs: &Dirs,
     env: &Env,
+    capabilities: &[String],
+    what: &str,
+) -> Result<Vec<Decision>, CyError> {
+    let (session, _) = session(dirs, &env.config, &env.kernel, env.journal.clone(), None).await?;
+    if let Err(e) = session.host.prepare(&[SECURITY_EVENTS[0]]).await {
+        session.close().await;
+        return Err(CyError::new("policy-unavailable", format!("{what}: {e}")).exit(EXIT_DENIED));
+    }
+    let mut out = Vec::new();
+    for capability in capabilities {
+        out.push(env.kernel.decide(&session.runtime.ctx(), capability).await);
+    }
+    session.close().await;
+    Ok(out)
+}
+
+/// Checks the approval `decision` needs.
+fn check(
+    dirs: &Dirs,
+    decision: &Decision,
     capability: &str,
     what: &str,
     quote: Option<String>,
 ) -> Result<Verdict, CyError> {
-    let (session, _) = session(dirs, &env.config, &env.kernel, env.journal.clone(), None).await?;
-    let ready = session.host.prepare(&[SECURITY_EVENTS[0]]).await;
-    let decision = match ready {
-        Ok(()) => env.kernel.decide(&session.runtime.ctx(), capability).await,
-        Err(e) => {
-            session.close().await;
-            return Err(
-                CyError::new("policy-unavailable", format!("{what}: {e}")).exit(EXIT_DENIED)
-            );
-        }
-    };
-    session.close().await;
     let approval = Approval {
         factor: None,
         quote,
@@ -315,6 +373,7 @@ async fn approve(
                 "{what} is denied{}",
                 decision
                     .reason
+                    .as_ref()
                     .map(|r| format!(": {r}"))
                     .unwrap_or_default()
             ),
@@ -337,6 +396,112 @@ async fn approve(
         ))
         .exit(EXIT_PENDING)),
     }
+}
+
+/// Decides `capability` through the kernel (with installed `policy/decide` listeners) and checks
+/// the approval its verdict needs.
+async fn approve(
+    dirs: &Dirs,
+    env: &Env,
+    capability: &str,
+    what: &str,
+    quote: Option<String>,
+) -> Result<Verdict, CyError> {
+    let decisions = decide_all(dirs, env, &[capability.to_owned()], what).await?;
+    check(dirs, &decisions[0], capability, what, quote)
+}
+
+fn fetcher(config: &OwnerConfig) -> Result<Fetcher, CyError> {
+    Ok(Fetcher::new(Hosts::from_table(config.sources().as_ref())?)?)
+}
+
+/// Fetches `source` (resolving an index name) and checks the plugin in it. The staging copy
+/// lives as long as the returned [`Staged`].
+async fn obtain(
+    env: &Env,
+    fetcher: &Fetcher,
+    source: &str,
+    unsigned: bool,
+) -> Result<(Staged, Candidate), CyError> {
+    let (source, expected) = match Source::parse(source)? {
+        Source::Index {
+            index,
+            name,
+            version,
+        } => {
+            let indexes = index::load_all(fetcher, &env.config).await?;
+            let found = index::resolve(&indexes, index.as_deref(), &name, version.as_deref())?;
+            (
+                Source::parse(&found.version.source)?,
+                Some(found.version.hash),
+            )
+        }
+        other => (other, None),
+    };
+    let staged = fetcher.fetch(&source).await?;
+    let root = sources::plugin_root(&staged, &source)?;
+    let mut cand = candidate(&root, &env.config.publishers(), unsigned)?;
+    if let Some(expected) = expected
+        && cand.hash != expected
+    {
+        return Err(TrustError::HashMismatch {
+            name: cand.manifest.name,
+            expected,
+            found: cand.hash,
+        }
+        .into());
+    }
+    cand.source = source.to_string();
+    cand.resolved.clone_from(&staged.resolved);
+    Ok((staged, cand))
+}
+
+/// The interpreter a process plugin's command runs under on this machine.
+async fn interpreter_of(manifest: &Manifest) -> Result<Option<Interpreter>, CyError> {
+    if manifest.kind == Kind::Script {
+        return Ok(None);
+    }
+    let path = std::env::var_os("PATH");
+    interpreter::resolve(&manifest.command, path.as_deref())
+        .await
+        .map_err(|e| {
+            CyError::new(
+                "plugin-interpreter",
+                format!(
+                    "plugin `{}` runs `{}`: {e}",
+                    manifest.name,
+                    manifest.command.first().map_or("", String::as_str)
+                ),
+            )
+        })
+}
+
+fn interpreter_text(i: Option<&Interpreter>) -> String {
+    i.map_or_else(
+        || "none (runs from the plugin)".to_owned(),
+        |i| {
+            format!(
+                "{}{}",
+                i.path.display(),
+                i.version
+                    .as_deref()
+                    .map(|v| format!(" ({v})"))
+                    .unwrap_or_default()
+            )
+        },
+    )
+}
+
+fn source_report(report: &mut Report, cand: &Candidate, interp: Option<&Interpreter>) {
+    report.line(format!("source: {}", cand.source));
+    if let Some(r) = &cand.resolved {
+        report.line(format!("resolved: {r}"));
+    }
+    report.line(format!("hash: {}", cand.hash));
+    report.line(format!("interpreter: {}", interpreter_text(interp)));
+    report.set("source", json!(cand.source));
+    report.set("resolved", json!(cand.resolved));
+    report.set("interpreter", json!(interp));
 }
 
 fn manifest_report(report: &mut Report, m: &Manifest) {
@@ -371,19 +536,24 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             Ok(None)
         }
         PluginCommand::Add {
-            path,
+            source,
             unsigned,
             quote,
             ..
         } => {
             let mut env = env(dirs)?;
-            let cand = candidate(&path, &env.config.publishers(), unsigned)?;
+            let fetcher = fetcher(&env.config)?;
+            let (_staged, cand) = obtain(&env, &fetcher, &source, unsigned).await?;
             let mut report = Report::default();
             manifest_report(&mut report, &cand.manifest);
             let name = cand.manifest.name.clone();
             if env.config.pin(&name).is_some() {
                 return Err(CyError::from(TrustError::AlreadyInstalled(name)).detail(report));
             }
+            let interp = interpreter_of(&cand.manifest)
+                .await
+                .map_err(|e| e.detail(report.clone()))?;
+            source_report(&mut report, &cand, interp.as_ref());
             let verdict = approve(
                 dirs,
                 &env,
@@ -399,6 +569,8 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 &env.journal,
                 &cand,
                 "plugin.install",
+                &verdict.to_string(),
+                interp.as_ref(),
             )?;
             report.line(format!(
                 "installed {} {} ({}, {}, approved as {verdict})",
@@ -412,7 +584,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
         }
         PluginCommand::Upgrade {
             name,
-            path,
+            source,
             unsigned,
             quote,
             ..
@@ -422,7 +594,12 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 .config
                 .pin(&name)
                 .ok_or_else(|| TrustError::NotInstalled(name.clone()))?;
-            let cand = candidate(&path, &env.config.publishers(), unsigned)?;
+            let fetcher = fetcher(&env.config)?;
+            let source = match source {
+                Some(s) => s,
+                None => upgrade_source(&env, &fetcher, &old).await?,
+            };
+            let (_staged, cand) = obtain(&env, &fetcher, &source, unsigned).await?;
             if cand.manifest.name != name {
                 return Err(CyError::new(
                     "plugin-invalid",
@@ -454,7 +631,11 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 "changes",
                 serde_json::to_value(&changes).unwrap_or(Value::Null),
             );
-            approve(
+            let interp = interpreter_of(&cand.manifest)
+                .await
+                .map_err(|e| e.detail(report.clone()))?;
+            source_report(&mut report, &cand, interp.as_ref());
+            let verdict = approve(
                 dirs,
                 &env,
                 &install_capability(&name),
@@ -469,6 +650,8 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 &env.journal,
                 &cand,
                 "plugin.upgrade",
+                &verdict.to_string(),
+                interp.as_ref(),
             )?;
             report.line(format!(
                 "pinned {} {} ({})",
@@ -508,10 +691,10 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
         } => {
             let mut env = env(dirs)?;
             let pin = check_effects(dirs, &env, &name, abandon, quote, "removing").await?;
-            trust::audit(
+            approvals::forget(
                 &env.journal,
-                "plugin.remove",
                 &name,
+                "plugin.remove",
                 &json!({ "abandon": abandon }),
             )?;
             env.config.remove(&name);
@@ -581,7 +764,354 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             manifest_report(&mut report, &manifest);
             Ok(Some(report))
         }
-        PluginCommand::Doctor => doctor(dirs),
+        PluginCommand::Doctor => doctor(dirs).await,
+        PluginCommand::Sync { quote, .. } => sync(dirs, quote).await,
+        PluginCommand::Index { command } => index_command(dirs, command).await,
+        PluginCommand::Search { term, .. } => {
+            let env = env(dirs)?;
+            let fetcher = fetcher(&env.config)?;
+            let indexes = index::load_all(&fetcher, &env.config).await?;
+            let found = index::search(&indexes, term.as_deref());
+            let mut report = Report::default();
+            if indexes.is_empty() {
+                report.line("no indexes; add one with `cy plugin index add <name> <source>`");
+            } else if found.is_empty() {
+                report.line("no plugins found");
+            }
+            for f in &found {
+                report.line(format!(
+                    "{} {} ({}){}",
+                    f.name,
+                    f.version.version,
+                    f.index,
+                    if f.description.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" - {}", f.description)
+                    }
+                ));
+            }
+            report.set("plugins", json!(found));
+            Ok(Some(report))
+        }
+    }
+}
+
+/// Where `cy plugin upgrade <name>` without a source takes the new version from: the one index
+/// listing the plugin, else its pinned source.
+async fn upgrade_source(env: &Env, fetcher: &Fetcher, old: &Pin) -> Result<String, CyError> {
+    let indexes = index::load_all(fetcher, &env.config).await?;
+    let listing: Vec<&index::Index> = indexes
+        .iter()
+        .filter(|i| i.file.plugins.contains_key(&old.name))
+        .collect();
+    match listing.as_slice() {
+        [] => Ok(old.source.clone()),
+        [one] => Ok(format!("{}/{}", one.name, old.name)),
+        _ => Err(CyError::new(
+            "plugin-source",
+            format!(
+                "several indexes list `{}`; give the source to upgrade from",
+                old.name
+            ),
+        )),
+    }
+}
+
+async fn index_command(dirs: &Dirs, command: IndexCommand) -> Result<Option<Report>, CyError> {
+    let mut env = env(dirs)?;
+    let mut report = Report::default();
+    match command {
+        IndexCommand::Add { name, source, .. } => {
+            if !cylinder_plugin_sdk::manifest::is_plugin_name(&name) {
+                return Err(CyError::new(
+                    "usage",
+                    format!("index name `{name}` must be [a-z0-9-]+"),
+                )
+                .exit(EXIT_USAGE));
+            }
+            let fetcher = fetcher(&env.config)?;
+            let loaded = index::load(&fetcher, &name, &source).await?;
+            trust::audit(
+                &env.journal,
+                "plugin.index.add",
+                &name,
+                &json!({ "source": source }),
+            )?;
+            env.config.set_index(&name, &source)?;
+            env.config.save()?;
+            report.line(format!(
+                "added index {name} ({source}, {} plugin(s))",
+                loaded.file.plugins.len()
+            ));
+            report.set("index", json!({ "name": name, "source": source }));
+        }
+        IndexCommand::Remove { name, .. } => {
+            if !env.config.indexes().contains_key(&name) {
+                return Err(CyError::new(
+                    "plugin-index-unknown",
+                    format!("there is no index `{name}`"),
+                ));
+            }
+            trust::audit(&env.journal, "plugin.index.remove", &name, &json!({}))?;
+            env.config.remove_index(&name);
+            env.config.save()?;
+            report.line(format!("removed index {name}"));
+            report.set("removed", json!(name));
+        }
+        IndexCommand::List => {
+            let indexes = env.config.indexes();
+            if indexes.is_empty() {
+                report.line("no indexes");
+            }
+            for (name, source) in &indexes {
+                report.line(format!("{name} {source}"));
+            }
+            report.set(
+                "indexes",
+                json!(
+                    indexes
+                        .iter()
+                        .map(|(n, s)| json!({ "name": n, "source": s }))
+                        .collect::<Vec<_>>()
+                ),
+            );
+        }
+    }
+    Ok(Some(report))
+}
+
+/// A pin checked for `sync`: its tree is in the store (`root` is `None`) or freshly fetched into
+/// `root`, and it matches the pin.
+struct SyncItem {
+    pin: Pin,
+    _staged: Option<Staged>,
+    root: Option<PathBuf>,
+    interpreter: Option<Interpreter>,
+}
+
+/// Fetches (unless stored) and verifies `pin` against its tree hash, manifest hash and
+/// signature.
+async fn verify_pin(
+    dirs: &Dirs,
+    fetcher: &Fetcher,
+    publishers: &BTreeMap<String, String>,
+    pin: Pin,
+) -> Result<SyncItem, CyError> {
+    let stored = trust::stored(&dirs.state, &pin.hash);
+    let present =
+        stored.join(MANIFEST_FILE).is_file() && tree_hash(&stored).is_ok_and(|h| h == pin.hash);
+    let (staged, root) = if present {
+        (None, None)
+    } else {
+        let source = Source::parse(&pin.source)?;
+        let staged = match &pin.resolved {
+            Some(resolved) => fetcher.fetch_resolved(resolved, &source).await?,
+            None => fetcher.fetch(&source).await?,
+        };
+        let root = sources::plugin_root(&staged, &source)?;
+        let found = tree_hash(&root).map_err(|e| CyError::new("io", e.to_string()))?;
+        if found != pin.hash {
+            return Err(TrustError::HashMismatch {
+                name: pin.name.clone(),
+                expected: pin.hash.clone(),
+                found,
+            }
+            .into());
+        }
+        (Some(staged), Some(root))
+    };
+    let dir = root.clone().unwrap_or(stored);
+    let manifest_hash =
+        file_hash(&dir.join(MANIFEST_FILE)).map_err(|e| CyError::new("io", e.to_string()))?;
+    if manifest_hash != pin.manifest {
+        return Err(TrustError::Invalid(format!(
+            "plugin `{}`: its manifest is {manifest_hash}, but {} is pinned",
+            pin.name, pin.manifest
+        ))
+        .into());
+    }
+    let manifest = Manifest::read(&dir).map_err(|e| TrustError::Invalid(e.to_string()))?;
+    if manifest.name != pin.name {
+        return Err(TrustError::Invalid(format!(
+            "plugin `{}`: the fetched manifest is named `{}`",
+            pin.name, manifest.name
+        ))
+        .into());
+    }
+    if pin.signed {
+        let publisher = trust::verify_signature(&pin.name, &dir, &pin.hash, publishers)?;
+        if publisher != pin.publisher {
+            return Err(TrustError::BadSignature {
+                name: pin.name.clone(),
+                reason: format!(
+                    "pinned as signed by {}, found {}",
+                    pin.publisher.as_deref().unwrap_or("?"),
+                    publisher.as_deref().unwrap_or("no signature")
+                ),
+            }
+            .into());
+        }
+    }
+    let interpreter = interpreter_of(&manifest).await?;
+    Ok(SyncItem {
+        pin,
+        _staged: staged,
+        root,
+        interpreter,
+    })
+}
+
+/// `cy plugin sync`: installs every pin of the owner config on this machine.
+#[allow(clippy::too_many_lines)]
+async fn sync(dirs: &Dirs, quote: Option<String>) -> Result<Option<Report>, CyError> {
+    let env = env(dirs)?;
+    let fetcher = fetcher(&env.config)?;
+    let publishers = env.config.publishers();
+    let approved = approvals::all(env.journal.store())?;
+    let mut report = Report::default();
+    let mut results = Vec::new();
+    let mut needs = Vec::new();
+    let mut exit = 0u8;
+    let note = |exit: &mut u8, code: u8| {
+        // The worst outcome decides: failed (1) over denied (4) over pending (3).
+        let rank = |c: u8| match c {
+            EXIT_ERROR => 3,
+            EXIT_DENIED => 2,
+            EXIT_PENDING => 1,
+            _ => 0,
+        };
+        if rank(code) > rank(*exit) {
+            *exit = code;
+        }
+    };
+    for pin in env.config.pins().into_values() {
+        let name = pin.name.clone();
+        match verify_pin(dirs, &fetcher, &publishers, pin).await {
+            Err(e) => {
+                note(&mut exit, EXIT_ERROR);
+                results.push((name, "failed".to_owned(), e.message));
+            }
+            Ok(item) => {
+                let here = approved.get(&item.pin.name).is_some_and(|a: &Approved| {
+                    a.hash == item.pin.hash && a.interpreter == item.interpreter
+                });
+                if !here {
+                    needs.push(item);
+                    continue;
+                }
+                let status = match &item.root {
+                    None => "present",
+                    Some(root) => {
+                        trust::copy_into_store(&dirs.state, root)?;
+                        "installed"
+                    }
+                };
+                results.push((name, status.to_owned(), "approved earlier".to_owned()));
+            }
+        }
+    }
+    if !needs.is_empty() {
+        let capabilities: Vec<String> = needs
+            .iter()
+            .map(|i| install_capability(&i.pin.name))
+            .collect();
+        let decisions = decide_all(dirs, &env, &capabilities, "syncing plugins").await?;
+        let mut approve_now = Vec::new();
+        for (item, decision) in needs.into_iter().zip(decisions) {
+            if decision.verdict == Verdict::Deny {
+                note(&mut exit, EXIT_DENIED);
+                let reason = decision.reason.unwrap_or_else(|| "denied".to_owned());
+                results.push((item.pin.name.clone(), "denied".to_owned(), reason));
+            } else {
+                approve_now.push((item, decision));
+            }
+        }
+        let strictest = approve_now
+            .iter()
+            .map(|(_, d)| d)
+            .max_by_key(|d| d.verdict)
+            .cloned();
+        if let Some(decision) = strictest {
+            let names: Vec<&str> = approve_now
+                .iter()
+                .map(|(i, _)| i.pin.name.as_str())
+                .collect();
+            let what = format!("installing plugin(s) {}", names.join(", "));
+            let capability = install_capability(names[0]);
+            match check(dirs, &decision, &capability, &what, quote) {
+                Ok(verdict) => {
+                    for (item, _) in &approve_now {
+                        if let Some(root) = &item.root {
+                            trust::copy_into_store(&dirs.state, root)?;
+                        }
+                        approvals::record(
+                            &env.journal,
+                            &approvals::approval(
+                                &item.pin.name,
+                                &item.pin.hash,
+                                item.interpreter.clone(),
+                                &verdict.to_string(),
+                            ),
+                            "plugin.sync",
+                            &json!({
+                                "version": item.pin.version,
+                                "hash": item.pin.hash,
+                                "source": item.pin.source,
+                                "interpreter": item.interpreter,
+                                "verdict": verdict.to_string(),
+                            }),
+                        )?;
+                        results.push((
+                            item.pin.name.clone(),
+                            "installed".to_owned(),
+                            format!("approved as {verdict}"),
+                        ));
+                    }
+                }
+                Err(e) => {
+                    note(&mut exit, e.exit);
+                    if let Some(hint) = &e.hint {
+                        report.line(format!("hint: {hint}"));
+                    }
+                    for (item, _) in &approve_now {
+                        results.push((
+                            item.pin.name.clone(),
+                            "needs approval".to_owned(),
+                            e.message.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    results.sort();
+    if results.is_empty() {
+        report.line("no plugins pinned");
+    }
+    for (name, status, detail) in &results {
+        report.line(format!("{name}: {status} ({detail})"));
+    }
+    report.set(
+        "plugins",
+        json!(
+            results
+                .iter()
+                .map(|(n, s, d)| json!({ "name": n, "status": s, "detail": d }))
+                .collect::<Vec<_>>()
+        ),
+    );
+    if exit == 0 {
+        Ok(Some(report))
+    } else {
+        let code = match exit {
+            EXIT_PENDING => "approval-pending",
+            EXIT_DENIED => "denied",
+            _ => "plugin-sync-failed",
+        };
+        Err(CyError::new(code, "not every pinned plugin was installed")
+            .exit(exit)
+            .detail(report))
     }
 }
 
@@ -591,31 +1121,19 @@ fn signed_text(c: &Candidate) -> String {
         .map_or_else(|| "unsigned".to_owned(), |p| format!("signed by {p}"))
 }
 
-fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
+async fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
     let env = env(dirs)?;
+    let approved = approvals::all(env.journal.store())?;
     let mut report = Report::default();
     let mut plugins = Vec::new();
     let mut healthy = true;
     for pin in env.config.pins().values() {
-        let status = match stored_manifest(&dirs.state, pin) {
-            Err(e) => {
+        let status = match plugin_status(dirs, pin, approved.get(&pin.name)).await {
+            Ok(()) => "ok".to_owned(),
+            Err(problem) => {
                 healthy = false;
-                format!("problem: {e}")
+                format!("problem: {problem}")
             }
-            Ok((_, dir)) => match tree_hash(&dir) {
-                Ok(h) if h == pin.hash => "ok".to_owned(),
-                Ok(h) => {
-                    healthy = false;
-                    format!(
-                        "problem: stored tree is {h}, pinned {}; it will not run",
-                        pin.hash
-                    )
-                }
-                Err(e) => {
-                    healthy = false;
-                    format!("problem: {e}")
-                }
-            },
         };
         report.line(format!(
             "plugin {} {} ({}): {status}",
@@ -633,7 +1151,8 @@ fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
         for name in requires {
             if !pins.contains_key(&name) {
                 report.line(format!(
-                    "this project ({}) wants plugin {name} - install it with `cy plugin add <path>`",
+                    "this project ({}) wants plugin {name} - install it with `cy plugin add \
+                     <source>`",
                     file.display()
                 ));
                 missing.push(name);
@@ -648,6 +1167,47 @@ fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
     } else {
         Err(CyError::new("plugin-problems", "installed plugins have problems").detail(report))
     }
+}
+
+/// What keeps `pin` from running here: its stored tree, its approval or its interpreter.
+async fn plugin_status(dirs: &Dirs, pin: &Pin, approval: Option<&Approved>) -> Result<(), String> {
+    let (_, dir) = stored_manifest(&dirs.state, pin).map_err(|e| e.to_string())?;
+    match tree_hash(&dir) {
+        Ok(h) if h == pin.hash => {}
+        Ok(h) => {
+            return Err(format!(
+                "stored tree is {h}, pinned {}; it will not run",
+                pin.hash
+            ));
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    if let Some(problem) = trust::unapproved(pin, approval) {
+        return Err(problem);
+    }
+    if let Some(pinned) = approval.and_then(|a| a.interpreter.as_ref()) {
+        let found = if pinned.path.is_file() {
+            match &pinned.version {
+                Some(_) => interpreter::version(&pinned.path).await.ok(),
+                None => None,
+            }
+        } else {
+            return Err(format!(
+                "its interpreter {} is gone; re-approve it with `cy plugin sync`",
+                pinned.path.display()
+            ));
+        };
+        if pinned.version.is_some() && found != pinned.version {
+            return Err(format!(
+                "its interpreter {} now reports {}, approved {}; re-approve it with \
+                 `cy plugin sync`",
+                pinned.path.display(),
+                found.as_deref().unwrap_or("no version"),
+                pinned.version.as_deref().unwrap_or_default()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses while the plugin's durable effects are open, unless `--abandon` is approved.

@@ -8,9 +8,13 @@
 //! - [`trust`]: installation, the content-addressed store, pins, signatures and removal.
 //! - [`cli`]: `cy plugin …` and the commands plugins add.
 
+pub mod approvals;
+pub mod archive;
 pub mod cli;
+pub mod index;
 pub mod native;
 pub mod providers;
+pub mod sources;
 pub mod trust;
 
 use std::sync::Arc;

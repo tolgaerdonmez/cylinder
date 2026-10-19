@@ -225,9 +225,19 @@ async fn open(root: &Path, text: &str, alt: Option<&Path>, k: &Kernel) -> Sessio
     let mut config = OwnerConfig::load(&config_dir).unwrap();
     if let Some(alt) = alt {
         let cand = trust::candidate(alt, &config.publishers(), true).unwrap();
-        trust::pin(&state, &mut config, &journal, &cand, "plugin.install").unwrap();
+        trust::pin(
+            &state,
+            &mut config,
+            &journal,
+            &cand,
+            "plugin.install",
+            "auto",
+            None,
+        )
+        .unwrap();
     }
-    let (plugins, problems) = trust::installed(&state, &config);
+    let approved = cylinder::plugins::approvals::all(journal.store()).unwrap();
+    let (plugins, problems) = trust::installed(&state, &config, &approved);
     assert_eq!(problems, Vec::new());
     let native = native_config(&config).unwrap();
     Session::open_with(

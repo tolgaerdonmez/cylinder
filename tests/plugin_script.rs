@@ -43,8 +43,18 @@ async fn open(root: &Path, ssh: &Path) -> Session {
         true,
     )
     .unwrap();
-    trust::pin(&state, &mut config, &journal, &cand, "plugin.install").unwrap();
-    let (plugins, problems) = trust::installed(&state, &config);
+    trust::pin(
+        &state,
+        &mut config,
+        &journal,
+        &cand,
+        "plugin.install",
+        "auto",
+        None,
+    )
+    .unwrap();
+    let approved = cylinder::plugins::approvals::all(journal.store()).unwrap();
+    let (plugins, problems) = trust::installed(&state, &config, &approved);
     assert_eq!(problems, Vec::new());
     let k = kernel(vec![("deploy-box:*", Verdict::Auto)]);
     Session::open(journal, &k, plugins, options(Duration::from_secs(20)), None)
