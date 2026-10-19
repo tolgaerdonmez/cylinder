@@ -14,7 +14,8 @@ Implement handlers, then call ``serve()``::
 
 Every incoming request runs on its own thread, so a handler may call back into the host
 (``ctx.call``, ``next(...)``, ``ctx.dispatch``) while the host waits for it. One lock
-serializes writes to stdout; logs go to stderr. Run plugins with ``python3 -I -u`` and copy this
+serializes writes to stdout; logs go to stderr. Run plugins with ``python3 -I -B -u`` (no
+bytecode written into the plugin tree, whose hash is pinned) and copy this
 file and ``cylinder_plugin_protocol.py`` next to the plugin: a plugin tree is self-contained.
 """
 

@@ -30,8 +30,9 @@ use crate::intern::intern;
 pub struct Caller {
     /// The calling plugin's name.
     pub plugin: String,
-    /// Its context (for attribution and namespacing).
-    pub ctx: Ctx,
+    /// Its context, when the caller is a plugin of this runtime (absent for a native consumer
+    /// calling through an imported adapter).
+    pub ctx: Option<Ctx>,
 }
 
 /// A service addressed by method name with JSON parameters and results.

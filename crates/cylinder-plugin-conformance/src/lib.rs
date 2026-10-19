@@ -265,7 +265,7 @@ impl Harness {
         svc.call(
             &Caller {
                 plugin: "host".to_owned(),
-                ctx: ctx.clone(),
+                ctx: Some(ctx.clone()),
             },
             method,
             params,
@@ -585,8 +585,8 @@ pub fn python_fixture(root: &Path, name: &str, manifest: &str, body: &str) -> Pa
     std::fs::write(
         dir.join("cylinder-plugin.toml"),
         format!(
-            "name = \"{name}\"\nversion = \"1.0.0\"\ncommand = [\"python3\", \"-I\", \"-u\", \
-             \"plugin.py\"]\n{manifest}\n"
+            "name = \"{name}\"\nversion = \"1.0.0\"\ncommand = [\"python3\", \"-I\", \"-B\", \
+             \"-u\", \"plugin.py\"]\n{manifest}\n"
         ),
     )
     .unwrap();

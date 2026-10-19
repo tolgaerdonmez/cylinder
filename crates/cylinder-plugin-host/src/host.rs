@@ -454,8 +454,8 @@ impl Host {
         let plugin = self.plugin(name);
         for l in &m.listen {
             let Some(bridge) = self.inner.bridge.wire(&l.event) else {
-                return Err(match self.inner.bridge.local_mode(&l.event) {
-                    Some(mode) => format!(
+                if let Some(mode) = self.inner.bridge.local_mode(&l.event) {
+                    return Err(format!(
                         "event `{}` is a host-only `{mode}` event{}; protocol listeners are not \
                          allowed",
                         l.event,
@@ -464,9 +464,18 @@ impl Host {
                         } else {
                             " (synchronous)"
                         }
+                    ));
+                }
+                // Nothing in this host fires it (an event of another version or application):
+                // leave the listener unwired rather than refuse the whole plugin.
+                self.record_log(
+                    name,
+                    &format!(
+                        "listener on `{}` not wired: this host has no such event",
+                        l.event
                     ),
-                    None => format!("the host has no event `{}` plugins may listen to", l.event),
-                });
+                );
+                continue;
             };
             if bridge.mode != l.mode {
                 return Err(format!(
@@ -1199,7 +1208,7 @@ impl PluginIncoming {
                             })?;
                         let caller = Caller {
                             plugin: self.name.clone(),
-                            ctx: self.ctx.clone(),
+                            ctx: Some(self.ctx.clone()),
                         };
                         service.call(&caller, &p.method, p.params).await
                     }

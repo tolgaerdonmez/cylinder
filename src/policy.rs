@@ -76,6 +76,9 @@ struct OwnerFile {
     _grants: Option<IgnoredAny>,
     #[serde(default, rename = "profiles")]
     _profiles: Option<IgnoredAny>,
+    // Read by `crate::plugins::trust::OwnerConfig`.
+    #[serde(default, rename = "trust")]
+    _trust: Option<IgnoredAny>,
 }
 
 /// The owner's configuration.

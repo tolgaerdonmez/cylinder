@@ -391,6 +391,18 @@ fn make_writable(dir: &Path) {
     }
 }
 
+/// Makes every directory of a stored tree read-only, so running the plugin cannot add files
+/// (such as bytecode caches) to the tree its pin covers.
+fn seal(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if std::fs::symlink_metadata(&path)?.is_dir() {
+            seal(&path)?;
+        }
+    }
+    set_mode(dir, 0o555)
+}
+
 /// Deletes the stored copy of a tree hash.
 pub fn delete_stored(state: &Path, hash: &str) {
     let dir = stored(state, hash);
@@ -431,6 +443,7 @@ pub fn copy_into_store(state: &Path, src: &Path) -> Result<(String, PathBuf), Tr
         set_mode(&to, if *exec { 0o555 } else { 0o444 }).map_err(|e| io(&to, &e))?;
     }
     std::fs::rename(&tmp, &target).map_err(|e| io(&target, &e))?;
+    seal(&target).map_err(|e| io(&target, &e))?;
     Ok((hash, target))
 }
 

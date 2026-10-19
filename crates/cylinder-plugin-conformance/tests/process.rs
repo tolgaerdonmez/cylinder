@@ -156,17 +156,22 @@ async fn a_hung_call_times_out() {
 }
 
 #[tokio::test]
-async fn listeners_on_bail_unknown_or_mismatched_events_are_refused() {
+async fn listeners_on_bail_or_mismatched_events_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let cases = [
         (
             "on-bail",
             "sample/sync",
             "serial",
-            "host-only `bail` event (synchronous)",
+            Some("host-only `bail` event (synchronous)"),
         ),
-        ("wrong-mode", "sample/decide", "serial", "is `waterfall`"),
-        ("unknown", "nobody/fires", "emit", "no event `nobody/fires`"),
+        (
+            "wrong-mode",
+            "sample/decide",
+            "serial",
+            Some("is `waterfall`"),
+        ),
+        ("unknown", "nobody/fires", "emit", None),
     ];
     let plugins = cases
         .iter()
@@ -183,9 +188,20 @@ async fn listeners_on_bail_unknown_or_mismatched_events_are_refused() {
     let report = h.runtime.diagnostics();
     for (name, _, _, message) in cases {
         let fiber = report.fiber(name).unwrap();
-        assert_eq!(fiber.state, FiberState::Failed, "{name}");
-        let error = fiber.error.clone().unwrap();
-        assert!(error.contains(message), "{name}: {error}");
+        if let Some(message) = message {
+            assert_eq!(fiber.state, FiberState::Failed, "{name}");
+            let error = fiber.error.clone().unwrap();
+            assert!(error.contains(message), "{name}: {error}");
+        } else {
+            // An event this host never fires is left unwired, with a note in the log.
+            assert_eq!(fiber.state, FiberState::Active, "{name}");
+            assert!(
+                h.host
+                    .logs()
+                    .iter()
+                    .any(|(p, l)| p == name && l.contains("`nobody/fires` not wired"))
+            );
+        }
     }
     assert_eq!(h.host.spawned(), Vec::<String>::new());
     h.close().await;

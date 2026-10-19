@@ -1,0 +1,524 @@
+//! `cy plugin …` and plugin commands through the `cy` binary: the trust model (X-7), lazy and
+//! fail-closed output (X-5), and plugin compensators in `cy gc` / `cy doctor`.
+
+mod plugin_support;
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::sync::Arc;
+
+use assert_cmd::Command;
+use cylinder_core::store::now_ms;
+use cylinder_core::{Cause, DynamicKind, Journal, Roots, SharedState, Store};
+use plugin_support::{copy_tree, python_fixture, repo};
+use serde_json::{Value, json};
+
+/// A fake secret; it must never appear in `cy` output.
+const PLANTED: &str = "ghs_PLANTEDfakeSECRET0123456789";
+
+const ALLOW_INSTALL: &str =
+    "[[rule]]\ncapability = \"cylinder:plugins/*#install\"\nverdict = \"auto\"\n";
+const ALLOW_ABANDON: &str =
+    "[[rule]]\ncapability = \"cylinder:plugins/*#abandon\"\nverdict = \"auto\"\n";
+
+struct Box {
+    root: tempfile::TempDir,
+}
+
+impl Box {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("config")).unwrap();
+        Self { root }
+    }
+
+    fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    fn state(&self) -> PathBuf {
+        self.path().join("state")
+    }
+
+    fn config(&self) -> PathBuf {
+        self.path().join("config")
+    }
+
+    fn cy(&self) -> Command {
+        let mut cmd = Command::cargo_bin("cy").unwrap();
+        cmd.env_clear()
+            .env("CYLINDER_STATE_DIR", self.state())
+            .env("CYLINDER_CONFIG_DIR", self.config())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .current_dir(self.path());
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let out = self.cy().args(args).output().unwrap();
+        let (o, e) = (text(&out.stdout), text(&out.stderr));
+        assert!(
+            !o.contains(PLANTED) && !e.contains(PLANTED),
+            "planted secret printed: {o}{e}"
+        );
+        out
+    }
+
+    fn policy(&self, rules: &str) {
+        std::fs::write(self.config().join("policy.toml"), rules).unwrap();
+    }
+
+    fn owner(&self) -> String {
+        std::fs::read_to_string(self.config().join("cylinder.toml")).unwrap_or_default()
+    }
+
+    /// A copy of the Python conformance sample.
+    fn sample(&self) -> PathBuf {
+        let dir = self.path().join("src/conformance-py");
+        if !dir.exists() {
+            copy_tree(&repo().join("plugins/samples/conformance-py"), &dir);
+        }
+        dir
+    }
+
+    fn install(&self, dir: &Path) {
+        self.policy(ALLOW_INSTALL);
+        let out = self.run(&["plugin", "add", dir.to_str().unwrap(), "--unsigned"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    }
+
+    fn journal(&self) -> Arc<Journal> {
+        let store = Arc::new(Store::open(&self.state().join("cylinder.db")).unwrap());
+        let roots = Roots::new().with("workspaces", self.state().join("workspaces"));
+        Arc::new(Journal::new(store, roots))
+    }
+
+    fn stored(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.state().join("plugins/store"))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Journals a committed `conformance-py.cleanup` effect carrying the planted secret.
+fn plant(b: &Box, expires_at: Option<i64>) -> String {
+    let journal = b.journal();
+    let cause = Cause::new("test");
+    let fiber = journal
+        .open_fiber(&cause, "grant", &json!({ "name": "g" }), expires_at)
+        .unwrap();
+    let kind = DynamicKind {
+        kind: "conformance-py.cleanup".to_owned(),
+        version: 1,
+        validate: Arc::new(|_| Ok(())),
+    };
+    let intent = journal
+        .intent_dynamic(&cause, &fiber, &kind, "cleanup", &json!({ "item": "z" }))
+        .unwrap();
+    journal
+        .commit_dynamic(&cause, intent, &kind.kind, &json!({ "token": PLANTED }))
+        .unwrap();
+    fiber
+}
+
+#[test]
+fn install_is_pending_without_an_owner_factor() {
+    let b = Box::new();
+    let out = b.run(&["plugin", "add", b.sample().to_str().unwrap(), "--unsigned"]);
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("provides: greeter-py"), "{stdout}");
+    assert!(
+        stdout.contains("listen: sample/decide (waterfall)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("intents: reads and writes"), "{stdout}");
+    assert!(text(&out.stderr).contains("needs the owner's `strong` approval"));
+    assert!(!b.owner().contains("hash"));
+    assert_eq!(b.stored(), Vec::<PathBuf>::new());
+
+    let out = b.run(&[
+        "plugin",
+        "add",
+        b.sample().to_str().unwrap(),
+        "--unsigned",
+        "--json",
+    ]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["code"], "approval-pending");
+    assert_eq!(v["manifest"]["name"], "conformance-py");
+}
+
+#[test]
+fn install_with_the_tier_lowered_pins_and_audits() {
+    let b = Box::new();
+    let kept =
+        "# the owner's own notes stay\n[kernel]\nallow_policy_replacement = false # and this\n";
+    std::fs::write(b.config().join("cylinder.toml"), kept).unwrap();
+    b.install(&b.sample());
+    let owner = b.owner();
+    assert!(owner.starts_with(kept), "{owner}");
+    assert!(owner.contains("[plugins.conformance-py]"), "{owner}");
+    assert!(owner.contains("hash = \"sha256:"), "{owner}");
+    assert!(owner.contains("version = \"1.0.0\""), "{owner}");
+    let records = cylinder_core::audit::records(b.journal().store()).unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.action == "plugin.install" && r.subject == "conformance-py"),
+        "{records:?}"
+    );
+    let list = text(&b.run(&["plugin", "list"]).stdout);
+    assert!(
+        list.contains("conformance-py 1.0.0 enabled unsigned"),
+        "{list}"
+    );
+    // The stored copy is read-only.
+    let stored = &b.stored()[0];
+    let meta = std::fs::metadata(stored.join("plugin.py")).unwrap();
+    assert!(meta.permissions().readonly());
+}
+
+#[test]
+fn an_unsigned_plugin_needs_the_flag() {
+    let b = Box::new();
+    b.policy(ALLOW_INSTALL);
+    let out = b.run(&["plugin", "add", b.sample().to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("is not signed"), "{stderr}");
+    assert!(stderr.contains("--unsigned"), "{stderr}");
+}
+
+fn keygen(dir: &Path, name: &str) -> (PathBuf, String) {
+    let key = dir.join(name);
+    let status = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+        .arg(&key)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    (key, public.trim().to_owned())
+}
+
+fn sign(b: &Box, plugin: &Path, key: &Path) {
+    let hash = text(&b.run(&["plugin", "hash", plugin.to_str().unwrap()]).stdout);
+    let mut child = std::process::Command::new("ssh-keygen")
+        .args(["-Y", "sign", "-n", "cylinder-plugin", "-f"])
+        .arg(key)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{}\n", hash.trim()).as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    std::fs::write(plugin.join("cylinder-plugin.sig"), out.stdout).unwrap();
+}
+
+#[test]
+fn signed_plugins_verify_against_trusted_publishers() {
+    let b = Box::new();
+    let keys = b.path().join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+    let (key, public) = keygen(&keys, "acme");
+    let (_, stranger) = keygen(&keys, "stranger");
+    let plugin = b.sample();
+    sign(&b, &plugin, &key);
+    b.policy(ALLOW_INSTALL);
+
+    std::fs::write(
+        b.config().join("cylinder.toml"),
+        format!("[trust.publishers]\nacme = {stranger:?}\n"),
+    )
+    .unwrap();
+    let out = b.run(&["plugin", "add", plugin.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("no trusted publisher's key verifies it"),
+        "{}",
+        text(&out.stderr)
+    );
+
+    std::fs::write(
+        b.config().join("cylinder.toml"),
+        format!("[trust.publishers]\nacme = {public:?}\n"),
+    )
+    .unwrap();
+    let out = b.run(&["plugin", "add", plugin.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("signed by acme"));
+    assert!(b.owner().contains("publisher = \"acme\""), "{}", b.owner());
+    assert!(b.owner().contains("signed = true"));
+}
+
+#[test]
+fn plugin_commands_run_and_a_tampered_plugin_never_does() {
+    let b = Box::new();
+    b.install(&b.sample());
+    let out = b.run(&["hello-py", "a", "b"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "hello from conformance-py: a b");
+    assert_eq!(b.run(&["hello-py", "fail"]).status.code(), Some(5));
+
+    let stored = b.stored()[0].clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stored, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            stored.join("plugin.py"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+    }
+    let code = std::fs::read_to_string(stored.join("plugin.py")).unwrap();
+    std::fs::write(stored.join("plugin.py"), code + "\nraise SystemExit(99)\n").unwrap();
+    let out = b.run(&["hello-py", "a"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(text(&out.stdout), "");
+    assert!(
+        text(&out.stderr).contains("does not match its pin"),
+        "{}",
+        text(&out.stderr)
+    );
+    let doctor = b.run(&["plugin", "doctor"]);
+    assert_eq!(doctor.status.code(), Some(1));
+    assert!(
+        text(&doctor.stdout).contains("it will not run"),
+        "{}",
+        text(&doctor.stdout)
+    );
+
+    // A changed manifest keeps the plugin from loading at all.
+    std::fs::set_permissions(
+        stored.join("cylinder-plugin.toml"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(stored.join("cylinder-plugin.toml")).unwrap();
+    std::fs::write(stored.join("cylinder-plugin.toml"), manifest + "\n").unwrap();
+    let out = b.run(&["hello-py", "a"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("stored manifest does not match its pin"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+const PASS: &str =
+    "@plugin.on('policy/decide', 'waterfall')\ndef d(ctx, args, next):\n    return next(args)\n";
+
+#[test]
+fn upgrade_shows_the_manifest_diff() {
+    let b = Box::new();
+    let src = b.path().join("src");
+    let v1 = python_fixture(&src.join("v1"), "greeter-up", "intents = [\"greets\"]", "");
+    b.install(&v1);
+    let before = b.owner();
+    let v2 = python_fixture(
+        &src.join("v2"),
+        "greeter-up",
+        "intents = [\"greets\"]\n[[listen]]\nevent = \"policy/decide\"\nmode = \"waterfall\"",
+        PASS,
+    );
+    let manifest = std::fs::read_to_string(v2.join("cylinder-plugin.toml")).unwrap();
+    std::fs::write(
+        v2.join("cylinder-plugin.toml"),
+        manifest.replace("version = \"1.0.0\"", "version = \"1.1.0\""),
+    )
+    .unwrap();
+
+    b.policy("");
+    let out = b.run(&[
+        "plugin",
+        "upgrade",
+        "greeter-up",
+        v2.to_str().unwrap(),
+        "--unsigned",
+    ]);
+    assert_eq!(out.status.code(), Some(3));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("changed version: 1.0.0 -> 1.1.0"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("added listen: policy/decide (waterfall)"),
+        "{stdout}"
+    );
+    assert_eq!(b.owner(), before);
+
+    b.policy(ALLOW_INSTALL);
+    let out = b.run(&[
+        "plugin",
+        "upgrade",
+        "greeter-up",
+        v2.to_str().unwrap(),
+        "--unsigned",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_ne!(b.owner(), before);
+    assert!(b.owner().contains("version = \"1.1.0\""));
+}
+
+#[test]
+fn disable_is_the_kill_switch() {
+    let b = Box::new();
+    b.install(&b.sample());
+    assert_eq!(
+        b.run(&["plugin", "disable", "conformance-py"])
+            .status
+            .code(),
+        Some(0)
+    );
+    let out = b.run(&["hello-py"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("unknown command `hello-py`"));
+    assert!(text(&b.run(&["plugin", "list"]).stdout).contains("disabled"));
+    assert_eq!(
+        b.run(&["plugin", "enable", "conformance-py"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(b.run(&["hello-py"]).status.code(), Some(0));
+}
+
+#[test]
+fn removing_a_plugin_with_open_effects_is_refused() {
+    let b = Box::new();
+    b.install(&b.sample());
+    plant(&b, None);
+    for command in ["remove", "disable"] {
+        let out = b.run(&["plugin", command, "conformance-py"]);
+        assert_eq!(out.status.code(), Some(1), "{command}");
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains("still has 1 open durable effect(s) (conformance-py.cleanup)"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("--abandon"), "{stderr}");
+    }
+    assert!(b.owner().contains("[plugins.conformance-py]"));
+    let out = b.run(&["plugin", "remove", "conformance-py", "--abandon"]);
+    assert_eq!(out.status.code(), Some(3), "abandon is strong by default");
+    b.policy(&format!("{ALLOW_INSTALL}{ALLOW_ABANDON}"));
+    let out = b.run(&["plugin", "remove", "conformance-py", "--abandon"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!b.owner().contains("conformance-py"));
+    assert_eq!(b.stored(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn project_requests_are_reported_and_never_installed() {
+    let b = Box::new();
+    let project = b.path().join("project");
+    std::fs::create_dir_all(project.join(".cylinder")).unwrap();
+    std::fs::create_dir_all(project.join("src")).unwrap();
+    std::fs::write(
+        project.join(".cylinder/cylinder.toml"),
+        "requires = [\"hetzner\"]\n",
+    )
+    .unwrap();
+    let out = b
+        .cy()
+        .args(["plugin", "doctor"])
+        .current_dir(project.join("src"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        text(&out.stdout).contains("wants plugin hetzner"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert_eq!(b.owner(), "");
+    assert_eq!(b.stored(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn schema_is_printed() {
+    let b = Box::new();
+    let out = b.run(&["plugin", "schema"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["definitions"]["Manifest"].is_object());
+    assert!(v["methods"]["next/invoke"].is_object());
+}
+
+fn redactor(src: &Path, name: &str, body: &str) -> PathBuf {
+    python_fixture(
+        src,
+        name,
+        "[[listen]]\nevent = \"render/output\"\nmode = \"waterfall\"",
+        body,
+    )
+}
+
+#[test]
+fn output_passes_through_redaction() {
+    let b = Box::new();
+    b.install(&b.sample());
+    let dir = redactor(
+        &b.path().join("src"),
+        "scrub",
+        &format!(
+            "@plugin.on('render/output', 'waterfall')\ndef r(ctx, args, next):\n    \
+             args['text'] = args['text'].replace({PLANTED:?}, '[redacted]')\n    return next(args)\n"
+        ),
+    );
+    b.install(&dir);
+    let out = b.run(&["hello-py", PLANTED]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "hello from conformance-py: [redacted]");
+}
+
+#[test]
+fn a_crashing_redaction_plugin_fails_output_closed() {
+    let b = Box::new();
+    b.install(&b.sample());
+    let dir = redactor(
+        &b.path().join("src"),
+        "broken-scrub",
+        "@plugin.on('render/output', 'waterfall')\ndef r(ctx, args, next):\n    os._exit(2)\n",
+    );
+    b.install(&dir);
+    let out = b.run(&["hello-py", "visible"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(text(&out.stdout), "");
+    let stderr = text(&out.stderr);
+    assert!(stderr.contains("output withheld"), "{stderr}");
+    assert!(!stderr.contains("visible"), "{stderr}");
+}
+
+#[test]
+fn gc_and_doctor_use_plugin_compensators() {
+    let b = Box::new();
+    b.install(&b.sample());
+    plant(&b, Some(now_ms() - 1000));
+    let doctor = text(&b.run(&["doctor"]).stdout);
+    assert!(!doctor.contains("missing compensator"), "{doctor}");
+    // `cy doctor`, like every non-hot command, already ran the lifecycle backstop that expired
+    // the planted effect through the plugin's compensator; `cy gc` finds it clean.
+    let out = b.run(&["gc", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["clean"], true, "{v}");
+    let state = SharedState::open(b.journal().store().clone()).unwrap();
+    let cleaned = state.as_plugin("test").get("shared/cleaned/py/z").unwrap();
+    assert_eq!(cleaned.map(|e| e.value), Some(json!(true)));
+    b.run(&["plugin", "list", "--json"]);
+    b.run(&["doctor", "--json"]);
+}
