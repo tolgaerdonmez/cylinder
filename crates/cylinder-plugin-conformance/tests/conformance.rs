@@ -23,6 +23,7 @@ async fn harness(dir: &Path, suffix: &str) -> Harness {
 }
 
 /// Scenarios that only exist across the process boundary.
+#[allow(clippy::too_many_lines)]
 async fn protocol_only(h: &Harness, s: &str) {
     let svc = format!("greeter-{s}");
     let p = format!("conformance-{s}");
@@ -197,7 +198,7 @@ async fn native_twin_passes_the_same_scenarios() {
     let dir = tempfile::tempdir().unwrap();
     let h = Harness::new(&dir.path().join("cy.db"), Vec::new(), test_options(), true).await;
     scenarios::all(&h, "native").await;
-    assert!(h.host.spawned().is_empty());
+    assert_eq!(h.host.spawned(), Vec::<String>::new());
     h.close().await;
 }
 

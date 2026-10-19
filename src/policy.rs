@@ -81,7 +81,8 @@ struct OwnerFile {
 /// The owner's configuration.
 #[derive(Debug)]
 pub struct Owner {
-    /// The layered `cylinder.toml` (built-in, then the owner's), for the plugin catalog.
+    /// The layered `cylinder.toml` (built-in, then the owner's without pinned third-party
+    /// plugins), for the native plugin catalog.
     pub config: ConfigSet,
     /// The `[kernel]` section.
     pub kernel: KernelConfig,
@@ -103,6 +104,15 @@ fn read(dir: &Path, name: &str) -> Result<Option<(String, String)>, ConfigError>
             message: e.to_string(),
         }),
     }
+}
+
+/// `text` without its pinned plugin entries, if it has any.
+fn without_pinned(text: &str) -> Option<String> {
+    let mut table: toml::Table = toml::from_str(text).ok()?;
+    let plugins = table.get_mut("plugins")?.as_table_mut()?;
+    let before = plugins.len();
+    plugins.retain(|_, entry| entry.get("hash").is_none());
+    (plugins.len() != before).then(|| toml::to_string(&table).unwrap_or_default())
 }
 
 impl Owner {
@@ -135,6 +145,14 @@ impl Owner {
         sources.extend(config);
         let set = ConfigSet::from_sources(&sources)?;
         let file: OwnerFile = set.get("")?;
+        // Pinned third-party plugins (`[plugins.<name>] hash = …`) load through
+        // `crate::plugins::Session`, not the native catalog.
+        let set = match config.and_then(|(f, t)| without_pinned(t).map(|t| (f, t))) {
+            Some((f, text)) => {
+                ConfigSet::from_sources(&[(BUILTIN_LABEL, BUILTIN_CONFIG), (f, &text)])?
+            }
+            None => set,
+        };
         let mut projects = BTreeMap::new();
         for (name, entry) in file.projects {
             let id = ProjectId::parse(&name).map_err(|message| ConfigError {

@@ -20,6 +20,7 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn put(ctx: &Context, key: &str, value: Value) -> HandlerResult<()> {
     ctx.call("state", "put", json!({ "key": key, "value": value }))
         .map(|_| ())

@@ -5,6 +5,10 @@
 //! `native`): a `greeter-S` service, listeners on the `sample/*` events, a `hello-S` command,
 //! a `sample-S` capability provider and compensators. [`scenarios`] checks that behaviour through
 //! the runtime only, so the same checks run against a native plugin and its protocol twins.
+//!
+//! This is test support: its functions assert and panic on purpose.
+
+#![allow(clippy::missing_panics_doc)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -561,5 +565,57 @@ pub mod scenarios {
         parallel(h, s).await;
         emit(h, s).await;
         dispatch(h, s).await;
+    }
+}
+
+/// Writes a Python test plugin `name` under `root` with the SDK copied in: the manifest gets
+/// `name`, `version`, `command` and then `manifest`; `plugin.py` runs `body` between creating
+/// `plugin = Plugin()` and `plugin.serve()`.
+///
+/// # Panics
+///
+/// When the files cannot be written.
+#[must_use]
+pub fn python_fixture(root: &Path, name: &str, manifest: &str, body: &str) -> PathBuf {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["cylinder_plugin.py", "cylinder_plugin_protocol.py"] {
+        std::fs::copy(repo().join("sdk/python").join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("cylinder-plugin.toml"),
+        format!(
+            "name = \"{name}\"\nversion = \"1.0.0\"\ncommand = [\"python3\", \"-I\", \"-u\", \
+             \"plugin.py\"]\n{manifest}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("plugin.py"),
+        format!(
+            "import os, sys, threading\nsys.path.insert(0, \
+             os.path.dirname(os.path.abspath(__file__)))\nfrom cylinder_plugin import Plugin, \
+             RpcError\nplugin = Plugin()\n{body}\nplugin.serve()\n"
+        ),
+    )
+    .unwrap();
+    dir
+}
+
+/// Copies a directory tree (plain files and directories only).
+///
+/// # Panics
+///
+/// When a file cannot be copied.
+pub fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
     }
 }

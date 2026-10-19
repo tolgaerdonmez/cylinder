@@ -564,6 +564,34 @@ fn log_line(inner: &Inner, plugin: &str, line: &str) {
     }
 }
 
+/// A script plugin's scalar config fields as `CY_CONFIG_<FIELD>` variables (the full config is
+/// in `CY_CONFIG` as JSON).
+fn config_env(config: &Value) -> Vec<(String, String)> {
+    let mut env = vec![("CY_CONFIG".to_owned(), config.to_string())];
+    if let Value::Object(map) = config {
+        for (key, value) in map {
+            let text = match value {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => continue,
+            };
+            let name = key
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_uppercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>();
+            env.push((format!("CY_CONFIG_{name}"), text));
+        }
+    }
+    env
+}
+
 /// The fiber as a plugin sees it.
 #[must_use]
 pub fn fiber_info(fiber: &FiberRecord) -> FiberInfo {
@@ -755,11 +783,27 @@ impl PluginRef {
             error: e.to_string(),
         })?;
         guard(&inner.spawned).push(self.name.clone());
+        if let Err(e) = self.initialize(&inner, &conn, &installed).await {
+            conn.shutdown(inner.options.shutdown_grace).await;
+            return Err(e);
+        }
+        if let Some(l) = guard(&inner.live).get_mut(&self.name) {
+            l.conn = Some(conn.clone());
+        }
+        Ok(conn)
+    }
+
+    async fn initialize(
+        &self,
+        inner: &Inner,
+        conn: &Conn,
+        installed: &Installed,
+    ) -> Result<(), HostError> {
         let init = InitializeParams {
             protocol_versions: SUPPORTED.iter().map(|s| (*s).to_owned()).collect(),
             plugin: self.name.clone(),
             config: installed.config.clone(),
-            wired: m.wired(),
+            wired: installed.manifest.wired(),
         };
         let answer = conn
             .request(
@@ -767,32 +811,22 @@ impl PluginRef {
                 to_value(&init),
                 inner.options.start_timeout,
             )
-            .await;
-        let result = answer.and_then(|v| {
-            serde_json::from_value::<InitializeResult>(v).map_err(|e| HostError::Rpc {
+            .await?;
+        let version = serde_json::from_value::<InitializeResult>(answer)
+            .map_err(|e| HostError::Rpc {
                 plugin: self.name.clone(),
                 error: RpcError::new(code::INVALID_PARAMS, format!("initialize result: {e}")),
-            })
-        });
-        let version = match result {
-            Ok(r) => r.protocol_version,
-            Err(e) => {
-                conn.shutdown(inner.options.shutdown_grace).await;
-                return Err(e);
-            }
-        };
-        if !SUPPORTED.contains(&version.as_str()) {
-            conn.shutdown(inner.options.shutdown_grace).await;
-            return Err(HostError::Version {
+            })?
+            .protocol_version;
+        if SUPPORTED.contains(&version.as_str()) {
+            Ok(())
+        } else {
+            Err(HostError::Version {
                 plugin: self.name.clone(),
                 offered: SUPPORTED.join(", "),
                 answered: version,
-            });
+            })
         }
-        if let Some(l) = guard(&inner.live).get_mut(&self.name) {
-            l.conn = Some(conn.clone());
-        }
-        Ok(conn)
     }
 
     /// Sends `method` to the plugin and waits for its answer (starting it if needed).
@@ -856,6 +890,7 @@ impl PluginRef {
         let inner = self.inner()?;
         let m = &installed.manifest;
         let timeout = inner.options.call_timeout;
+        let config = config_env(&installed.config);
         let missing = |what: &str| HostError::Rpc {
             plugin: self.name.clone(),
             error: RpcError::new(code::METHOD_NOT_FOUND, format!("no script for {what}")),
@@ -872,11 +907,12 @@ impl PluginRef {
                     .get(&p.provider)
                     .and_then(|d| d.issue.clone())
                     .ok_or_else(|| missing(&p.provider))?;
-                let env = vec![
+                let mut env = vec![
                     ("CY_PROVIDER".to_owned(), p.provider.clone()),
                     ("CY_CAPABILITY".to_owned(), p.capability.clone()),
                     ("CY_FIBER".to_owned(), p.fiber.id.clone()),
                 ];
+                env.extend(config.iter().cloned());
                 let out = script::run(
                     &self.name,
                     &installed.dir,
@@ -906,10 +942,11 @@ impl PluginRef {
                     .find(|(provider, _)| m.provider_kind(provider) == p.kind)
                     .and_then(|(_, d)| d.revoke.clone())
                     .ok_or_else(|| missing(&p.kind))?;
-                let env = vec![
+                let mut env = vec![
                     ("CY_KIND".to_owned(), p.kind.clone()),
                     ("CY_FIBER".to_owned(), p.fiber.id.clone()),
                 ];
+                env.extend(config.iter().cloned());
                 let out = script::run(
                     &self.name,
                     &installed.dir,
@@ -934,7 +971,8 @@ impl PluginRef {
                     .find(|l| l.event == p.event)
                     .and_then(|l| l.run.clone())
                     .ok_or_else(|| missing(&p.event))?;
-                let env = vec![("CY_EVENT".to_owned(), p.event.clone())];
+                let mut env = vec![("CY_EVENT".to_owned(), p.event.clone())];
+                env.extend(config.iter().cloned());
                 let out = script::run(
                     &self.name,
                     &installed.dir,
@@ -958,7 +996,8 @@ impl PluginRef {
                     .get(&p.command)
                     .and_then(|c| c.run.clone())
                     .ok_or_else(|| missing(&p.command))?;
-                let env = vec![("CY_COMMAND".to_owned(), p.command.clone())];
+                let mut env = vec![("CY_COMMAND".to_owned(), p.command.clone())];
+                env.extend(config.iter().cloned());
                 let input = json!({ "args": p.args });
                 let out = script::run(
                     &self.name,
