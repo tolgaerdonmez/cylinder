@@ -7,7 +7,8 @@ use syn::{Data, DeriveInput, Fields, GenericArgument, PathArguments, Type, parse
 /// Derives `cylinder_core::Inject` for a struct of injected services.
 ///
 /// - `Arc<T>` fields are required and resolved by `T`'s `Service::NAME`.
-/// - `Option<Arc<T>>` fields are optional.
+/// - `Option<Arc<T>>` fields are optional; `#[inject(optional)]` says so explicitly and is
+///   refused on any other field type.
 /// - `#[inject(key = PATH)]` resolves the field through the `ServiceKey` constant `PATH` instead.
 #[proc_macro_derive(Inject, attributes(inject))]
 pub fn derive_inject(input: TokenStream) -> TokenStream {
@@ -53,14 +54,18 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     for field in &fields.named {
         let ident = field.ident.as_ref().expect("named field");
         let mut key: Option<syn::Path> = None;
+        let mut marked_optional = false;
         for attr in &field.attrs {
             if attr.path().is_ident("inject") {
                 attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("key") {
                         key = Some(meta.value()?.parse()?);
                         Ok(())
+                    } else if meta.path.is_ident("optional") {
+                        marked_optional = true;
+                        Ok(())
                     } else {
-                        Err(meta.error("expected `key = PATH`"))
+                        Err(meta.error("expected `key = PATH` or `optional`"))
                     }
                 })?;
             }
@@ -69,6 +74,11 @@ fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             let service = inner_arc(inner)
                 .ok_or_else(|| syn::Error::new_spanned(&field.ty, "expected `Option<Arc<T>>`"))?;
             (true, service)
+        } else if marked_optional {
+            return Err(syn::Error::new_spanned(
+                &field.ty,
+                "`#[inject(optional)]` needs a field of type `Option<Arc<T>>`",
+            ));
         } else {
             let service = inner_arc(&field.ty)
                 .ok_or_else(|| syn::Error::new_spanned(&field.ty, "expected `Arc<T>`"))?;

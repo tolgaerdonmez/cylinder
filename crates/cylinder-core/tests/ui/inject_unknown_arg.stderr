@@ -1,0 +1,5 @@
+error: expected `key = PATH` or `optional`
+  --> tests/ui/inject_unknown_arg.rs:13:14
+   |
+13 |     #[inject(maybe)]
+   |              ^^^^^

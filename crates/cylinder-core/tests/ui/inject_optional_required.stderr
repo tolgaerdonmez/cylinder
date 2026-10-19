@@ -1,0 +1,5 @@
+error: `#[inject(optional)]` needs a field of type `Option<Arc<T>>`
+  --> tests/ui/inject_optional_required.rs:14:12
+   |
+14 |     store: Arc<dyn Store>,
+   |            ^^^^^^^^^^^^^^

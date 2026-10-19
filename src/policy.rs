@@ -1,21 +1,251 @@
-//! Built-in policy tables per requester role (requirements P-2) and grant-level escalation.
+//! Owner configuration, policy decisions for projects, the built-in policy tables per requester
+//! role (requirements P-2) and grant-level escalation.
+//!
+//! The owner config directory holds two files:
+//!
+//! - `cylinder.toml`: `[kernel]`, `[plugins.<name>]`, `[projects."owner/repo"] url = "..."` (the
+//!   canonical URL override) and `[[label]]` entries. It is layered over a built-in
+//!   `cylinder.toml` that enables the first-party plugins.
+//! - `policy.toml`: the owner's `[[rule]]` entries.
+//!
+//! A missing file is an empty layer; a malformed one fails with file and line. The grant settings
+//! in `cylinder.toml` (`box`, `[identity]`, `[workspace]`, `[grants]`, `[profiles]`) are read by
+//! [`crate::config::Config`].
 //!
 //! Rules match canonical capability strings `provider:resource#access` with `*` wildcards; the
-//! most specific match wins within a layer (see [`crate::kernel::RuleSet::best`]). Anything no
-//! rule matches gets the kernel fallback, `strong`.
+//! most specific match wins within a layer (see [`crate::kernel::RuleSet::best_with`]). Anything
+//! no rule matches gets the kernel fallback, `strong`.
 
-use crate::kernel::{Capability, Layers, Requester, Rule, RuleSet, Verdict};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use cylinder_core::{ConfigError, ConfigSet, Store};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+
+use crate::kernel::{
+    Capability, Kernel, KernelConfig, LabelRule, Layers, ProjectLayer, ProjectState, Requester,
+    Rule, RuleSet, Verdict, builtin,
+};
+use crate::project::acceptance::{self, Accepted};
+use crate::project::{self, ProjectId, ProjectInputs, ProjectSource};
+
+/// The owner's main config file in the config directory.
+pub const OWNER_CONFIG: &str = "cylinder.toml";
+/// The owner's rule file in the config directory.
+pub const OWNER_POLICY: &str = "policy.toml";
+/// The label of the built-in config layer.
+pub const BUILTIN_LABEL: &str = "built-in cylinder.toml";
+/// The built-in config layer: the first-party plugins enabled by default.
+pub const BUILTIN_CONFIG: &str = "[plugins.github-app]\n[plugins.policy-layers]\n\
+                                  [plugins.project-git]\n[plugins.workspace-fs]\n";
+
+/// An owner `[projects."owner/repo"]` entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectEntry {
+    /// The canonical URL to resolve the project's default branch from.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerFile {
+    #[serde(default)]
+    kernel: KernelConfig,
+    #[serde(default)]
+    #[allow(
+        dead_code,
+        reason = "validated as a table here, read by the plugin catalog"
+    )]
+    plugins: toml::Table,
+    #[serde(default)]
+    projects: BTreeMap<String, ProjectEntry>,
+    #[serde(default)]
+    label: Vec<LabelRule>,
+    // Read by `crate::config::Config`.
+    #[serde(default, rename = "box")]
+    _box_name: Option<IgnoredAny>,
+    #[serde(default, rename = "identity")]
+    _identity: Option<IgnoredAny>,
+    #[serde(default, rename = "workspace")]
+    _workspace: Option<IgnoredAny>,
+    #[serde(default, rename = "grants")]
+    _grants: Option<IgnoredAny>,
+    #[serde(default, rename = "profiles")]
+    _profiles: Option<IgnoredAny>,
+}
+
+/// The owner's configuration.
+#[derive(Debug)]
+pub struct Owner {
+    /// The layered `cylinder.toml` (built-in, then the owner's), for the plugin catalog.
+    pub config: ConfigSet,
+    /// The `[kernel]` section.
+    pub kernel: KernelConfig,
+    /// The `[projects]` table.
+    pub projects: BTreeMap<ProjectId, ProjectEntry>,
+    /// The owner's rules and labels.
+    pub rules: RuleSet,
+}
+
+fn read(dir: &Path, name: &str) -> Result<Option<(String, String)>, ConfigError> {
+    let path = dir.join(name);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some((path.display().to_string(), text))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ConfigError {
+            file: Some(path.display().to_string()),
+            line: None,
+            path: String::new(),
+            message: e.to_string(),
+        }),
+    }
+}
+
+impl Owner {
+    /// Reads `cylinder.toml` and `policy.toml` from the owner config directory, if any.
+    ///
+    /// # Errors
+    ///
+    /// An unreadable or malformed file, located by file and line.
+    pub fn load(dir: Option<&Path>) -> Result<Self, ConfigError> {
+        fn pair(p: Option<&(String, String)>) -> Option<(&str, &str)> {
+            p.map(|(f, t)| (f.as_str(), t.as_str()))
+        }
+        let (config, policy) = match dir {
+            Some(dir) => (read(dir, OWNER_CONFIG)?, read(dir, OWNER_POLICY)?),
+            None => (None, None),
+        };
+        Self::from_sources(pair(config.as_ref()), pair(policy.as_ref()))
+    }
+
+    /// Builds the owner config from `(file label, text)` of `cylinder.toml` and `policy.toml`.
+    ///
+    /// # Errors
+    ///
+    /// A malformed file, located by file and line.
+    pub fn from_sources(
+        config: Option<(&str, &str)>,
+        policy: Option<(&str, &str)>,
+    ) -> Result<Self, ConfigError> {
+        let mut sources = vec![(BUILTIN_LABEL, BUILTIN_CONFIG)];
+        sources.extend(config);
+        let set = ConfigSet::from_sources(&sources)?;
+        let file: OwnerFile = set.get("")?;
+        let mut projects = BTreeMap::new();
+        for (name, entry) in file.projects {
+            let id = ProjectId::parse(&name).map_err(|message| ConfigError {
+                file: config.map(|(f, _)| f.to_owned()),
+                line: None,
+                path: format!("projects.{name}"),
+                message,
+            })?;
+            projects.insert(id, entry);
+        }
+        let rules = match policy {
+            Some((file, text)) => RuleSet::from_toml(file, text)?,
+            None => RuleSet::default(),
+        }
+        .with_labels(file.label);
+        Ok(Self {
+            config: set,
+            kernel: file.kernel,
+            projects,
+            rules,
+        })
+    }
+
+    /// The kernel over the built-in and owner layers.
+    #[must_use]
+    pub fn kernel(&self) -> Kernel {
+        Kernel::new(
+            self.kernel.clone(),
+            Layers {
+                builtin: builtin::rules(),
+                owner: self.rules.clone(),
+                project: None,
+            },
+        )
+    }
+
+    /// The canonical URL overrides from `[projects]`.
+    #[must_use]
+    pub fn urls(&self) -> BTreeMap<ProjectId, String> {
+        self.projects
+            .iter()
+            .filter_map(|(id, e)| e.url.clone().map(|u| (id.clone(), u)))
+            .collect()
+    }
+}
+
+/// A project's resolved policy inputs, its accepted content and the resulting kernel layer.
+#[derive(Debug, Clone)]
+pub struct ProjectView {
+    /// The project.
+    pub id: ProjectId,
+    /// The current default-branch inputs, or why they could not be resolved.
+    pub current: Result<ProjectInputs, String>,
+    /// The accepted content, if any.
+    pub accepted: Option<Accepted>,
+    /// The kernel's project layer.
+    pub layer: ProjectLayer,
+}
+
+impl ProjectView {
+    /// Resolves `id` through `source` and reads its accepted content from `store`.
+    ///
+    /// # Errors
+    ///
+    /// The acceptance table cannot be read.
+    pub async fn resolve(
+        source: &dyn ProjectSource,
+        store: Option<&Store>,
+        id: &ProjectId,
+        offline: bool,
+    ) -> Result<Self, String> {
+        let current = source.resolve(id, offline).await;
+        let accepted = match store {
+            Some(store) => acceptance::load(store, id).map_err(|e| e.to_string())?,
+            None => None,
+        };
+        let layer = project::layer(
+            id,
+            &current,
+            accepted.as_ref().map(Accepted::inputs).as_ref(),
+        );
+        Ok(Self {
+            id: id.clone(),
+            current,
+            accepted,
+            layer,
+        })
+    }
+
+    /// The project's policy state: [`ProjectState::Unresolved`] when the current inputs could
+    /// not be resolved, else the layer's state.
+    #[must_use]
+    pub fn state(&self) -> ProjectState {
+        if self.current.is_err() {
+            ProjectState::Unresolved
+        } else {
+            self.layer.state()
+        }
+    }
+
+    /// Why the project's policy is unusable, if it is.
+    #[must_use]
+    pub fn problem(&self) -> Option<&str> {
+        self.layer.candidate.as_ref().err().map(String::as_str)
+    }
+}
 
 fn rules(table: &[(&str, Verdict)]) -> RuleSet {
     RuleSet::of(
         table
             .iter()
-            .map(|(capability, verdict)| Rule {
-                capability: (*capability).to_owned(),
-                verdict: *verdict,
-                locked: false,
-                requester: None,
-            })
+            .map(|(capability, verdict)| Rule::new(capability, *verdict))
             .collect(),
     )
 }
@@ -61,14 +291,17 @@ pub fn job() -> RuleSet {
     ])
 }
 
-/// The rule layers for `role`: the built-in table and the owner's rules that apply to it.
+/// The rule layers for `role`: the built-in table with the kernel's built-in rules, and the
+/// owner's rules that apply to it.
 #[must_use]
 pub fn layers(role: Requester, owner: &RuleSet) -> Layers {
+    let mut builtin = match role {
+        Requester::Orchestrator => orchestrator(),
+        Requester::Job => job(),
+    };
+    builtin.rules.extend(builtin::rules().rules);
     Layers {
-        builtin: match role {
-            Requester::Orchestrator => orchestrator(),
-            Requester::Job => job(),
-        },
+        builtin,
         owner: owner.for_role(role),
         project: None,
     }

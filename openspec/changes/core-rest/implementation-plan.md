@@ -17,6 +17,7 @@
   - Key `(number of labels, literal characters, verdict)`.
 - **Choice**: the second.
 - **Rationale**: a label is an explicit classification of the resource; the built-in production lock must win over specific unlabelled rules in the same layer.
+- **Across layers**: a locked built-in rule that is stricter than the owner's best rule wins unless the owner rule requires all of its labels (report §18.1: "the owner can unlock them in layer 2"), so a broad owner `auto` rule never unlocks production by accident.
 
 ### D3: Kernel types for the project layer
 
@@ -39,7 +40,7 @@
 - **Options considered**:
   - `git2`/`gix` library - large dependency, credential handling re-implemented.
   - The `git` program with a sanitized environment against a private bare repository.
-- **Choice**: `git` via `std::process::Command`: every inherited `GIT_*` variable removed, `GIT_TERMINAL_PROMPT=0`, `GIT_DIR` = `<state>/projects/<owner>/<repo>.git`, current directory = that store; `ls-remote --symref -- <url> HEAD` for the branch, `fetch --no-tags --no-write-fetch-head --force -- <url> +refs/heads/<b>:refs/cylinder/default`, `rev-parse --verify refs/cylinder/default^{commit}`, `ls-tree -z <commit> -- .cylinder/<file>` (must be mode `100644`/`100755`, type blob), `cat-file blob <oid>`. Offline fallback reads the last `refs/cylinder/default`. The trait is `ProjectSource { resolve(&ProjectId, offline: bool) -> BoxFuture<Result<ProjectInputs, String>> }`, service name `project-source`.
+- **Choice**: provided by the first-party `project-git` plugin, whose config (`root`, `urls`) the host fills through `intercept`; `git` via `std::process::Command`: every inherited `GIT_*` variable removed, `GIT_TERMINAL_PROMPT=0`, `GIT_DIR` = `<state>/projects/<owner>/<repo>.git`, current directory = that store; `ls-remote --symref -- <url> HEAD` for the branch, `fetch --no-tags --no-write-fetch-head --force -- <url> +refs/heads/<b>:refs/cylinder/default`, `rev-parse --verify refs/cylinder/default^{commit}`, `ls-tree -z <commit> -- .cylinder/<file>` (must be mode `100644`/`100755`, type blob), `cat-file blob <oid>`. Offline fallback reads the last `refs/cylinder/default`. The trait is `ProjectSource { resolve(&ProjectId, offline: bool) -> BoxFuture<Result<ProjectInputs, String>> }`, service name `project-source`.
 - **Rationale**: P-5; `git` is present wherever workers run; no new crate.
 
 ### D6: Acceptance storage
@@ -112,7 +113,7 @@
 crates/cylinder-core-macros/src/lib.rs        modified  #[inject(optional)] marker and checks
 crates/cylinder-core/src/plugin.rs            modified  service! macro
 crates/cylinder-core/src/runtime.rs           modified  Ctx::scope, ScopeHandle, Ctx::intercept/intercepted, diagnostics
-crates/cylinder-core/src/config.rs            modified  intercept layer in Catalog::load, Catalog::known
+crates/cylinder-core/src/config.rs            modified  intercept layer in Catalog::load, Catalog::names
 crates/cylinder-core/src/error.rs             modified  Serialize for MissingService
 crates/cylinder-core/src/lib.rs               modified  re-exports
 crates/cylinder-core/tests/scopes.rs          new       scope and intercept tests
@@ -130,6 +131,7 @@ src/project/git.rs                            new       GitSource
 src/project/acceptance.rs                     new       policy_acceptance table, accept, load
 src/policy.rs                                 new       owner config, kernel construction, project decisions
 src/scope.rs                                  new       project scopes and the `project` service
+src/plugins.rs                                new       first-party plugins (`policy-layers`, `project-git`), catalog, Host::boot
 src/diff.rs                                   new       line diff
 src/main.rs                                   modified  cy policy status|check|accept; doctor plugins and projects
 src/lib.rs                                    modified  modules
@@ -137,6 +139,8 @@ tests/kernel.rs                               modified  helpers for the new type
 tests/project_policy.rs                       new       P-3, P-4, P-6
 tests/project_inputs.rs                       new       P-5
 tests/prompt.rs                               new       P-10
+tests/fixture/mod.rs                          new       origin + worker clone fixture for the git and CLI tests
+nix/package.nix                               modified  `git` in nativeCheckInputs for the sandboxed test run
 tests/policy_cli.rs                           new       CLI and doctor
 README.md                                     modified  status
 ```
@@ -168,10 +172,10 @@ README.md                                     modified  status
 | `crates/cylinder-core/tests/scopes.rs` | runtime-scopes: Disposing a scope; Sibling scopes are isolated; Scoped config override; Invalid override |
 | `crates/cylinder-core/tests/diagnostics.rs` | runtime-diagnostics: Missing service names its providers; Provided services by scope |
 | `tests/kernel.rs` | V1 kernel behaviour under the new types |
-| `tests/project_policy.rs` | project-policy: every scenario (Owner rule replaces built-in, Label rule outranks a specific rule, Labels from both files, Production label is strong, Other repository ignores the project layer, Looser rule ignored, Stricter rule applies, Accepted rule loosens, Locked rule wins, Deleting a stricter rule, Stripping the production label, Syntax error denies, Accepted content takes effect, Plugin capability tiered per project); runtime-scopes: Two projects; resolved-project-inputs: Custom source |
+| `tests/project_policy.rs` | project-policy: every scenario (Owner rule replaces built-in, Label rule outranks a specific rule, Labels from both files, Production label is strong, Owner unlocks explicitly, Other repository ignores the project layer, Looser rule ignored, Stricter rule applies, Accepted rule loosens, Locked rule wins, Deleting a stricter rule, Stripping the production label, Syntax error denies, Accepted content takes effect, Plugin capability tiered per project); runtime-scopes: Two projects; resolved-project-inputs: Custom source |
 | `tests/project_inputs.rs` | resolved-project-inputs: Worker branch has no effect; Moving the local origin ref; Hostile git environment ignored; Symlinked policy file; Unreachable remote with/without a cached commit |
 | `tests/prompt.rs` | approval-prompts: Reason comes last; Newline in the reason |
-| `tests/policy_cli.rs` | project-policy: Malformed owner policy; Acceptance needs a factor; Change awaiting acceptance; approval-prompts: Hostile resource in a check; runtime-diagnostics: Unknown plugin in owner config; Project awaiting acceptance; plus the planted fake secret never printed (N-4) |
+| `tests/policy_cli.rs` | project-policy: Malformed owner policy; Acceptance needs a factor; Change awaiting acceptance; approval-prompts: Hostile resource in a check; runtime-diagnostics: Plugins listed; Unknown plugin in owner config; Project awaiting acceptance; Project never fetched; plus the planted fake secret never printed (N-4) |
 
 ## Verification
 

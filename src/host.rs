@@ -1,62 +1,34 @@
 //! The plugin host for one command: a `cylinder-core` runtime with the kernel's guard, the host
-//! services (journal, root store, clock, box name) and the first-party plugins in the default set
-//! (`policy-layers`, `workspace-fs`, `github-app`), each of which the owner config can disable.
+//! services (journal, root store, clock, box name) and the first-party plugins the owner config
+//! enables (by default `github-app`, `policy-layers`, `project-git` and `workspace-fs`; see
+//! [`crate::plugins`]).
 
 use std::sync::Arc;
 
-use cylinder_core::{BoxError, Ctx, FiberHandle, Journal, Plugin, PluginSpec, Runtime, Service};
-use schemars::JsonSchema;
-use serde::Deserialize;
+use cylinder_core::{ConfigError, Ctx, FiberHandle, Journal, Plugin, Runtime, Service};
 
 use crate::app::App;
 use crate::clock::Clock;
 use crate::github::{BoxName, GithubPlugin, GithubService};
-use crate::kernel::{Kernel, Layers, Policy, PolicyLayers};
+use crate::kernel::Kernel;
 use crate::output::{CyError, CyResult};
+use crate::plugins::{ProjectGitPlugin, catalog};
+use crate::project::ProjectSource;
 use crate::rootstore::RootStore;
-use crate::workspace::WorkspacePlugin;
 
 impl Service for dyn Clock {
     const NAME: &'static str = "clock";
 }
 
-/// An empty plugin config.
-#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NoConfig {}
-
-/// The `policy-layers` plugin: provides `policy`, dispatching `policy/decide` with the kernel
-/// floor as the innermost default.
-pub struct PolicyLayersPlugin;
-
-impl Plugin for PolicyLayersPlugin {
-    const NAME: &'static str = "policy-layers";
-    type Config = NoConfig;
-    type Deps = ();
-
-    fn provides() -> &'static [&'static str] {
-        &["policy"]
-    }
-
-    fn apply(
-        ctx: Ctx,
-        _config: NoConfig,
-        (): (),
-    ) -> impl std::future::Future<Output = Result<(), BoxError>> + Send {
-        let policy: Arc<dyn Policy> = Arc::new(PolicyLayers::new(ctx.clone()));
-        std::future::ready(
-            ctx.provide(&<dyn Policy>::key(), policy)
-                .map_err(BoxError::from),
-        )
-    }
-}
-
 /// A running host.
 pub struct Host {
-    runtime: Runtime,
-    plugins: Vec<FiberHandle>,
-    /// The journal.
-    pub journal: Arc<Journal>,
+    /// The runtime.
+    pub runtime: Runtime,
+    /// The kernel over the built-in and owner layers.
+    pub kernel: Kernel,
+    /// The loaded plugins, or the config error that stopped every plugin from starting.
+    pub plugins: Result<Vec<FiberHandle>, ConfigError>,
+    journal: Option<Arc<Journal>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -66,39 +38,55 @@ impl std::fmt::Debug for Host {
 }
 
 impl Host {
-    /// Starts the host for `app`.
+    /// Starts the host for `app`, opening (and creating) the journal.
     ///
     /// # Errors
     ///
-    /// The journal cannot be opened, a plugin config is invalid or a plugin fails to start.
+    /// The journal cannot be opened, a plugin config is invalid or a host service fails.
     pub async fn start(app: &App) -> CyResult<Self> {
-        let journal = app.journal()?;
+        let host = Self::boot(app, Some(app.journal()?)).await?;
+        if let Err(e) = &host.plugins {
+            return Err(CyError::new("config.invalid", e.to_string()).hint(
+                "fix the file named in the message; cylinder never guesses around bad config",
+            ));
+        }
+        Ok(host)
+    }
+
+    /// Boots the host for `app` with `journal`, if any, keeping a plugin config error in
+    /// [`Host::plugins`]. Without a journal, plugins that need one wait for it.
+    ///
+    /// # Errors
+    ///
+    /// A host service cannot be provided.
+    pub async fn boot(app: &App, journal: Option<Arc<Journal>>) -> CyResult<Self> {
         let runtime = Runtime::new();
-        Kernel::new(app.config.kernel.clone(), Layers::default()).install(&runtime, Vec::new());
+        let kernel = app.config.owner.kernel();
+        kernel.install(&runtime, Vec::new());
         let ctx = runtime.ctx();
-        ctx.provide(&Journal::key(), journal.clone())?;
+        if let Some(journal) = &journal {
+            ctx.provide(&Journal::key(), journal.clone())?;
+        }
         ctx.provide(&RootStore::key(), Arc::new(app.rootstore()))?;
         ctx.provide(&<dyn Clock>::key(), app.clock.clone())?;
         if let Ok(name) = app.box_name() {
             ctx.provide(&BoxName::key(), Arc::new(BoxName(name)))?;
         }
-        let mut specs = Vec::new();
-        if app.config.plugin_enabled(PolicyLayersPlugin::NAME)? {
-            specs.push(PluginSpec::of::<PolicyLayersPlugin>(NoConfig {}));
+        let mut urls = toml::Table::new();
+        for (id, url) in app.config.owner.urls() {
+            urls.insert(id.to_string(), toml::Value::String(url));
         }
-        if app.config.plugin_enabled(WorkspacePlugin::NAME)? {
-            specs.push(PluginSpec::of::<WorkspacePlugin>(NoConfig {}));
-        }
-        if app.config.plugin_enabled(GithubPlugin::NAME)? {
-            runtime.declare_provider(GithubPlugin::NAME, GithubPlugin::provides());
-            specs.push(PluginSpec::of::<GithubPlugin>(app.github_config()?));
-        }
-        let mut plugins = Vec::new();
-        for spec in specs {
-            plugins.push(ctx.load(spec).await);
-        }
+        let mut git = toml::Table::new();
+        git.insert(
+            "root".to_owned(),
+            toml::Value::String(app.state_dir.join("projects").display().to_string()),
+        );
+        git.insert("urls".to_owned(), toml::Value::Table(urls));
+        let ctx = ctx.intercept(ProjectGitPlugin::NAME, git);
+        let plugins = catalog().load(&ctx, &app.config.owner.config).await;
         Ok(Self {
             runtime,
+            kernel,
             plugins,
             journal,
         })
@@ -108,6 +96,23 @@ impl Host {
     #[must_use]
     pub fn ctx(&self) -> Ctx {
         self.runtime.ctx()
+    }
+
+    /// The journal.
+    ///
+    /// # Errors
+    ///
+    /// The host was booted without one.
+    pub fn journal(&self) -> CyResult<Arc<Journal>> {
+        self.journal
+            .clone()
+            .ok_or_else(|| CyError::internal("the host has no journal"))
+    }
+
+    /// The `project-source` service, if a plugin provides it.
+    #[must_use]
+    pub fn project_source(&self) -> Option<Arc<dyn ProjectSource>> {
+        self.ctx().service::<dyn ProjectSource>()
     }
 
     /// The `github` service.
@@ -122,6 +127,7 @@ impl Host {
         let why = self
             .plugins
             .iter()
+            .flatten()
             .find(|p| p.name() == GithubPlugin::NAME)
             .map_or_else(
                 || "the github-app plugin is disabled".to_owned(),

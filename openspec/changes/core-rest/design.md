@@ -33,7 +33,7 @@ cy policy check|status|accept, cy doctor
    │     └─ GitSource              ls-remote --symref <canonical url> HEAD; fetch into <state>/projects/<o>/<r>.git
    ├─ project::acceptance          policy_acceptance table (+ audit in the same transaction)
    ├─ kernel::ProjectLayer         candidate (parsed or located error) + accepted (parsed) → Kernel::with_project
-   ├─ scope::open_project()        ctx.scope("project o/r", ["policy","project"]) provides `project`
+   ├─ scope::open_project()        ctx.scope("project o/r", ["project"]) provides `project`
    └─ Kernel::decide(scope ctx)    parse → allowlist → floor(layers, labels, acceptance) → policy/decide → max
 ```
 

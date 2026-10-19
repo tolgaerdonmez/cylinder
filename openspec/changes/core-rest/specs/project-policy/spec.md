@@ -35,11 +35,15 @@ A capability's labels SHALL be the union of the labels of every `[[label]]` entr
 - **THEN** `deploy:acme/app/web#run` carries both labels
 
 ### Requirement: Built-in production lock
-The built-in layer SHALL contain a locked rule giving `strong` to any capability labelled `env=prod`.
+The built-in layer SHALL contain a locked rule giving `strong` to any capability labelled `env=prod`. A locked built-in rule SHALL yield to a looser owner rule only when that owner rule requires all of the built-in rule's labels.
 
 #### Scenario: Production label is strong
-- **WHEN** the owner's `cylinder.toml` labels `deploy:shop#run` with `env=prod` and no owner rule matches it
+- **WHEN** the owner's `cylinder.toml` labels `deploy:acme/shop#run` with `env=prod` and the owner's only matching rule is an unlabelled `deploy:*` = `auto`
 - **THEN** the verdict is `strong`
+
+#### Scenario: Owner unlocks explicitly
+- **WHEN** the owner adds a rule `deploy:*` with label `env=prod` = `word`
+- **THEN** the verdict for the labelled capability is `word`
 
 ### Requirement: Project resources
 The project layer SHALL apply only to capabilities whose resource lies inside the project's resources: by default the project's `owner/repo` and everything under `owner/repo/`, plus the patterns listed in `[project] resources` of the project's `cylinder.toml`. For other capabilities the project's rules and labels SHALL be ignored.
@@ -103,7 +107,7 @@ An acceptance record SHALL store the project, the content hash, the commit, both
 - **THEN** looser project rules in that content apply and the audit log has a `policy.accept` record with the content hash
 
 ### Requirement: Project policy status
-`cy policy status <project>` SHALL report the resolved commit, the current and accepted content hashes and one state: `accepted`, `awaiting acceptance` (current differs from accepted or nothing is accepted yet while project files exist), `no project policy`, or `malformed` with file and line.
+`cy policy status <project>` SHALL report the resolved commit, the current and accepted content hashes and one state: `accepted`, `awaiting acceptance` (current differs from accepted or nothing is accepted yet while project files exist), `no project policy`, `malformed` with file and line, or `unresolved` with the reason the inputs could not be resolved.
 
 #### Scenario: Change awaiting acceptance
 - **WHEN** the default branch's policy differs from the accepted content

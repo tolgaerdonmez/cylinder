@@ -2,9 +2,10 @@
 //!
 //! - A capability is parsed before any plugin sees it; an unparsable one is denied.
 //! - The account allowlist (`[kernel.accounts]`) denies resources of unlisted accounts.
-//! - The floor verdict comes from the rule layers (built-in → owner → project); the `policy`
-//!   service and `policy/decide` listeners run with the floor as the innermost default, and the
-//!   final verdict is the stricter of the floor and their answer. Plugins can tighten, never loosen.
+//! - The floor verdict comes from the rule layers (built-in → owner → project, see [`project`]
+//!   for how unaccepted project content can only tighten); the `policy` service and
+//!   `policy/decide` listeners run with the floor as the innermost default, and the final verdict
+//!   is the stricter of the floor and their answer. Plugins can tighten, never loosen.
 //! - Approving `strong` needs a factor record; approving `word` needs the recorded quote.
 //! - The `policy` and `approvals` services can only be provided by the owner-designated plugin,
 //!   unless the owner config sets `[kernel] allow_policy_replacement = true` and a `strong` factor
@@ -12,11 +13,14 @@
 //!
 //! The kernel is host code wrapping dispatch, not a listener, so no `prepend` can pre-empt it.
 
+pub mod builtin;
 pub mod capability;
+pub mod project;
+pub mod prompt;
 pub mod rules;
 pub mod verdict;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cylinder_core::{BoxError, Ctx, Event, Runtime, Service, mode};
@@ -24,7 +28,8 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 
 pub use capability::{Capability, CapabilityError};
-pub use rules::{Requester, Rule, RuleSet};
+pub use project::{ProjectLayer, ProjectRules, ProjectState};
+pub use rules::{LabelRule, Requester, Rule, RuleSet};
 pub use verdict::Verdict;
 
 /// The verdict for a capability no rule matches. Fail safe until the default tables (V2) land.
@@ -120,6 +125,8 @@ pub struct DecideArgs {
     pub capability: Capability,
     /// The kernel's floor verdict.
     pub floor: Verdict,
+    /// The labels the capability carries, sorted.
+    pub labels: Vec<String>,
 }
 
 /// The policy decision event: around-middleware returning a verdict.
@@ -151,6 +158,8 @@ pub struct Decision {
     pub capability: Option<String>,
     /// The floor from the rule layers.
     pub floor: Option<Verdict>,
+    /// The labels the capability carries, sorted.
+    pub labels: Vec<String>,
     /// Why, for denials.
     pub reason: Option<String>,
 }
@@ -161,6 +170,7 @@ impl Decision {
             verdict: Verdict::Deny,
             capability: None,
             floor: None,
+            labels: Vec::new(),
             reason: Some(reason),
         }
     }
@@ -171,28 +181,76 @@ impl Decision {
 pub struct Layers {
     /// Built-in defaults.
     pub builtin: RuleSet,
-    /// The owner's rules.
+    /// The owner's rules and labels.
     pub owner: RuleSet,
-    /// The project's rules, if any.
-    pub project: Option<RuleSet>,
+    /// The project's current and accepted rules, if the decision is made for a project.
+    pub project: Option<ProjectLayer>,
+}
+
+/// The floor for one capability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Floor {
+    /// The verdict.
+    pub verdict: Verdict,
+    /// The labels the capability carries, sorted (current and accepted labels together).
+    pub labels: Vec<String>,
+    /// Why, when the project layer forces a denial.
+    pub reason: Option<String>,
 }
 
 impl Layers {
     /// The floor verdict for a canonical capability string.
     #[must_use]
     pub fn floor(&self, capability: &str) -> Verdict {
-        let owner = self.owner.best(capability);
-        let base = owner.or_else(|| self.builtin.best(capability));
-        let locked = base.is_some_and(|r| r.locked);
-        let mut verdict = base.map_or(FALLBACK, |r| r.verdict);
-        // Stricter project rules always apply; looser ones only once accepted and never over a lock.
-        if let Some(project) = &self.project
-            && let Some(rule) = project.best(capability)
-            && (rule.verdict > verdict || (project.accepted && !locked))
-        {
-            verdict = rule.verdict;
+        self.resolve(capability).verdict
+    }
+
+    /// The floor verdict, labels and denial reason for a canonical capability string.
+    #[must_use]
+    pub fn resolve(&self, capability: &str) -> Floor {
+        let base = project::Base {
+            builtin: &self.builtin,
+            owner: &self.owner,
+            fallback: FALLBACK,
+        };
+        let resource = Capability::parse(capability)
+            .map(|c| c.resource().to_owned())
+            .unwrap_or_default();
+        let floor = |e: project::Eval| Floor {
+            verdict: e.verdict,
+            labels: e.labels.into_iter().collect(),
+            reason: None,
+        };
+        let Some(layer) = &self.project else {
+            return floor(base.plain(capability));
+        };
+        let candidate = match &layer.candidate {
+            Ok(c) => c,
+            Err(e) => {
+                return Floor {
+                    verdict: Verdict::Deny,
+                    labels: base.plain(capability).labels.into_iter().collect(),
+                    reason: Some(format!("project `{}` policy is unusable: {e}", layer.name)),
+                };
+            }
+        };
+        match &layer.accepted {
+            Some(a) if a.hash == candidate.hash => {
+                floor(base.eval(layer, candidate, capability, &resource, true))
+            }
+            Some(a) => {
+                let current = base.eval(layer, candidate, capability, &resource, false);
+                let accepted = base.eval(layer, a, capability, &resource, true);
+                let labels: BTreeSet<String> =
+                    current.labels.union(&accepted.labels).cloned().collect();
+                Floor {
+                    verdict: current.verdict.stricter(accepted.verdict),
+                    labels: labels.into_iter().collect(),
+                    reason: None,
+                }
+            }
+            None => floor(base.eval(layer, candidate, capability, &resource, false)),
         }
-        verdict
     }
 }
 
@@ -208,6 +266,19 @@ impl Kernel {
     #[must_use]
     pub fn new(config: KernelConfig, layers: Layers) -> Self {
         Self { config, layers }
+    }
+
+    /// The same kernel deciding for a project.
+    #[must_use]
+    pub fn with_project(mut self, project: ProjectLayer) -> Self {
+        self.layers.project = Some(project);
+        self
+    }
+
+    /// The rule layers.
+    #[must_use]
+    pub fn layers(&self) -> &Layers {
+        &self.layers
     }
 
     /// Installs the replacement guard on `runtime`. Call before any plugin loads.
@@ -249,6 +320,10 @@ impl Kernel {
     ///
     /// The reason the capability is denied before policy runs.
     pub fn floor(&self, capability: &str) -> Result<(Capability, Verdict), String> {
+        self.resolve(capability).map(|(c, f)| (c, f.verdict))
+    }
+
+    fn resolve(&self, capability: &str) -> Result<(Capability, Floor), String> {
         let capability = Capability::parse(capability).map_err(|e| e.to_string())?;
         if let Some(allowed) = self.config.accounts.get(capability.provider())
             && !allowed.iter().any(|a| a == capability.account())
@@ -259,18 +334,33 @@ impl Kernel {
                 capability.provider()
             ));
         }
-        let floor = self.layers.floor(&capability.to_string());
+        let floor = self.layers.resolve(&capability.to_string());
         Ok((capability, floor))
     }
 
     /// Decides a capability. Plugins may only make the verdict stricter; any error denies.
     pub async fn decide(&self, ctx: &Ctx, capability: &str) -> Decision {
-        let (capability, floor) = match self.floor(capability) {
+        let (capability, resolved) = match self.resolve(capability) {
             Ok(v) => v,
             Err(reason) => return Decision::deny(reason),
         };
         let canonical = capability.to_string();
-        let args = DecideArgs { capability, floor };
+        let floor = resolved.verdict;
+        let labels = resolved.labels;
+        if let Some(reason) = resolved.reason {
+            return Decision {
+                verdict: Verdict::Deny,
+                capability: Some(canonical),
+                floor: Some(floor),
+                labels,
+                reason: Some(reason),
+            };
+        }
+        let args = DecideArgs {
+            capability,
+            floor,
+            labels: labels.clone(),
+        };
         let answer = match ctx.service::<dyn Policy>() {
             Some(policy) => policy.decide(args).await.map_err(|e| e.to_string()),
             None => ctx
@@ -283,12 +373,14 @@ impl Kernel {
                 verdict: floor.stricter(verdict),
                 capability: Some(canonical),
                 floor: Some(floor),
+                labels,
                 reason: None,
             },
             Err(reason) => Decision {
                 verdict: Verdict::Deny,
                 capability: Some(canonical),
                 floor: Some(floor),
+                labels,
                 reason: Some(format!("policy failed: {reason}")),
             },
         }

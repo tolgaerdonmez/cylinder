@@ -670,7 +670,7 @@ fn fail(journal: &Journal, id: &str, error: &CyError) -> CyResult<()> {
 }
 
 async fn issue(app: &App, host: &Host, grant: Grant) -> CyResult<Grant> {
-    let journal = host.journal.clone();
+    let journal = host.journal()?;
     match issue_inner(app, host, &grant).await {
         Ok(()) => get(&journal, &grant.id),
         Err(e) => {
@@ -697,7 +697,7 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
     let now = app.clock.now_ms();
     let max_expires = now + grant.request.max_ttl_ms;
     let expires = (now + grant.request.idle_ttl_ms).min(max_expires);
-    let journal = &host.journal;
+    let journal = &host.journal()?;
     let fiber = journal.open_fiber(
         &cause,
         "grant",
@@ -869,7 +869,7 @@ pub fn record_pushes(journal: &Journal, grant: &Grant, input: &str, now: i64) ->
 ///
 /// `grant.not_found`, or a disposal that could not finish (it is retried by `cy gc`).
 pub async fn end(app: &App, host: &Host, id: &str, reason: &str) -> CyResult<Report> {
-    let journal = host.journal.clone();
+    let journal = host.journal()?;
     let grant = get(&journal, id)?;
     let cause = Cause::new(KERNEL);
     match grant.state {
@@ -967,7 +967,7 @@ pub struct Maintenance {
 ///
 /// A database error.
 pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
-    let journal = host.journal.clone();
+    let journal = host.journal()?;
     let mut out = Maintenance::default();
     for grant in list(&journal)? {
         if grant.state != State::Active || !grant.end_on_exit {

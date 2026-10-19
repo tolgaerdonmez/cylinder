@@ -36,7 +36,8 @@ enum Command {
     /// Undo what crashed or expired: compensate stale intents, finish interrupted disposals,
     /// dispose expired grants and end grants whose `cy run` wrapper died.
     Gc,
-    /// Report journal, audit and GitHub health, including open effects nothing can undo.
+    /// Report journal, audit, GitHub, plugin and project policy health, including open effects
+    /// nothing can undo.
     Doctor {
         /// Skip the calls to GitHub.
         #[arg(long)]
@@ -75,6 +76,9 @@ enum Command {
         #[command(subcommand)]
         action: GithubAction,
     },
+    /// Inspect, check and accept project policy.
+    #[command(subcommand)]
+    Policy(PolicyCommand),
     /// Git credential helper for a grant's workspace.
     #[command(hide = true)]
     GitCredential {
@@ -172,6 +176,37 @@ enum GrantAction {
     Show {
         /// The grant.
         id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PolicyCommand {
+    /// Show each project's policy state: accepted, awaiting acceptance, malformed or none.
+    Status {
+        /// Projects (`owner/repo`); default: every project in the owner config or with an
+        /// accepted policy.
+        projects: Vec<String>,
+        /// Use the last fetched commits instead of fetching.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Decide capabilities (`provider:resource#access`) without granting anything.
+    Check {
+        /// The capabilities.
+        #[arg(required = true)]
+        capabilities: Vec<String>,
+        /// Decide for this project (`owner/repo`), with its default-branch policy.
+        #[arg(long)]
+        project: Option<String>,
+        /// The requester's reason, shown last in the approval prompt.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Accept the current default-branch content of a project's policy files (`strong`: the
+    /// owner's passphrase at a terminal).
+    Accept {
+        /// The project (`owner/repo`).
+        project: String,
     },
 }
 
@@ -359,6 +394,20 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
             redact::disable_core_dumps();
             github_command(app, action).await
         }
+        Command::Policy(PolicyCommand::Status { projects, offline }) => {
+            commands::policy::status(app, &projects, offline).await
+        }
+        Command::Policy(PolicyCommand::Check {
+            capabilities,
+            project,
+            reason,
+        }) => {
+            commands::policy::check(app, &capabilities, project.as_deref(), reason.as_deref()).await
+        }
+        Command::Policy(PolicyCommand::Accept { project }) => {
+            redact::disable_core_dumps();
+            commands::policy::accept(app, &project).await
+        }
         _ => Err(CyError::internal("unreachable command")),
     }
 }
@@ -542,15 +591,19 @@ fn broad_gh_login() -> bool {
 }
 
 async fn doctor(app: &App, offline: bool) -> CyResult<Report> {
-    if app.existing_journal()?.is_none() {
+    // Without state, boot without a journal so doctor creates none.
+    let journal = app.existing_journal()?;
+    let host = Host::boot(app, journal.clone()).await?;
+    let extra = commands::policy::doctor_extra(app, &host, journal.as_deref()).await;
+    let Some(journal) = journal else {
+        host.stop().await;
         let fresh = cylinder_core::journal::JournalReport {
             audit_records: Some(0),
             ..Default::default()
         };
-        return Ok(doctor_report(app, &fresh, None));
-    }
-    let host = Host::start(app).await?;
-    let report = host.journal.report()?;
+        return Ok(doctor_report(app, &fresh, None, &extra));
+    };
+    let report = journal.report()?;
     let github = if offline || app.rootstore().app()?.is_none() {
         None
     } else {
@@ -563,7 +616,7 @@ async fn doctor(app: &App, offline: bool) -> CyResult<Report> {
         })
     };
     host.stop().await;
-    Ok(doctor_report(app, &report, github.as_ref()))
+    Ok(doctor_report(app, &report, github.as_ref(), &extra))
 }
 
 #[allow(clippy::too_many_lines)] // one report: JSON and its text rendering side by side
@@ -571,8 +624,9 @@ fn doctor_report(
     app: &App,
     report: &cylinder_core::journal::JournalReport,
     github: Option<&serde_json::Value>,
+    extra: &commands::policy::Extra,
 ) -> Report {
-    let healthy = report.healthy();
+    let healthy = report.healthy() && extra.healthy();
     let mut warnings: Vec<String> = grant::separation_warning()
         .map(str::to_owned)
         .into_iter()
@@ -598,7 +652,7 @@ fn doctor_report(
         "unknown"
     };
     let app_info = app.rootstore().app().ok().flatten();
-    let json = json!({
+    let mut json = json!({
         "state_dir": app.state_dir,
         "healthy": healthy,
         "journal": report,
@@ -606,6 +660,9 @@ fn doctor_report(
         "github": { "app": app_info, "online": github },
         "warnings": warnings,
     });
+    if let (Some(json), serde_json::Value::Object(more)) = (json.as_object_mut(), extra.json()) {
+        json.extend(more);
+    }
     let counts = |m: &std::collections::BTreeMap<String, usize>| {
         if m.is_empty() {
             "none".to_owned()
@@ -669,6 +726,7 @@ fn doctor_report(
             g["status"], g["clock_skew_ms"], g["ratelimit_remaining"]
         );
     }
+    extra.write(&mut text);
     for w in &warnings {
         let _ = writeln!(text, "warning: {w}");
     }

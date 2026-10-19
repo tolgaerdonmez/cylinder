@@ -6,25 +6,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cylinder::kernel::{
     Approval, DecideArgs, FactorRecord, Kernel, KernelConfig, KernelError, Layers, Policy,
-    PolicyDecide, PolicyLayers, ReplacementApproval, Rule, RuleSet, Verdict,
+    PolicyDecide, PolicyLayers, ProjectLayer, ProjectRules, ReplacementApproval, Rule, RuleSet,
+    Verdict,
 };
 use cylinder_core::{BoxError, Next, On, PluginSpec, Runtime, Service};
 use futures::future::BoxFuture;
 
 fn rule(capability: &str, verdict: Verdict, locked: bool) -> Rule {
-    Rule {
-        capability: capability.to_owned(),
-        verdict,
-        locked,
-        requester: None,
-    }
+    let rule = Rule::new(capability, verdict);
+    if locked { rule.locked() } else { rule }
 }
 
+/// Owner rules, and project `acme/app` rules either accepted as they are or never accepted.
 fn layers(owner: Vec<Rule>, project: Option<(Vec<Rule>, bool)>) -> Layers {
     Layers {
         builtin: RuleSet::default(),
         owner: RuleSet::of(owner),
-        project: project.map(|(rules, accepted)| RuleSet { rules, accepted }),
+        project: project.map(|(rules, accepted)| {
+            let current = ProjectRules {
+                rules: RuleSet::of(rules),
+                resources: Vec::new(),
+                hash: "current".to_owned(),
+                present: true,
+            };
+            ProjectLayer {
+                name: "acme/app".to_owned(),
+                accepted: accepted.then(|| current.clone()),
+                candidate: Ok(current),
+            }
+        }),
     }
 }
 
