@@ -136,6 +136,10 @@ fn planted_secret_never_reaches_stdout_or_stderr() {
 
 #[test]
 fn panic_output_is_scrubbed() {
+    // The panic trigger is a debug-build test hook; release builds (the nix check) have none.
+    if !cfg!(debug_assertions) {
+        return;
+    }
     let env = Env::new();
     let planted = "ghs_PLANTEDpanicSECRET0123456789";
     let out = env

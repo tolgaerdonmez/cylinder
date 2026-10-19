@@ -106,13 +106,13 @@
 - **Choice**: the in-repo server; `Connection: close`, `Content-Length` and chunked bodies.
 - **Rationale**: L-3 needs a real git push path; spike §15.2 used the same shape.
 
-### D14: Stable `cy` path
+### D14: Stable `cy` path and workspace root
 
 - **Options considered**:
   - `std::env::current_exe()` - points into `/nix/store`, dies on garbage collection.
   - First `cy` on `PATH` whose canonical path equals the running binary's, else `current_exe`; `[workspace] cy` in the owner config overrides.
-- **Choice**: the `PATH` lookup with the override.
-- **Rationale**: W-1 survives nix upgrade and GC through the profile symlink.
+- **Choice**: the `PATH` lookup with the override; the workspace root likewise defaults per platform (`$XDG_RUNTIME_DIR` on Linux, `$TMPDIR` on macOS) and `[workspace] root` overrides it.
+- **Rationale**: W-1 survives nix upgrade and GC through the profile symlink; an explicit root keeps tests and multi-home setups off the shared temporary directory.
 
 ## File / Module Layout
 
@@ -137,9 +137,13 @@
 - `src/github/oauth.rs` (new) - device flow, refresh, manifest setup server.
 - `src/cache.rs` (new) - per-grant token cache, mint coordination.
 - `src/workspace.rs` (new) - layout, env, shim, hooks, compensator, stable `cy` path.
-- `src/commands/{credential,gh,hook,run,token}.rs` (new) - hot-path and wrapper commands.
-- `tests/common/{mod,fake_github}.rs` (new) - fake GitHub + git smart-HTTP server, helpers.
-- `tests/{grants,policy,github,git,workspace,cache,cli_contract}.rs` (new), `tests/cli.rs` (modified).
+- `src/commands/mod.rs` (new) - live-grant check and the `pre-push` hook step.
+- `src/commands/credential.rs` (new) - the git credential helper.
+- `src/commands/gh.rs` (new) - the `gh` shim and `cy token`.
+- `src/commands/run.rs` (new) - `cy run`.
+- `src/app.rs`, `src/host.rs` (new) - the per-command context and the plugin host.
+- `tests/support/{mod,fake_github}.rs` (new) - fake GitHub + git smart-HTTP server, the test box harness.
+- `tests/{grants,policy,github,git,workspace,cache,cli_contract,source}.rs` (new), `tests/cli.rs` (unchanged; passes through the new CLI).
 - `tests/ui/secret_debug.rs` (new) - compile-fail: `Secret` has no `Debug`.
 - `README.md` (modified) - status, setup and grant usage, macOS caveats.
 

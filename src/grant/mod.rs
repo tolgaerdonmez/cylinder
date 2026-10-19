@@ -368,6 +368,7 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     let expires_at = grant
         .fiber_id
         .as_ref()
+        .filter(|_| grant.state == State::Active)
         .and_then(|f| app.journal().ok()?.fiber(f).ok()?.expires_at);
     let warnings: Vec<&str> = separation_warning().into_iter().collect();
     let json = json!({

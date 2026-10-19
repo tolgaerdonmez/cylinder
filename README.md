@@ -2,9 +2,9 @@
 
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
-Status: phase V1 (`core-min`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its derive macros (`crates/cylinder-core-macros`) and the `cy` binary with the kernel rules and two commands, `cy gc` and `cy doctor`.
-Grants, GitHub, secrets and the other commands come in later phases.
+Status: phase V2 (`github-slice`).
+The workspace has the generic plugin runtime (`crates/cylinder-core`), its derive macros (`crates/cylinder-core-macros`) and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, and `cy gc` / `cy doctor`.
+Secrets, project policy, Linux privilege separation and protocol plugins come in later phases.
 
 ## Build
 
@@ -16,7 +16,65 @@ cargo run -- --help
 ```
 
 With nix, `nix build` builds `cy` with the same pinned toolchain and runs the test suite.
-`cy` keeps its state in `$CYLINDER_STATE_DIR`, else `$XDG_STATE_HOME/cylinder`, else `~/.local/state/cylinder`.
+`cy` keeps its state in `$CYLINDER_STATE_DIR`, else `$XDG_STATE_HOME/cylinder`, else `~/.local/state/cylinder`, and reads its config from `$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`.
+
+## Set up a box
+
+Each box has its own GitHub App, named `<owner>-<box>`, public so any account can install it, installed on selected repositories.
+
+```toml
+# ~/.config/cylinder/cylinder.toml
+box = "laptop"
+
+[identity]                                   # who agent commits show as
+name = "Ada Lovelace"
+email = "ada@example.com"
+signing_key = "/home/ada/.ssh/id_ed25519_agent"   # optional ssh signing key
+
+[plugins.github-app.config]
+owner = "ada"                                # names the App `ada-laptop` in `cy github setup`
+accounts = { ada = 1234567 }                 # login = numeric account id; nothing else is minted
+# mode = "app-bot"                           # default "user": dual identity (see below)
+```
+
+Then either create the App (prints a local URL to open; `--open` launches a browser only at a terminal):
+
+```sh
+cy github setup --box laptop
+cy github login --box laptop                 # device flow, once per box
+```
+
+or import an App that already exists (the source files are only read):
+
+```sh
+cy github import --box laptop --metadata app.json --key app.pem --user-token user-token.json
+cy github status
+```
+
+Root material lives in `state/root/` as `0600` files; nothing prints it.
+
+## Grants
+
+```sh
+cy grant caselaw-w1 --profile github-worker --repo acme/app --harness claude
+cy run --grant g_… --end-on-exit -- claude …   # ends the grant when the worker exits
+cy grant end g_…                                # or end it explicitly
+```
+
+A grant is `active`, `pending` (exit 3) or `denied` (exit 4).
+Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim; no token is ever in the environment.
+In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
+
+Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
+Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
+
+Limits that are true today:
+
+- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash.
+- Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
+- In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
+
+Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` ends the grant when the worker exits, and a killed wrapper is noticed by the next `cy gc` (run it at boot) or any other non-hot `cy` command.
 
 ## Development
 
@@ -26,4 +84,5 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) on 127.0.0.1 and need `git`, `openssl` and `ssh-keygen`.
 Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`; see `AGENTS.md`.

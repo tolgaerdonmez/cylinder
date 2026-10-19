@@ -171,3 +171,25 @@ fn doctor_reports_a_broken_audit_chain() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stdout).contains("audit chain broken at record 1"));
 }
+
+#[test]
+fn newer_cylinder_tables_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = cylinder::state::open(dir.path()).unwrap();
+    journal
+        .store()
+        .raw()
+        .execute("UPDATE app_meta SET value = '2' WHERE key = 'schema'", [])
+        .unwrap();
+    drop(journal);
+    let out = cy(dir.path()).args(["--json", "doctor"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("newer than this build"),
+        "{json}"
+    );
+}
