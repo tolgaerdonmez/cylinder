@@ -1,0 +1,8 @@
+error[E0119]: conflicting implementations of trait `Event` for type `Both`
+  --> tests/ui/two_modes.rs:11:1
+   |
+ 4 | impl Event for Both {
+   | ------------------- first implementation here
+...
+11 | impl Event for Both {
+   | ^^^^^^^^^^^^^^^^^^^ conflicting implementation for `Both`

@@ -1,0 +1,19 @@
+error[E0271]: type mismatch resolving `<Approve as Event>::Mode == Emit`
+  --> tests/ui/listener_wrong_mode.rs:14:24
+   |
+14 |     rt.ctx().on_emit::<Approve, _>(On::default(), |_| Ok(()));
+   |                        ^^^^^^^ type mismatch resolving `<Approve as Event>::Mode == Emit`
+   |
+note: expected this to be `Emit`
+  --> tests/ui/listener_wrong_mode.rs:8:17
+   |
+ 8 |     type Mode = mode::Serial;
+   |                 ^^^^^^^^^^^^
+note: required by a bound in `event::<impl Ctx>::on_emit`
+  --> src/event.rs
+   |
+   |     pub fn on_emit<E, F>(&self, opts: On, f: F)
+   |            ------- required by a bound in this associated function
+   |     where
+   |         E: Event<Mode = mode::Emit>,
+   |                  ^^^^^^^^^^^^^^^^^ required by this bound in `event::<impl Ctx>::on_emit`
