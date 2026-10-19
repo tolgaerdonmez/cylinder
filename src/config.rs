@@ -114,6 +114,10 @@ struct Top {
     // Read by `crate::plugins::trust::OwnerConfig`.
     #[serde(default)]
     trust: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    sources: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    indexes: Option<serde::de::IgnoredAny>,
 }
 
 /// The loaded owner configuration.
@@ -178,7 +182,14 @@ impl Config {
         let set = ConfigSet::from_files(&[file.as_path()]).map_err(|e| located(&e))?;
         let top: Top = set.get("").map_err(|e| located(&e))?;
         let owner = Owner::load(Some(dir)).map_err(|e| located(&e))?;
-        let _ = (top.plugins, top.projects, top.label, top.trust);
+        let _ = (
+            top.plugins,
+            top.projects,
+            top.label,
+            top.trust,
+            top.sources,
+            top.indexes,
+        );
         Ok(Self {
             dir: dir.to_path_buf(),
             set,

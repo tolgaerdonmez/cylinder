@@ -39,10 +39,10 @@ rustPlatform.buildRustPackage {
   cargoBuildFlags = [ "--package" "cylinder" ];
   cargoTestFlags = [ "--workspace" ];
 
-  # The tests run a fake GitHub on 127.0.0.1 and drive git (http-backend, and the project-policy
-  # tests' local repositories), openssl (test App keys), ssh-keygen (agent signing and plugin
-  # signatures), sops (the secrets tests), and real TypeScript (bun) and Python plugins; rustls
-  # needs a CA store in the sandbox.
+  # The tests run a fake GitHub and plugin-source fixture servers on 127.0.0.1 and drive git
+  # (http-backend, local repositories and plugin mirrors), openssl (test App keys), ssh-keygen
+  # (agent signing and plugin signatures), sops (the secrets tests), and real TypeScript (bun) and
+  # Python plugins; rustls needs a CA store in the sandbox.
   nativeCheckInputs = [
     bun
     cacert

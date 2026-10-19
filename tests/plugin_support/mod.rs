@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 #[allow(unused_imports)]
 pub use cylinder_plugin_conformance::{copy_tree, python_fixture, repo};
 
+pub mod fixtures;
+
 pub fn options(call_timeout: Duration) -> HostOptions {
     HostOptions {
         start_timeout: Duration::from_secs(20),

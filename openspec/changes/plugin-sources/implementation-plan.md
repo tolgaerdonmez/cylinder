@@ -109,7 +109,7 @@
 - `src/plugins/trust.rs` (modified): `Pin.resolved`, `[sources]`/`[indexes]` accessors, `installed()` gated by approvals with the interpreter pin, `pin()` writing the approval record.
 - `src/plugins/cli.rs` (modified): `add <source>`, `upgrade <name> [source]`, `sync`, `index add|remove|list`, `search`, doctor reporting approvals and interpreters, remove deleting the record.
 - `src/plugins/mod.rs` (modified): module list.
-- `tests/support/mod.rs` (modified): the fixture HTTP server, git mirror and archive builders.
+- `tests/support/fixtures.rs` (new) and `tests/support/mod.rs` (modified): the fixture HTTP server, git mirror and archive builders.
 - `tests/plugin_sources.rs` (new): sources, refusals, interpreter, sync and index tests through the `cy` binary.
 - `nix/package.nix` (modified): check inputs `git`, `cacert`; `SSL_CERT_FILE`; loopback networking on darwin.
 - `README.md` (modified): status, sources, sync, indexes.
@@ -149,6 +149,7 @@
   - Two boxes: box A installs from path, `github:`, URL, npm and PyPI; box B gets A's owner config and policy with an empty state and runs `cy plugin sync`: all stored with the pinned hashes, doctor healthy, commands run - "Fresh machine reproduces the set".
   - Box with one approved plugin and a hand-added pin, default policy: `sync` exits 3, hand-added not stored, approved one still runs - "Hand-added pin not installed by sync".
   - Source serving a changed tree: `sync` on a fresh box exits 1 naming both hashes - "Mismatching tree refused".
+  - Untagged `github:` pin whose default branch moved on after the install: `sync` on a fresh box fetches the pinned commit - "Fresh machine reproduces the set" (resolved half), "Resolved commit recorded".
   - Index in a local directory: `index add`, `index list` names it, `search conf` lists it, `add conformance-py` installs with the entry's hash; a wrong entry hash refused; a newer index version picked up by `upgrade <name>` without a source; `index remove` - "Index listed", "Install through an index", "Index hash mismatch refused", "Search", "Upgrade without a source".
 - Existing suites (`tests/plugin_cli.rs`, `plugin_script.rs`, `plugin_replace.rs`, conformance, host) stay green; their `Box::run` planted-secret check covers the new commands' output.
 

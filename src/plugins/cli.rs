@@ -754,6 +754,9 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 .ok_or_else(|| TrustError::NotInstalled(name.clone()))?;
             let mut report = Report::default();
             report.line(format!("source: {}", pin.source));
+            if let Some(resolved) = &pin.resolved {
+                report.line(format!("resolved: {resolved}"));
+            }
             report.line(format!("hash: {}", pin.hash));
             report.line(format!(
                 "status: {}",

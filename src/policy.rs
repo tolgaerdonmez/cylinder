@@ -79,6 +79,10 @@ struct OwnerFile {
     // Read by `crate::plugins::trust::OwnerConfig`.
     #[serde(default, rename = "trust")]
     _trust: Option<IgnoredAny>,
+    #[serde(default, rename = "sources")]
+    _sources: Option<IgnoredAny>,
+    #[serde(default, rename = "indexes")]
+    _indexes: Option<IgnoredAny>,
 }
 
 /// The owner's configuration.

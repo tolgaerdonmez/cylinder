@@ -185,8 +185,8 @@ fn split_version<'a>(s: &'a str, sep: &str) -> (&'a str, Option<&'a str>) {
 }
 
 impl Source {
-    /// Parses a source as `cy plugin add` takes it. An existing directory wins over every other
-    /// reading.
+    /// Parses a source as `cy plugin add` takes it. A string without one of the prefixes is a
+    /// directory when one exists there, else an index name.
     ///
     /// # Errors
     ///
@@ -598,7 +598,17 @@ impl Fetcher {
             Some(tag) => format!("{api}/repos/{owner}/{repo}/releases/tags/{tag}"),
             None => format!("{api}/repos/{owner}/{repo}/releases/latest"),
         };
-        let Some(release) = self.json(&url).await? else {
+        let release = self.json(&url).await.map_err(|e| {
+            if e.0.ends_with("HTTP 403") || e.0.ends_with("HTTP 429") {
+                fail(format!(
+                    "{} (GitHub allows 60 unauthenticated API requests per hour)",
+                    e.0
+                ))
+            } else {
+                e
+            }
+        })?;
+        let Some(release) = release else {
             return Ok(None);
         };
         let assets = release["assets"].as_array().cloned().unwrap_or_default();
