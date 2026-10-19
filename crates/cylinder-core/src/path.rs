@@ -123,6 +123,11 @@ impl Roots {
         self
     }
 
+    /// Every `(role, directory)`, in role order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.roots.iter().map(|(k, v)| (k.as_str(), v.as_path()))
+    }
+
     /// The root directory for `role`.
     #[must_use]
     pub fn get(&self, role: &str) -> Option<&Path> {

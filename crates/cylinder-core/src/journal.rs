@@ -88,6 +88,50 @@ pub struct Compensation<K: EffectKind> {
     pub handle: Option<K::Handle>,
 }
 
+/// Checks a dynamic kind's payload; returns why it is refused.
+pub type PayloadCheck = Arc<dyn Fn(&serde_json::Value) -> Result<(), String> + Send + Sync>;
+
+/// A durable-effect kind known only by name at run time, such as one a protocol plugin declares
+/// in its manifest. Payloads must pass `validate` (on write and before compensation) and
+/// [`check_untrusted`]; rows of another version are refused.
+#[derive(Clone)]
+pub struct DynamicKind {
+    /// The kind name.
+    pub kind: String,
+    /// The payload version.
+    pub version: u32,
+    /// The payload check.
+    pub validate: PayloadCheck,
+}
+
+impl std::fmt::Debug for DynamicKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynamicKind")
+            .field("kind", &self.kind)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a dynamic compensator receives: as [`Compensation`], with JSON payload and handle.
+#[derive(Debug, Clone)]
+pub struct DynCompensation {
+    /// The effect kind.
+    pub kind: String,
+    /// The effect's row id.
+    pub effect_id: i64,
+    /// The durable fiber the effect belongs to.
+    pub fiber: FiberRecord,
+    /// The host's fixed roots.
+    pub roots: Roots,
+    /// The payload version.
+    pub version: u32,
+    /// The validated payload.
+    pub payload: serde_json::Value,
+    /// The commit handle; `None` when the writer crashed before committing.
+    pub handle: Option<serde_json::Value>,
+}
+
 /// Authenticates journal rows with a key the host keeps away from untrusted writers.
 pub trait RowAuthenticator: Send + Sync {
     /// The tag of `data`.
@@ -282,6 +326,49 @@ impl<K: EffectKind> ErasedCompensator for Typed<K> {
             effect_id,
             fiber,
             roots,
+            payload,
+            handle,
+        });
+        Ok(Prepared { future })
+    }
+}
+
+type DynCompensateFn =
+    dyn Fn(DynCompensation) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync;
+
+struct Dynamic {
+    kind: DynamicKind,
+    f: Arc<DynCompensateFn>,
+}
+
+impl ErasedCompensator for Dynamic {
+    fn prepare(
+        &self,
+        effect_id: i64,
+        fiber: FiberRecord,
+        roots: Roots,
+        version: u32,
+        payload: serde_json::Value,
+        handle: Option<serde_json::Value>,
+    ) -> Result<Prepared, Refusal> {
+        if version != self.kind.version {
+            return Err(Refusal(format!(
+                "payload version {version} is not `{}` version {}",
+                self.kind.kind, self.kind.version
+            )));
+        }
+        check_untrusted(&payload)?;
+        (self.kind.validate)(&payload)
+            .map_err(|e| Refusal(format!("payload does not match `{}`: {e}", self.kind.kind)))?;
+        if let Some(h) = &handle {
+            check_untrusted(h)?;
+        }
+        let future = (self.f)(DynCompensation {
+            kind: self.kind.kind.clone(),
+            effect_id,
+            fiber,
+            roots,
+            version,
             payload,
             handle,
         });
@@ -504,6 +591,50 @@ impl Journal {
         );
     }
 
+    /// Registers a compensator for a dynamic kind as an effect of the plugin behind `ctx`, like
+    /// [`Journal::compensator`].
+    pub fn compensator_dynamic<F, Fut>(self: &Arc<Self>, ctx: &Ctx, kind: DynamicKind, f: F)
+    where
+        F: Fn(DynCompensation) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), BoxError>> + Send + 'static,
+    {
+        let name = kind.kind.clone();
+        let f: Arc<DynCompensateFn> = Arc::new(move |c| Box::pin(f(c)));
+        let erased: Arc<dyn ErasedCompensator> = Arc::new(Dynamic { kind, f });
+        self.compensators().insert(name.clone(), erased.clone());
+        let journal = self.clone();
+        ctx.add_disposer(
+            &format!("compensator {name}"),
+            Disposer::sync(move || {
+                let mut map = journal.compensators();
+                if map.get(&name).is_some_and(|c| Arc::ptr_eq(c, &erased)) {
+                    map.remove(&name);
+                }
+                Ok(())
+            }),
+        );
+    }
+
+    /// The number of live effects (intent, open, disposing or failed) per kind.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub fn live_by_kind(&self) -> Result<BTreeMap<String, usize>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT kind, COUNT(*) FROM effects WHERE state IN {LIVE} GROUP BY kind"
+            ))?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            let mut out = BTreeMap::new();
+            for row in rows {
+                let (kind, n) = row?;
+                out.insert(kind, usize::try_from(n).unwrap_or(0));
+            }
+            Ok(out)
+        })
+    }
+
     /// Whether a compensator for `kind` is registered in this process.
     #[must_use]
     pub fn has_compensator(&self, kind: &str) -> bool {
@@ -632,7 +763,38 @@ impl Journal {
         payload: &K::Payload,
     ) -> Result<Intent> {
         let value = serde_json::to_value(payload).map_err(|e| Error::Journal(e.to_string()))?;
-        check_untrusted(&value).map_err(|r| Error::Journal(format!("payload refused: {r}")))?;
+        self.intent_raw(cause, fiber, K::KIND, K::VERSION, label, &value)
+    }
+
+    /// Phase one for a kind known only by name (a protocol plugin's declared kind): the payload
+    /// must pass the kind's field check.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::intent`], plus a payload the kind's check refuses.
+    pub fn intent_dynamic(
+        &self,
+        cause: &Cause,
+        fiber: &str,
+        kind: &DynamicKind,
+        label: &str,
+        payload: &serde_json::Value,
+    ) -> Result<Intent> {
+        (kind.validate)(payload)
+            .map_err(|r| Error::Journal(format!("payload refused for `{}`: {r}", kind.kind)))?;
+        self.intent_raw(cause, fiber, &kind.kind, kind.version, label, payload)
+    }
+
+    fn intent_raw(
+        &self,
+        cause: &Cause,
+        fiber: &str,
+        kind: &str,
+        version: u32,
+        label: &str,
+        value: &serde_json::Value,
+    ) -> Result<Intent> {
+        check_untrusted(value).map_err(|r| Error::Journal(format!("payload refused: {r}")))?;
         let text = value.to_string();
         let lease = now_ms() + ms(self.options.intent_lease);
         let id = self.store.write(|tx| {
@@ -651,8 +813,8 @@ impl Journal {
                  VALUES (?1, ?2, ?3, ?4, ?5, 'intent', ?6, ?7, ?8)",
                 params![
                     fiber,
-                    K::KIND,
-                    K::VERSION,
+                    kind,
+                    version,
                     label,
                     text,
                     self.owner,
@@ -661,14 +823,7 @@ impl Journal {
                 ],
             )?;
             let id = tx.conn().last_insert_rowid();
-            let tag = self.tag(&effect_bytes(
-                id,
-                fiber,
-                K::KIND,
-                K::VERSION,
-                Some(&text),
-                None,
-            ));
+            let tag = self.tag(&effect_bytes(id, fiber, kind, version, Some(&text), None));
             tx.conn().execute(
                 "UPDATE effects SET tag = ?1 WHERE id = ?2",
                 params![tag, id],
@@ -677,7 +832,7 @@ impl Journal {
                 cause,
                 "journal.intent",
                 fiber,
-                &serde_json::json!({ "effect": id, "kind": K::KIND, "label": label }),
+                &serde_json::json!({ "effect": id, "kind": kind, "label": label }),
             )?;
             Ok(id)
         })?;
@@ -699,22 +854,47 @@ impl Journal {
         intent: Intent,
         handle: &K::Handle,
     ) -> Result<()> {
-        let intent = &{ intent };
         let value = serde_json::to_value(handle).map_err(|e| Error::Journal(e.to_string()))?;
-        check_untrusted(&value).map_err(|r| Error::Journal(format!("handle refused: {r}")))?;
+        self.commit_raw(cause, intent, K::KIND, &value)
+    }
+
+    /// Phase two for a kind known only by name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::commit`].
+    pub fn commit_dynamic(
+        &self,
+        cause: &Cause,
+        intent: Intent,
+        kind: &str,
+        handle: &serde_json::Value,
+    ) -> Result<()> {
+        self.commit_raw(cause, intent, kind, handle)
+    }
+
+    fn commit_raw(
+        &self,
+        cause: &Cause,
+        intent: Intent,
+        kind: &str,
+        value: &serde_json::Value,
+    ) -> Result<()> {
+        let intent = &{ intent };
+        check_untrusted(value).map_err(|r| Error::Journal(format!("handle refused: {r}")))?;
         let text = value.to_string();
         self.store.write(|tx| {
-            let payload: Option<String> = tx
+            let payload = tx
                 .conn()
                 .query_row(
-                    "SELECT payload FROM effects WHERE id = ?1 AND state = 'intent' AND owner = ?2
-                       AND kind = ?3",
-                    params![intent.id, self.owner, K::KIND],
-                    |r| r.get(0),
+                    "SELECT payload, version FROM effects
+                     WHERE id = ?1 AND state = 'intent' AND owner = ?2 AND kind = ?3",
+                    params![intent.id, self.owner, kind],
+                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u32>(1)?)),
                 )
                 .optional()?
-                .flatten();
-            let Some(payload) = payload else {
+                .and_then(|(p, v)| p.map(|p| (p, v)));
+            let Some((payload, version)) = payload else {
                 return Err(Error::Journal(format!(
                     "intent {} is no longer held by this process",
                     intent.id
@@ -723,8 +903,8 @@ impl Journal {
             let tag = self.tag(&effect_bytes(
                 intent.id,
                 &intent.fiber,
-                K::KIND,
-                K::VERSION,
+                kind,
+                version,
                 Some(&payload),
                 Some(&text),
             ));
@@ -738,7 +918,7 @@ impl Journal {
                 cause,
                 "journal.commit",
                 &intent.fiber,
-                &serde_json::json!({ "effect": intent.id, "kind": K::KIND }),
+                &serde_json::json!({ "effect": intent.id, "kind": kind }),
             )
         })
     }

@@ -1,0 +1,44 @@
+# The conformance sample in Python. Its behaviour is the contract the conformance suite checks
+# (crates/cylinder-plugin-conformance); the TypeScript, Python and Rust samples are identical
+# except for the suffix in their names.
+name = "conformance-py"
+version = "1.0.0"
+description = "Conformance sample (Python)"
+author = "cylinder"
+command = ["python3", "-I", "-u", "plugin.py"]
+provides = ["greeter-py"]
+inject = ["state", "journal"]
+dispatch = ["sample/ping"]
+intents = [
+  "reads and writes its own and shared/ keys in state",
+  "journals conformance-py.cleanup effects",
+]
+
+[[listen]]
+event = "sample/decide"
+mode = "waterfall"
+
+[[listen]]
+event = "sample/approve"
+mode = "serial"
+
+[[listen]]
+event = "sample/collect"
+mode = "parallel"
+
+[[listen]]
+event = "sample/notify"
+mode = "emit"
+
+[commands.hello-py]
+description = "Say hello from the Python sample"
+
+[providers.sample-py]
+description = "Issues fake tokens"
+
+[compensators."conformance-py.cleanup"]
+version = 1
+payload = { item = "string" }
+
+[config]
+greeting = "string?"

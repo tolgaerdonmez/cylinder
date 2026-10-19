@@ -1,0 +1,24 @@
+[package]
+name = "cylinder-plugin-conformance"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "The cylinder plugin conformance suite and its prebuilt Rust sample"
+publish = false
+
+[[bin]]
+name = "conformance-plugin"
+path = "src/bin/conformance-plugin.rs"
+
+[dependencies]
+cylinder-core = { path = "../cylinder-core" }
+cylinder-plugin-host = { path = "../cylinder-plugin-host" }
+cylinder-plugin-sdk = { path = "../cylinder-plugin-sdk" }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1.53", features = ["rt", "macros", "time"] }
+
+[lints]
+workspace = true
