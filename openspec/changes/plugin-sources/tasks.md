@@ -27,4 +27,4 @@
 ## 6. Packaging and checks
 
 - [x] 6.1 Update `nix/package.nix` (git, cacert, `SSL_CERT_FILE`, loopback networking) and `README.md`
-- [ ] 6.2 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, `openspec validate plugin-sources --strict` and `nix build`; verify all pass
+- [x] 6.2 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, `openspec validate plugin-sources --strict` and `nix build`; verify all pass

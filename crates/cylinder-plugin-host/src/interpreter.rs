@@ -105,8 +105,16 @@ pub fn locate(program: &str, path_var: Option<&OsStr>) -> std::io::Result<PathBu
             format!("`{program}` is not on PATH"),
         )
     };
-    if program.contains('/') {
+    if Path::new(program).is_absolute() {
         return std::fs::canonicalize(program);
+    }
+    if program.contains('/') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "`{program}` must be `./…` inside the plugin, a name on PATH or an absolute path"
+            ),
+        ));
     }
     let path_var = path_var.ok_or_else(not_found)?;
     for dir in std::env::split_paths(path_var) {
@@ -275,5 +283,6 @@ mod tests {
                 .is_none()
         );
         assert!(locate("nothing-like-this", Some(&path)).is_err());
+        assert!(locate("bin/python3", Some(&path)).is_err());
     }
 }
