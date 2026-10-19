@@ -74,6 +74,14 @@
 - **Choice**: the latter; the library API takes an `Approval` so V2 plugs its factor in.
 - **Rationale**: fail closed without inventing a second factor.
 
+### D10: Unknown events and sealed stores (found while building)
+
+- **Options considered**:
+  - Refuse a plugin whose manifest names an event the host does not know - catches typos, but a plugin written for a later cylinder (or for another host) cannot load at all.
+  - Leave such a listener unwired and log it; keep refusing mode mismatches and host-only `bail` events.
+- **Choice**: leave it unwired; and seal stored trees read-only (directories too), because Python wrote `__pycache__` into a stored plugin and its next start was refused as tampered.
+- **Rationale**: X-4 refuses what the manifest does not declare, not what the host lacks; X-7's pin must keep matching an honest plugin.
+
 ## File / Module Layout
 
 - `Cargo.toml` (modified): workspace members, `toml_edit`, host/sdk dependencies.
@@ -85,7 +93,7 @@
 - `src/plugins/mod.rs` (new): cylinder bridge (PolicyDecide, RenderOutput, `state`), security event list, host construction from config.
 - `src/plugins/providers.rs` (new): `CapabilityProvider`, `Providers` registry, host extension with intent/issue/commit.
 - `src/plugins/trust.rs` (new): pins, store, install/upgrade/disable/enable/remove, signatures, diff, project requires.
-- `src/plugins/cli.rs` (new): `cy plugin …` and plugin command dispatch with exit codes and `--json`.
+- `src/plugins/cli.rs` (new): `cy plugin add|upgrade|disable|enable|remove|list|show|schema|hash|doctor`, plugin command dispatch with exit codes and `--json`, and the plugin session `cy gc` / `cy doctor` use.
 - `src/kernel/capability.rs`, `src/kernel/mod.rs` (modified): serde for `Capability`/`DecideArgs` (wire form re-parses).
 - `src/main.rs` (modified): `plugin` subcommand, external plugin commands, compensator stubs for `gc`/`doctor`.
 - `sdk/ts/` (new): `cylinder-plugin.ts`, `protocol.gen.ts`; `sdk/python/` (new): `cylinder_plugin.py`, `cylinder_plugin_protocol.py`.

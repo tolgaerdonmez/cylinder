@@ -101,4 +101,6 @@ A security-event command calls `Host::prepare(fires)` before acting, which start
 - [A plugin floods stderr or never exits] → stderr is drained continuously into a bounded log; shutdown waits a short grace period, then kills.
 - [Emit to a plugin that is not running] → emit is fire-and-forget: the host starts it in a background task and the run waits for those tasks at shutdown; failures are recorded, never raised (emit is never security-relevant).
 - [Same-UID tampering of the store on macOS] → the hash check detects accidental and naive changes; like the rest of macOS v1 it is advisory (K-4).
+- [A plugin writes into its own directory (Python's bytecode cache) and so changes the tree its pin covers] → stored trees are sealed read-only, directories included, and the samples run Python with `-B`.
+- [A plugin built for another cylinder version listens to an event this host does not have] → that listener is left unwired with a log note instead of refusing the plugin; a mode mismatch or a host-only `bail` event is still refused.
 - [Interpreters missing on a box] → the plugin fails to start with the spawn error naming the command; tests require `bun` and `python3`, and the nix check inputs provide them.

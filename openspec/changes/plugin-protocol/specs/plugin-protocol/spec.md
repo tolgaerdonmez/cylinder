@@ -95,6 +95,13 @@ A synchronous `bail` event SHALL NOT accept protocol listeners: bridging it SHAL
 - **WHEN** a manifest listens to an event the host registered as `bail`
 - **THEN** the plugin fails to load with an error naming the event and its synchronous mode
 
+### Requirement: Listeners on events the host does not have
+A manifest listener on an event the host neither bridges nor records as host-only SHALL be left unwired with a note in the plugin log, and the rest of the plugin SHALL load; nothing in that host can fire the event.
+
+#### Scenario: Unknown event left unwired
+- **WHEN** a manifest listens to an event the host has never heard of
+- **THEN** the plugin is active, its other registrations work, and the log names the unwired listener
+
 ### Requirement: Plugin dispatch limited to declared events
 A plugin SHALL be able to dispatch only the events its manifest lists under `dispatch`, with the event's own mode.
 

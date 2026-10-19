@@ -272,6 +272,8 @@ fn plugin_commands_run_and_a_tampered_plugin_never_does() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(text(&out.stdout), "hello from conformance-py: a b");
     assert_eq!(b.run(&["hello-py", "fail"]).status.code(), Some(5));
+    // Running it twice left the stored tree as pinned (no bytecode cache was written into it).
+    assert_eq!(b.run(&["plugin", "doctor"]).status.code(), Some(0));
 
     let stored = b.stored()[0].clone();
     #[cfg(unix)]
@@ -394,6 +396,16 @@ fn disable_is_the_kill_switch() {
         Some(0)
     );
     assert_eq!(b.run(&["hello-py"]).status.code(), Some(0));
+    let actions: Vec<String> = cylinder_core::audit::records(b.journal().store())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.subject == "conformance-py")
+        .map(|r| r.action)
+        .collect();
+    assert_eq!(
+        actions,
+        ["plugin.install", "plugin.disable", "plugin.enable"]
+    );
 }
 
 #[test]

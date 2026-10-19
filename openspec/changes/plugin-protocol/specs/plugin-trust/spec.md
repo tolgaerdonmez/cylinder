@@ -35,6 +35,10 @@ An installed plugin SHALL be copied into a read-only, content-addressed store un
 - **WHEN** a plugin is installed
 - **THEN** the owner config holds its source, version and `sha256:` tree hash, and the rest of the file is unchanged
 
+#### Scenario: Running a plugin leaves its stored tree unchanged
+- **WHEN** an installed Python plugin runs, is stopped and is started again
+- **THEN** its stored tree still matches its pin (no bytecode cache or other file was added)
+
 ### Requirement: Upgrade shows the manifest diff
 `cy plugin upgrade <name> <path>` SHALL show what changed in the manifest (version, command, services, events, commands, providers, compensators, intents) before re-pinning, and SHALL be decided through `cylinder:plugins/<name>#install` like an install.
 
@@ -43,7 +47,7 @@ An installed plugin SHALL be copied into a read-only, content-addressed store un
 - **THEN** the upgrade output names the added listener and the pin moves to the new hash once approved
 
 ### Requirement: Optional signatures
-The owner config SHALL be able to list trusted publisher SSH keys. A plugin carrying a `cylinder-plugin.sig` SSH signature over its tree hash SHALL install only if the signature verifies against a trusted publisher; an unsigned plugin SHALL install only with `--unsigned`.
+The owner config SHALL be able to list trusted publisher SSH keys. A plugin carrying a `cylinder-plugin.sig` SSH signature over its tree hash (`cy plugin hash` prints it) SHALL install only if the signature verifies against a trusted publisher; an unsigned plugin SHALL install only with `--unsigned`.
 
 #### Scenario: Valid signature
 - **WHEN** a plugin is signed by a trusted publisher
