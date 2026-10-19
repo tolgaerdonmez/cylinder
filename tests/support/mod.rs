@@ -241,6 +241,21 @@ other = 2002
         cmd
     }
 
+    /// `cy` as a plain process (for long-running commands), with the same environment.
+    pub fn cy_process(&self) -> std::process::Command {
+        let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("cy"));
+        cmd.env_clear()
+            .env("CYLINDER_STATE_DIR", &self.state)
+            .env("CYLINDER_CONFIG_DIR", &self.config)
+            .env("CYLINDER_NO_TTY", "1")
+            .env("HOME", &self.home)
+            .env("GH_CONFIG_DIR", self.home.join("gh"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("TMPDIR", self.dir.path())
+            .env("PATH", self.path());
+        cmd
+    }
+
     /// `PATH` with the fake-bin directory first.
     pub fn path(&self) -> String {
         format!(
