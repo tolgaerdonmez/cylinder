@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt as _;
+
 use std::path::{Path, PathBuf};
 
 use support::{Env, show};
@@ -10,7 +12,11 @@ use support::{Env, show};
 fn clone(env: &Env, grant: &str, owner: &str, name: &str) -> PathBuf {
     let dest = env.dir.path().join(format!("work-{grant}-{owner}-{name}"));
     let url = format!("{}/{owner}/{name}.git", env.fake.url);
-    let out = env.git_as(grant, &["clone", "-q", &url, dest.to_str().unwrap()], env.dir.path());
+    let out = env.git_as(
+        grant,
+        &["clone", "-q", &url, dest.to_str().unwrap()],
+        env.dir.path(),
+    );
     assert!(out.status.success(), "clone: {}", show(&out));
     dest
 }
@@ -24,7 +30,11 @@ fn commit(env: &Env, grant: &str, repo: &Path, file: &str) {
 }
 
 fn push(env: &Env, grant: &str, repo: &Path) -> std::process::Output {
-    env.git_as(grant, &["push", "-q", "origin", "HEAD:refs/heads/work"], repo)
+    env.git_as(
+        grant,
+        &["push", "-q", "origin", "HEAD:refs/heads/work"],
+        repo,
+    )
 }
 
 fn grant_id(v: &serde_json::Value) -> String {
@@ -57,22 +67,36 @@ fn three_pushes_two_mints_in_app_bot_mode() {
 fn user_mode_push_uses_the_user_token_and_names_the_agent() {
     let env = Env::new();
     env.bare_repo("acme", "app");
-    let g = grant_id(&env.grant(&["caselaw-w1", "--repo", "acme/app", "--harness", "claude"], 0));
+    let g = grant_id(&env.grant(
+        &["caselaw-w1", "--repo", "acme/app", "--harness", "claude"],
+        0,
+    ));
     let repo = clone(&env, &g, "acme", "app");
     commit(&env, &g, &repo, "a");
     let out = push(&env, &g, &repo);
     assert!(out.status.success(), "push: {}", show(&out));
     let st = env.fake.state();
-    assert!(st.git_auth.iter().all(|(_, t)| t.starts_with("ghu_")), "user token used");
+    assert!(
+        st.git_auth.iter().all(|(_, t)| t.starts_with("ghu_")),
+        "user token used"
+    );
     assert_eq!(st.mints, 0, "no installation token in user mode");
     drop(st);
     let log = env.git_as(&g, &["log", "-1", "--format=%an|%ae|%cn|%B"], &repo);
     let text = String::from_utf8_lossy(&log.stdout);
-    assert!(text.starts_with("Ada Dev (agent: caselaw-w1)|ada@example.com|Ada Dev (agent: caselaw-w1)|"), "{text}");
+    assert!(
+        text.starts_with(
+            "Ada Dev (agent: caselaw-w1)|ada@example.com|Ada Dev (agent: caselaw-w1)|"
+        ),
+        "{text}"
+    );
     assert!(text.contains("Agent: caselaw-w1 (claude, mac)"), "{text}");
     // Environment-only configuration: the repository's own config has nothing of cylinder.
     let config = std::fs::read_to_string(repo.join(".git").join("config")).unwrap();
-    assert!(!config.contains("cy") || !config.contains("credential"), "{config}");
+    assert!(
+        !config.contains("cy") || !config.contains("credential"),
+        "{config}"
+    );
     assert!(!config.contains("credential"), "{config}");
     // Pushed SHAs are audited when the grant ends.
     let sha = String::from_utf8(env.git_as(&g, &["rev-parse", "HEAD"], &repo).stdout).unwrap();
@@ -100,8 +124,15 @@ fn helper_answers_only_its_host_and_repositories() {
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let host = env.fake.url.trim_start_matches("http://");
-    assert!(ask("protocol=https\nhost=example.com\npath=acme/app.git\n").is_empty());
-    assert!(ask(&format!("protocol=http\nhost={host}\npath=acme/lib.git\n")).is_empty(), "uncovered repository");
+    assert_eq!(
+        ask("protocol=https\nhost=example.com\npath=acme/app.git\n"),
+        ""
+    );
+    assert_eq!(
+        ask(&format!("protocol=http\nhost={host}\npath=acme/lib.git\n")),
+        "",
+        "uncovered repository"
+    );
     let answer = ask(&format!("protocol=http\nhost={host}\npath=acme/app.git\n"));
     assert!(answer.contains("password=ghu_"), "{answer}");
 }
@@ -110,7 +141,15 @@ fn helper_answers_only_its_host_and_repositories() {
 fn two_owners_get_their_own_installation_tokens() {
     let env = Env::app_bot();
     let g = grant_id(&env.grant(
-        &["w1", "--profile", "github-reader", "--repo", "acme/app", "--repo", "other/site"],
+        &[
+            "w1",
+            "--profile",
+            "github-reader",
+            "--repo",
+            "acme/app",
+            "--repo",
+            "other/site",
+        ],
         0,
     ));
     let host = env.fake.url.trim_start_matches("http://");
@@ -156,7 +195,14 @@ fn ended_grant_fails_fast_without_prompt() {
         .env("CYLINDER_CONFIG_DIR", &env.config)
         .args(["-c", "credential.helper=", "-c"])
         .arg(format!("credential.{}.helper={helper}", env.fake.url))
-        .args(["-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/x"])
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/heads/x",
+        ])
         .current_dir(&repo)
         .stdin(std::process::Stdio::null());
     let out = cmd.output().unwrap();
@@ -175,7 +221,6 @@ fn husky_style_repository_hooks_still_run() {
     let marker = env.dir.path().join("husky-ran");
     let hook = husky.join("pre-commit");
     std::fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     let out = env.git_as(&g, &["config", "core.hooksPath", ".husky"], &repo);
     assert!(out.status.success());
@@ -200,7 +245,13 @@ fn signing_uses_the_configured_agent_key() {
         env.config.join("cylinder.toml"),
         std::fs::read_to_string(env.config.join("cylinder.toml"))
             .unwrap()
-            .replace("email = \"ada@example.com\"", &format!("email = \"ada@example.com\"\nsigning_key = \"{}\"", key.display())),
+            .replace(
+                "email = \"ada@example.com\"",
+                &format!(
+                    "email = \"ada@example.com\"\nsigning_key = \"{}\"",
+                    key.display()
+                ),
+            ),
     )
     .unwrap();
     env.bare_repo("acme", "app");

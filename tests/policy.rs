@@ -9,7 +9,10 @@ use support::Env;
 
 async fn verdict(role: Requester, owner: &RuleSet, capability: &str) -> Verdict {
     let kernel = Kernel::new(KernelConfig::default(), policy::layers(role, owner));
-    kernel.decide(&Runtime::new().ctx(), capability).await.verdict
+    kernel
+        .decide(&Runtime::new().ctx(), capability)
+        .await
+        .verdict
 }
 
 #[tokio::test]
@@ -42,9 +45,18 @@ async fn orchestrator_defaults() {
 async fn job_defaults() {
     let none = RuleSet::default();
     let j = Requester::Job;
-    assert_eq!(verdict(j, &none, "github:acme/app#contents=read").await, Verdict::Word);
-    assert_eq!(verdict(j, &none, "github:acme/app#contents=write").await, Verdict::Strong);
-    assert_eq!(verdict(j, &none, "github:acme/app#administration=read").await, Verdict::Deny);
+    assert_eq!(
+        verdict(j, &none, "github:acme/app#contents=read").await,
+        Verdict::Word
+    );
+    assert_eq!(
+        verdict(j, &none, "github:acme/app#contents=write").await,
+        Verdict::Strong
+    );
+    assert_eq!(
+        verdict(j, &none, "github:acme/app#administration=read").await,
+        Verdict::Deny
+    );
 }
 
 #[tokio::test]
@@ -64,7 +76,12 @@ requester = "job"
     )
     .unwrap();
     assert_eq!(
-        verdict(Requester::Orchestrator, &owner, "github:acme/app#workflows=write").await,
+        verdict(
+            Requester::Orchestrator,
+            &owner,
+            "github:acme/app#workflows=write"
+        )
+        .await,
         Verdict::Auto
     );
     assert_eq!(
@@ -88,7 +105,13 @@ fn malformed_policy_is_located() {
     let (code, v, _) = env.json(&["grant", "w1", "--repo", "acme/app"]);
     assert_eq!(code, Some(1));
     assert_eq!(v["error"]["code"], "config.invalid");
-    assert!(v["error"]["message"].as_str().unwrap().contains("policy.toml:3"), "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("policy.toml:3"),
+        "{v}"
+    );
 }
 
 #[test]
@@ -97,9 +120,15 @@ fn grant_level_escalation() {
         list.iter().map(|c| Capability::parse(c).unwrap()).collect()
     };
     let week = 7 * cylinder::clock::DAY;
-    let one = caps(&["github:acme/app#contents=write", "github:acme/lib#contents=read"]);
+    let one = caps(&[
+        "github:acme/app#contents=write",
+        "github:acme/lib#contents=read",
+    ]);
     assert_eq!(policy::grant_floor(&one, week, week), Verdict::Auto);
-    let two = caps(&["github:acme/app#contents=write", "github:acme/lib#contents=write"]);
+    let two = caps(&[
+        "github:acme/app#contents=write",
+        "github:acme/lib#contents=write",
+    ]);
     assert_eq!(policy::grant_floor(&two, week, week), Verdict::Word);
     assert_eq!(policy::grant_floor(&one, week + 1, week), Verdict::Word);
 }
@@ -117,7 +146,12 @@ fn strictest_wins_and_lifetime_escalates_through_the_cli() {
     assert_eq!(v["verdict"], "word");
     let v = env.grant(&["w2", "--repo", "acme/app", "--max-ttl", "30d"], 3);
     assert_eq!(v["verdict"], "word");
-    assert!(v["summary"].as_str().unwrap().contains("lifetime past the policy maximum"));
+    assert!(
+        v["summary"]
+            .as_str()
+            .unwrap()
+            .contains("lifetime past the policy maximum")
+    );
 }
 
 #[test]

@@ -88,18 +88,18 @@ impl Default for Setup {
 impl Env {
     /// A box in user mode with the App and a user token imported.
     pub fn new() -> Self {
-        Self::with(Setup::default())
+        Self::with(&Setup::default())
     }
 
     /// A box in `app-bot` mode.
     pub fn app_bot() -> Self {
-        Self::with(Setup {
+        Self::with(&Setup {
             mode: "app-bot",
             ..Setup::default()
         })
     }
 
-    pub fn with(setup: Setup) -> Self {
+    pub fn with(setup: &Setup) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let state = root.join("state");
@@ -306,17 +306,39 @@ other = 2002
         let bare = self.git_root.join(owner).join(format!("{name}.git"));
         std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
         let run = |args: &[&str], cwd: &Path| {
-            let out = self.cmd("git").args(args).current_dir(cwd).output().unwrap();
+            let out = self
+                .cmd("git")
+                .args(args)
+                .current_dir(cwd)
+                .output()
+                .unwrap();
             assert!(out.status.success(), "git {args:?}: {}", show(&out));
         };
-        run(&["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()], &self.git_root);
+        run(
+            &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+            &self.git_root,
+        );
         run(&["config", "http.receivepack", "true"], &bare);
         let seed = self.dir.path().join(format!("seed-{owner}-{name}"));
-        run(&["init", "-q", "-b", "main", seed.to_str().unwrap()], self.dir.path());
+        run(
+            &["init", "-q", "-b", "main", seed.to_str().unwrap()],
+            self.dir.path(),
+        );
         std::fs::write(seed.join("README"), "seed\n").unwrap();
         run(&["add", "README"], &seed);
         run(
-            &["-c", "user.name=seed", "-c", "user.email=seed@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed"],
+            &[
+                "-c",
+                "user.name=seed",
+                "-c",
+                "user.email=seed@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "seed",
+            ],
             &seed,
         );
         run(&["push", "-q", bare.to_str().unwrap(), "main"], &seed);
@@ -343,7 +365,11 @@ other = 2002
         cmd.envs(self.workspace_env(grant))
             .env(
                 "PATH",
-                format!("{}:{}", self.ws.join(grant).join("bin").display(), self.path()),
+                format!(
+                    "{}:{}",
+                    self.ws.join(grant).join("bin").display(),
+                    self.path()
+                ),
             )
             .args(args)
             .current_dir(cwd);

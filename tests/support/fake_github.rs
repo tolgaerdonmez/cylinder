@@ -8,6 +8,7 @@
 #![allow(dead_code, clippy::cast_possible_truncation)]
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -113,6 +114,8 @@ pub struct State {
     pub token_ttl_secs: i64,
     pub user_ttl_secs: i64,
     pub git_auth: Vec<(String, String)>,
+    /// Make `DELETE /installation/token` fail with a message that echoes the token.
+    pub revoke_echo_error: bool,
     counter: u64,
 }
 
@@ -167,7 +170,12 @@ impl Fake {
 
     /// Starts a fake for the App `client_id` with `public_pem`, serving bare repositories from
     /// `git_root`.
-    pub fn start(client_id: &str, client_secret: &str, public_pem: &str, git_root: PathBuf) -> Self {
+    pub fn start(
+        client_id: &str,
+        client_secret: &str,
+        public_pem: &str,
+        git_root: PathBuf,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State {
@@ -191,6 +199,7 @@ impl Fake {
             token_ttl_secs: 3600,
             user_ttl_secs: 28_800,
             git_auth: Vec::new(),
+            revoke_echo_error: false,
             counter: 0,
         }));
         let shared = state.clone();
@@ -290,7 +299,7 @@ fn write_response(
         body.len()
     );
     for (k, v) in headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
+        let _ = write!(head, "{k}: {v}\r\n");
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
@@ -311,7 +320,12 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn json_response(stream: &mut TcpStream, status: u16, body: &Value, now: i64) -> std::io::Result<()> {
+fn json_response(
+    stream: &mut TcpStream,
+    status: u16,
+    body: &Value,
+    now: i64,
+) -> std::io::Result<()> {
     write_response(
         stream,
         status,
@@ -383,6 +397,7 @@ fn iso(secs: i64) -> String {
         .to_string()
 }
 
+#[allow(clippy::too_many_lines)] // one router for the whole fake API
 fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std::io::Result<()> {
     let Some(req) = read_request(&mut stream)? else {
         return Ok(());
@@ -391,10 +406,14 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
     let (path, query) = req
         .path
         .split_once('?')
-        .map_or((req.path.clone(), String::new()), |(p, q)| (p.to_owned(), q.to_owned()));
+        .map_or((req.path.clone(), String::new()), |(p, q)| {
+            (p.to_owned(), q.to_owned())
+        });
     let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let is_git = segs.len() >= 3
-        && segs[1].ends_with(".git")
+        && std::path::Path::new(segs[1])
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("git"))
         && matches!(
             segs[2..].join("/").as_str(),
             "info/refs" | "git-upload-pack" | "git-receive-pack"
@@ -431,9 +450,10 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                 ),
             ),
         },
-        ("POST", ["app", "installations", id, "access_tokens"]) => match check_jwt(&st, &req) {
-            Err(e) => (401, e),
-            Ok(()) => {
+        ("POST", ["app", "installations", id, "access_tokens"]) => {
+            if let Err(e) = check_jwt(&st, &req) {
+                (401, e)
+            } else {
                 let id: u64 = id.parse().unwrap_or(0);
                 let body = req.json();
                 let repos: Option<Vec<String>> = body["repositories"].as_array().map(|a| {
@@ -461,10 +481,12 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                     (422, error("There is at least one repository that does not exist or is not accessible", 422))
                 }
             }
-        },
+        }
         ("DELETE", ["installation", "token"]) => {
             let token = auth_token(&req).unwrap_or_default();
-            if live_token(&st, &token).is_some() {
+            if st.revoke_echo_error {
+                (500, error(&format!("upstream failure for {token}"), 500))
+            } else if live_token(&st, &token).is_some() {
                 st.tokens.remove(&token);
                 st.revoked.push(token);
                 (204, Value::Null)
@@ -481,9 +503,10 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
             None => (401, error("Bad credentials", 401)),
         },
         ("GET" | "PATCH", ["repos", o, r, "pulls", n]) => {
-            match auth_token(&req).and_then(|t| live_token(&st, &t)) {
-                None => (401, error("Bad credentials", 401)),
-                Some(_) => {
+            if auth_token(&req).and_then(|t| live_token(&st, &t)).is_none() {
+                (401, error("Bad credentials", 401))
+            } else {
+                {
                     let key = (format!("{o}/{r}"), n.parse().unwrap_or(0));
                     if m == "PATCH" {
                         let body = req.json()["body"].as_str().unwrap_or_default().to_owned();
@@ -497,9 +520,10 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
             }
         }
         ("POST", ["repos", o, r, "issues", n, "labels"]) => {
-            match auth_token(&req).and_then(|t| live_token(&st, &t)) {
-                None => (401, error("Bad credentials", 401)),
-                Some(_) => {
+            if auth_token(&req).and_then(|t| live_token(&st, &t)).is_none() {
+                (401, error("Bad credentials", 401))
+            } else {
+                {
                     let key = (format!("{o}/{r}"), n.parse().unwrap_or(0));
                     let labels: Vec<String> = req.json()["labels"]
                         .as_array()
@@ -599,14 +623,18 @@ fn git(
         let mut st = shared.lock().unwrap();
         let now = st.now();
         let allowed = basic_password(req).is_some_and(|(_, token)| {
-            let ok = live_token(&st, &token).is_some_and(|t| match t.kind {
-                "user" => true,
-                _ => {
-                    let inst = st.installations.iter().find(|i| Some(i.id) == t.installation);
+            let ok = live_token(&st, &token).is_some_and(|t| {
+                t.kind == "user" || {
+                    let inst = st
+                        .installations
+                        .iter()
+                        .find(|i| Some(i.id) == t.installation);
                     inst.is_some_and(|i| {
                         i.login.eq_ignore_ascii_case(segs[0])
                             && t.repos.as_ref().is_none_or(|rs| {
-                                rs.iter().any(|r| r.eq_ignore_ascii_case(segs[1].trim_end_matches(".git")))
+                                rs.iter().any(|r| {
+                                    r.eq_ignore_ascii_case(segs[1].trim_end_matches(".git"))
+                                })
                             })
                     })
                 }
@@ -636,7 +664,10 @@ fn git(
         .env("PATH_INFO", path)
         .env("QUERY_STRING", query)
         .env("REQUEST_METHOD", &req.method)
-        .env("CONTENT_TYPE", req.header("content-type").unwrap_or_default())
+        .env(
+            "CONTENT_TYPE",
+            req.header("content-type").unwrap_or_default(),
+        )
         .env("CONTENT_LENGTH", req.body.len().to_string())
         .env("REMOTE_USER", "x-access-token")
         .env("REMOTE_ADDR", "127.0.0.1")
@@ -651,7 +682,12 @@ fn git(
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .map(|i| (i, 4))
-        .or_else(|| out.stdout.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2)))
+        .or_else(|| {
+            out.stdout
+                .windows(2)
+                .position(|w| w == b"\n\n")
+                .map(|i| (i, 2))
+        })
         .unwrap_or((out.stdout.len(), 0));
     let head = String::from_utf8_lossy(&out.stdout[..split.0]).into_owned();
     let body = &out.stdout[split.0 + split.1..];
@@ -660,12 +696,19 @@ fn git(
     for line in head.lines() {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("status") {
-                status = v.trim().split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(200);
+                status = v
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(200);
             } else {
                 headers.push((k.trim().to_owned(), v.trim().to_owned()));
             }
         }
     }
-    let headers: Vec<(&str, String)> = headers.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let headers: Vec<(&str, String)> = headers
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
     write_response(stream, status, &headers, body, now)
 }

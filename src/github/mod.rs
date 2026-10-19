@@ -230,10 +230,11 @@ impl GithubPlugin {
                         // within the hour on its own.
                         return Ok(());
                     };
+                    // The journal stores the error text: scrub it here, where the token is known.
                     service
                         .revoke_sealed(&handle)
                         .await
-                        .map_err(|e| e.message.into())
+                        .map_err(|e| crate::redact::scrub(&e.message).into())
                 }
             });
         ctx.provide(&GithubService::key(), service)?;

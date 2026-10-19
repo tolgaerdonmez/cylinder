@@ -147,13 +147,18 @@ pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> 
     let ready: Option<String> = store
         .read(|conn| {
             Ok(conn
-                .query_row("SELECT value FROM app_meta WHERE key = 'schema'", [], |r| r.get(0))
+                .query_row("SELECT value FROM app_meta WHERE key = 'schema'", [], |r| {
+                    r.get(0)
+                })
                 .optional()
                 .unwrap_or(None))
         })
         .map_err(|e| e.to_string())?;
     if ready.as_deref() == Some("1") {
-        return Ok(Arc::new(Journal::new(Arc::new(store), roots(dir, workspaces))));
+        return Ok(Arc::new(Journal::new(
+            Arc::new(store),
+            roots(dir, workspaces),
+        )));
     }
     store
         .write(|tx| {
@@ -187,5 +192,8 @@ pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> 
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-    Ok(Arc::new(Journal::new(Arc::new(store), roots(dir, workspaces))))
+    Ok(Arc::new(Journal::new(
+        Arc::new(store),
+        roots(dir, workspaces),
+    )))
 }

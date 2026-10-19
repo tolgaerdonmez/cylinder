@@ -23,9 +23,18 @@ fn auto_request_is_active_and_audited() {
     let g = id(&v);
     assert!(env.ws.join(&g).join("env").exists());
     let audit = env.audit();
-    assert!(audit.iter().any(|r| r["action"] == "grant.issued" && r["subject"] == g.as_str()));
+    assert!(
+        audit
+            .iter()
+            .any(|r| r["action"] == "grant.issued" && r["subject"] == g.as_str())
+    );
     if cfg!(target_os = "macos") {
-        assert!(v["warnings"][0].as_str().unwrap().starts_with("separation: none"));
+        assert!(
+            v["warnings"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("separation: none")
+        );
     }
 }
 
@@ -41,38 +50,47 @@ fn denied_request_exits_4_and_issues_nothing() {
     let v = env.grant(&["w1", "--profile", "admin", "--repo", "acme/app"], 4);
     assert_eq!(v["state"], "denied");
     assert!(!env.ws.join(id(&v)).exists());
-    assert_eq!(env.fake.state().count("GET", "/repos/"), 0, "nothing issued");
+    assert_eq!(
+        env.fake.state().count("GET", "/repos/"),
+        0,
+        "nothing issued"
+    );
 }
 
 #[test]
 fn word_grant_approved_by_another_process_then_resumed() {
     let env = Env::new();
-    let v = env.grant(&["w1", "--repo", "acme/app", "--repo", "acme/lib"], 3);
-    assert_eq!(v["state"], "pending");
-    assert_eq!(v["needs"], "word");
-    let g = id(&v);
-    let code = v["code"].as_str().unwrap().to_owned();
+    let pending = env.grant(&["w1", "--repo", "acme/app", "--repo", "acme/lib"], 3);
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["needs"], "word");
+    let gid = id(&pending);
+    let code = pending["code"].as_str().unwrap().to_owned();
     // A quote without the code leaves it pending.
-    let (status, e, _) = env.json(&["approve", &g, "--quote", "yes go ahead"]);
+    let (status, refused, _) = env.json(&["approve", &gid, "--quote", "yes go ahead"]);
     assert_eq!(status, Some(1));
-    assert_eq!(e["error"]["code"], "approval.code_missing");
-    assert_eq!(env.json(&["grant", "show", &g]).1["state"], "pending");
+    assert_eq!(refused["error"]["code"], "approval.code_missing");
+    assert_eq!(env.json(&["grant", "show", &gid]).1["state"], "pending");
     // With the code (any case), approved by a second process; audit has summary, code, quote.
     let quote = format!("evet {} tamam", code.to_lowercase());
-    let (status, a, out) = env.json(&["approve", &g, "--quote", &quote]);
+    let (status, approved, out) = env.json(&["approve", &gid, "--quote", &quote]);
     assert_eq!(status, Some(3), "{}", show(&out));
-    assert_eq!(a["state"], "approved");
+    assert_eq!(approved["state"], "approved");
     let rec = env
         .audit()
         .into_iter()
-        .find(|r| r["action"] == "grant.approved" && r["subject"] == g.as_str())
+        .find(|r| r["action"] == "grant.approved" && r["subject"] == gid.as_str())
         .unwrap();
     assert_eq!(rec["data"]["code"], code.as_str());
     assert_eq!(rec["data"]["quote"], quote.as_str());
-    assert!(rec["data"]["summary"].as_str().unwrap().contains("writes to 2 repositories"));
-    let (status, r, out) = env.json(&["grant", "resume", &g]);
+    assert!(
+        rec["data"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("writes to 2 repositories")
+    );
+    let (status, resumed, out) = env.json(&["grant", "resume", &gid]);
     assert_eq!(status, Some(0), "{}", show(&out));
-    assert_eq!(r["state"], "active");
+    assert_eq!(resumed["state"], "active");
 }
 
 #[test]
@@ -80,7 +98,10 @@ fn expired_pending_request_cannot_be_approved() {
     let env = Env::new();
     let clock = Arc::new(ManualClock::at(jiff::Timestamp::now().as_millisecond()));
     let app = env.app_with(clock.clone());
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let report = rt
         .block_on(grant::request(
             &app,
@@ -121,10 +142,13 @@ fn strong_request_stays_pending_without_a_terminal_and_checks_the_passphrase() {
     let (status, _, _) = env.json(&["approve", &g, "--quote", "yes"]);
     assert_eq!(status, Some(3));
     let app = env.app();
-    app.rootstore().set_passphrase(&Secret::new("correct horse battery")).unwrap();
+    app.rootstore()
+        .set_passphrase(&Secret::new("correct horse battery"))
+        .unwrap();
     let wrong = grant::approve::passphrase_factor(&app, &Secret::new("wrong horse battery"));
     assert_eq!(wrong.unwrap_err().code, "approval.wrong_passphrase");
-    let factor = grant::approve::passphrase_factor(&app, &Secret::new("correct horse battery")).unwrap();
+    let factor =
+        grant::approve::passphrase_factor(&app, &Secret::new("correct horse battery")).unwrap();
     let r = grant::approve::approve(&app, &g, &grant::approve::Evidence::Factor(factor)).unwrap();
     assert_eq!(r.json["state"], "approved");
 }
@@ -135,7 +159,10 @@ fn sliding_lifetime_and_maximum() {
     let start = jiff::Timestamp::now().as_millisecond();
     let clock = Arc::new(ManualClock::at(start));
     let app = env.app_with(clock.clone());
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     let request = |subject: &str| {
         let r = rt
             .block_on(grant::request(
@@ -155,9 +182,11 @@ fn sliding_lifetime_and_maximum() {
     let idle = request("idle");
     let mint = |g: &str| {
         let grant = grant::get(&journal, g).unwrap();
-        rt.block_on(cylinder::cache::token(&app, &journal, &grant, "acme")).unwrap();
+        rt.block_on(cylinder::cache::token(&app, &journal, &grant, "acme"))
+            .unwrap();
     };
-    let live = |g: &str| grant::live(&journal, &grant::get(&journal, g).unwrap(), clock.now()).is_ok();
+    let live =
+        |g: &str| grant::live(&journal, &grant::get(&journal, g).unwrap(), clock.now()).is_ok();
     mint(&idle);
     // Re-minted every 50 minutes for 30 hours: still active.
     for _ in 0..36 {
@@ -206,12 +235,20 @@ fn end_in_app_bot_mode_revokes_wipes_and_audits() {
     assert_eq!(code, Some(0), "{}", show(&out));
     assert_eq!(v["state"], "ended");
     let st = env.fake.state();
-    assert_eq!(st.revoked, vec![token.clone()], "DELETE /installation/token with that token");
+    assert_eq!(
+        st.revoked,
+        vec![token.clone()],
+        "DELETE /installation/token with that token"
+    );
     assert_eq!(st.count("DELETE", "/installation/token"), 1);
     drop(st);
     assert!(!env.ws.join(&g).exists(), "workspace gone");
     assert!(!env.state.join("tokens").join(&g).exists(), "cache gone");
-    assert!(env.audit().iter().any(|r| r["action"] == "grant.ended" && r["subject"] == g.as_str()));
+    assert!(
+        env.audit()
+            .iter()
+            .any(|r| r["action"] == "grant.ended" && r["subject"] == g.as_str())
+    );
     // Ending again does nothing and succeeds.
     let (code, v, _) = env.json(&["grant", "end", &g]);
     assert_eq!(code, Some(0));
@@ -228,7 +265,16 @@ fn worker_exit_ends_the_grant() {
         let g = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
         let out = env
             .cy()
-            .args(["run", "--grant", &g, "--end-on-exit", "--", "sh", "-c", script])
+            .args([
+                "run",
+                "--grant",
+                &g,
+                "--end-on-exit",
+                "--",
+                "sh",
+                "-c",
+                script,
+            ])
             .output()
             .unwrap();
         let expected = match script {
@@ -236,8 +282,17 @@ fn worker_exit_ends_the_grant() {
             "exit 7" => 7,
             _ => 128 + 9,
         };
-        assert_eq!(out.status.code(), Some(expected), "{script}: {}", show(&out));
-        assert_eq!(env.json(&["grant", "show", &g]).1["state"], "ended", "{script}");
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{script}: {}",
+            show(&out)
+        );
+        assert_eq!(
+            env.json(&["grant", "show", &g]).1["state"],
+            "ended",
+            "{script}"
+        );
         assert!(!env.ws.join(&g).exists());
     }
 }
@@ -298,7 +353,10 @@ fn hot_path_does_not_collect_expired_grants() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", show(&out));
-    assert_eq!(journal.fiber_state(&fiber).unwrap().as_deref(), Some("active"));
+    assert_eq!(
+        journal.fiber_state(&fiber).unwrap().as_deref(),
+        Some("active")
+    );
     // The expired grant itself is refused, and `cy gc` disposes it.
     let out = env
         .cy()
@@ -309,7 +367,10 @@ fn hot_path_does_not_collect_expired_grants() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).is_empty());
     env.json(&["gc"]);
-    assert_eq!(journal.fiber_state(&fiber).unwrap().as_deref(), Some("disposed"));
+    assert_eq!(
+        journal.fiber_state(&fiber).unwrap().as_deref(),
+        Some("disposed")
+    );
     assert_eq!(grant::get(&journal, &a).unwrap().state, State::Expired);
 }
 
@@ -320,7 +381,15 @@ fn job_requests_use_the_job_table() {
     let mut cmd = env.cy();
     cmd.envs(env.workspace_env(&parent));
     let out = cmd
-        .args(["--json", "grant", "w1-more", "--profile", "github-reader", "--repo", "acme/lib"])
+        .args([
+            "--json",
+            "grant",
+            "w1-more",
+            "--profile",
+            "github-reader",
+            "--repo",
+            "acme/lib",
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3), "{}", show(&out));
@@ -331,7 +400,13 @@ fn job_requests_use_the_job_table() {
     let mut cmd = env.cy();
     cmd.envs(env.workspace_env(&parent));
     let out = cmd
-        .args(["--json", "approve", v["grant"].as_str().unwrap(), "--quote", v["code"].as_str().unwrap()])
+        .args([
+            "--json",
+            "approve",
+            v["grant"].as_str().unwrap(),
+            "--quote",
+            v["code"].as_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
