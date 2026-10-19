@@ -32,7 +32,7 @@
 - **Options considered**:
   - The raw TokenRequest API through an HTTP client - a TLS and auth stack for one call.
   - `kubectl --namespace=<ns> create token agent-viewer --duration=<n>s -o json` - returns `status.token` and `status.expirationTimestamp`.
-- **Choice**: kubectl; duration in seconds, default and maximum 3600 (`[plugins.k8s] max_duration_secs`, which may only lower it), minimum 600 (the API server's minimum). The view kubeconfig is written to a temporary file next to `--out` with mode 0600 and renamed over it.
+- **Choice**: kubectl; duration in seconds, default and maximum 3600 (`[plugins.k8s.config] max_duration_secs`, which may only lower it), minimum 600 (the API server's minimum). The view kubeconfig is written to a temporary file next to `--out` with mode 0600 and renamed over it.
 - **Rationale**: one external tool already required on boxes that talk to clusters; atomic write keeps a reader from seeing a partial file.
 
 ### D5: Secret values in memory
@@ -48,7 +48,7 @@
 - **Options considered**:
   - `ssh-keygen` subprocess.
   - The `ssh-key` crate (`PrivateKey::random(OsRng, Ed25519)`, OpenSSH encoding, SHA-256 fingerprints).
-- **Choice**: the crate. Files `<dir>/cylinder_<box>_auth` and `<dir>/cylinder_<box>_signing` (+ `.pub`, comment `cylinder <box> auth|signing`); the private file is created with `create_new` and mode 0600, so an existing file is never overwritten; existing pairs are parsed and the `.pub` must match the private key.
+- **Choice**: the crate. The key directory is `[plugins.ssh-keys.config] dir`, else `$HOME/.ssh`; with neither, the plugin still starts and every key operation fails with that hint. Files `<dir>/cylinder_<box>_auth` and `<dir>/cylinder_<box>_signing` (+ `.pub`, comment `cylinder <box> auth|signing`); the private file is created with `create_new` and mode 0600, so an existing file is never overwritten; existing pairs are parsed and the `.pub` must match the private key.
 - **Rationale**: report §8 names the crate; no external program; idempotent reuse per spec.
 
 ### D7: Registration through gh
@@ -56,7 +56,7 @@
 - **Options considered**:
   - `gh ssh-key add` - no way to list with structured output or to learn the new key id.
   - `gh api` - `GET user/keys` and `GET user/ssh_signing_keys` with `--paginate`, `POST` with `-f title=… -f key=…`; JSON in and out.
-- **Choice**: `gh api`; keys compared by algorithm and base64 key material (comment ignored). The `gh` program is `[plugins.ssh-keys] gh` (default `gh`) and runs with the inherited environment so the owner's login is used.
+- **Choice**: `gh api`; keys compared by algorithm and base64 key material (comment ignored). The `gh` program is `[plugins.ssh-keys.config] gh` (default `gh`) and runs with the inherited environment so the owner's login is used.
 - **Rationale**: K-5 "registered once"; the stored GitHub ids let V6's `box remove` delete them later.
 
 ### D8: Strong gate and factor
@@ -93,7 +93,7 @@
 - `src/lib.rs` (modified): modules.
 - `Cargo.toml` (modified): `ssh-key`, `rand_core`.
 - `tests/k8s.rs` (new): fake-kubectl tests for every k8s scenario.
-- `tests/k8s_apiserver.rs` (new): real local API server test, run when `CYLINDER_TEST_KUBE_BIN` names a directory with `etcd` and `kube-apiserver` (skipped otherwise, so the nix sandbox build passes).
+- `tests/k8s_apiserver.rs` (new): real local API server test, run when `CYLINDER_TEST_KUBE_BIN` names a directory with `etcd`, `kube-apiserver` and `kube-controller-manager` (only its `clusterrole-aggregation` controller runs, because the built-in `view` role is aggregated); skipped otherwise, so the nix sandbox build passes.
 - `tests/ssh_keys.rs` (new): generation, pending gate, registration with a fake gh.
 - `tests/fake/mod.rs` (new): shell-script fakes for `kubectl` and `gh`.
 
@@ -106,7 +106,7 @@
 1. Dependencies and plugin skeletons - `Cargo.toml`, `src/lib.rs`, `src/plugins.rs`, `src/policy.rs` - `cy doctor` lists `k8s` and `ssh-keys` as active.
 2. k8s manifest, kubectl runner, normalization and allowlist - `src/k8s.rs` - unit tests for the allowlist and manifest pass.
 3. k8s import/check/kubeconfig and CLI - `src/k8s.rs`, `src/main.rs` - `tests/k8s.rs` passes.
-4. Real API server test - `tests/k8s_apiserver.rs` - passes locally with the nix-built `etcd`/`kube-apiserver` 1.37.
+4. Real API server test - `tests/k8s_apiserver.rs` - passes locally with the nix-built `etcd` 3.6 and Kubernetes 1.37 binaries.
 5. ssh-keys generation, gate, registration and CLI - `src/sshkeys.rs`, `src/main.rs` - `tests/ssh_keys.rs` passes.
 
 ## Test Plan
@@ -122,5 +122,6 @@
 - `cargo fmt --check` - no diff.
 - `cargo clippy --all-targets -- -D warnings` - no warnings.
 - `cargo test` - all suites pass (the API server test reports skipped).
-- `CYLINDER_TEST_KUBE_BIN=<dir with etcd and kube-apiserver> cargo test --test k8s_apiserver -- --nocapture` - passes; output recorded in the task's data directory.
+- `CYLINDER_TEST_KUBE_BIN=<dir with etcd, kube-apiserver, kube-controller-manager> cargo test --test k8s_apiserver -- --nocapture` - passes.
+- `nix build` - the package builds and its sandboxed test run passes.
 - `openspec validate k8s-ssh --strict` - valid.

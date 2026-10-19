@@ -7,6 +7,9 @@
 //! - `secrets-sops` provides `secrets`: granted keys from sops files on the resolved default
 //!   branch, verified against the owner-signed manifest. The host intercepts its config with the
 //!   state directory.
+//! - `k8s` provides `k8s`: view kubeconfigs minted from a verified minter credential. The host
+//!   intercepts its config with its root directory under the state directory.
+//! - `ssh-keys` provides `ssh-keys`: the box's own SSH keys and their registration.
 //! - `workspace-fs` ([`WorkspacePlugin`]) compensates grant workspaces.
 //! - `github-app` ([`GithubPlugin`]) provides `github`.
 //!
@@ -22,11 +25,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::github::GithubPlugin;
+use crate::k8s::{Kube, KubectlProvider, MAX_DURATION_SECS};
 use crate::kernel::{Policy, PolicyLayers};
 use crate::project::git::GitSource;
 use crate::project::{ProjectId, ProjectSource};
 use crate::secrets::sops::Sops;
 use crate::secrets::{self, Secrets, SecretsConfig, SopsSecrets};
+use crate::sshkeys::{FileKeys, SshKeys};
 use crate::workspace::WorkspacePlugin;
 
 /// No settings.
@@ -155,14 +160,122 @@ impl Plugin for SecretsSopsPlugin {
     }
 }
 
+fn default_kubectl() -> String {
+    "kubectl".to_owned()
+}
+
+fn default_max_duration() -> u32 {
+    MAX_DURATION_SECS
+}
+
+/// `k8s` settings.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct K8sConfig {
+    /// Where minter root files and kubectl's private cache live (`<state>/root/k8s`).
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The `kubectl` program.
+    #[serde(default = "default_kubectl")]
+    pub kubectl: String,
+    /// The longest view token in seconds; at most 3600.
+    #[serde(default = "default_max_duration")]
+    pub max_duration_secs: u32,
+}
+
+/// The `k8s` plugin.
+pub struct K8sPlugin;
+
+impl Plugin for K8sPlugin {
+    const NAME: &'static str = "k8s";
+    type Config = K8sConfig;
+    type Deps = ();
+
+    fn provides() -> &'static [&'static str] {
+        &["k8s"]
+    }
+
+    fn apply(
+        ctx: Ctx,
+        config: K8sConfig,
+        (): (),
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let result = (|| -> Result<(), BoxError> {
+            let root = config
+                .root
+                .ok_or("k8s needs `root`, the directory for its root files")?;
+            let provider = Arc::new(KubectlProvider::new(
+                config.kubectl,
+                PathBuf::from(root),
+                config.max_duration_secs,
+            )) as Arc<dyn Kube>;
+            ctx.provide(&<dyn Kube>::key(), provider)?;
+            Ok(())
+        })();
+        std::future::ready(result)
+    }
+}
+
+fn default_gh() -> String {
+    "gh".to_owned()
+}
+
+/// `ssh-keys` settings.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SshKeysConfig {
+    /// This box's name, used when `--box` is not given.
+    #[serde(default)]
+    pub r#box: Option<String>,
+    /// The key directory; default `~/.ssh`.
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// The `gh` program, run with the owner's login.
+    #[serde(default = "default_gh")]
+    pub gh: String,
+}
+
+/// The `ssh-keys` plugin.
+pub struct SshKeysPlugin;
+
+impl Plugin for SshKeysPlugin {
+    const NAME: &'static str = "ssh-keys";
+    type Config = SshKeysConfig;
+    type Deps = ();
+
+    fn provides() -> &'static [&'static str] {
+        &["ssh-keys"]
+    }
+
+    fn apply(
+        ctx: Ctx,
+        config: SshKeysConfig,
+        (): (),
+    ) -> impl Future<Output = Result<(), BoxError>> + Send {
+        let result = (|| -> Result<(), BoxError> {
+            let dir = config.dir.map(PathBuf::from).or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(|h| PathBuf::from(h).join(".ssh"))
+            });
+            let keys = Arc::new(FileKeys::new(dir, config.gh, config.r#box)) as Arc<dyn SshKeys>;
+            ctx.provide(&<dyn SshKeys>::key(), keys)?;
+            Ok(())
+        })();
+        std::future::ready(result)
+    }
+}
+
 /// Every first-party plugin.
 #[must_use]
 pub fn catalog() -> Catalog {
     let mut catalog = Catalog::new();
     catalog.register::<GithubPlugin>();
+    catalog.register::<K8sPlugin>();
     catalog.register::<PolicyLayersPlugin>();
     catalog.register::<ProjectGitPlugin>();
     catalog.register::<SecretsSopsPlugin>();
+    catalog.register::<SshKeysPlugin>();
     catalog.register::<WorkspacePlugin>();
     catalog
 }

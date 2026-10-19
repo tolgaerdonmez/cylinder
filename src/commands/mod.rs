@@ -1,8 +1,10 @@
 //! Commands that run inside a grant's workspace: the git credential helper, the git hooks, the
-//! `gh` shim, `cy token` and `cy run`; and the project policy commands (`cy policy`).
+//! `gh` shim, `cy token` and `cy run`; the project policy commands (`cy policy`); and the
+//! `cy k8s` and `cy ssh-keys` commands.
 
 pub mod credential;
 pub mod gh;
+pub mod k8s;
 pub mod policy;
 pub mod run;
 
