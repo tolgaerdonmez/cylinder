@@ -1,4 +1,4 @@
-//! The first-party plugins `cy` loads from configuration.
+//! The first-party (native) plugins `cy` loads from configuration.
 //!
 //! - `policy-layers` provides `policy`: it dispatches `policy/decide` with the kernel's floor as
 //!   the innermost default.

@@ -19,6 +19,7 @@ use crate::grant::{self, NewGrant, approve};
 use crate::host::Host;
 use crate::k8s;
 use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
+use crate::plugins;
 use crate::redact;
 use crate::secret_cli;
 
@@ -87,6 +88,14 @@ enum Command {
     /// Agent secrets: sops files with per-box recipients and an owner-signed manifest.
     #[command(subcommand)]
     Secret(secret_cli::SecretCommand),
+    /// Install, upgrade, disable and inspect plugins.
+    Plugin {
+        #[command(subcommand)]
+        command: plugins::cli::PluginCommand,
+    },
+    /// A command added by a plugin.
+    #[command(external_subcommand)]
+    External(Vec<String>),
     /// View-only Kubernetes access minted from a credential that can do nothing else.
     #[command(subcommand)]
     K8s(K8sCommand),
@@ -425,6 +434,16 @@ async fn dispatch(command: Command, json: bool) -> u8 {
                 Err(e) => output::render_error(&e, json),
             };
         }
+        Command::Plugin { command } => {
+            if let Err(e) = maintain(&app).await {
+                return output::render_error(&e, json);
+            }
+            redact::disable_core_dumps();
+            return plugins::cli::run(command, &dirs(&app), json).await;
+        }
+        Command::External(args) => {
+            return plugins::cli::run_external(&args, &dirs(&app)).await;
+        }
         Command::Box(command) => {
             if let Err(e) = maintain(&app).await {
                 return output::render_error(&e, json);
@@ -446,13 +465,45 @@ async fn dispatch(command: Command, json: bool) -> u8 {
     }
 }
 
-async fn maintain(app: &App) -> CyResult<Option<grant::Maintenance>> {
-    if app.existing_journal()?.is_none() {
-        return Ok(None);
+fn dirs(app: &App) -> plugins::cli::Dirs {
+    plugins::cli::Dirs {
+        state: app.state_dir.clone(),
+        config: app.config.dir.clone(),
     }
-    let host = Host::start(app).await?;
+}
+
+fn plugin_error(e: plugins::cli::CyError) -> CyError {
+    let mut out = CyError::new("plugin.session", e.message).exit(e.exit);
+    out.hint = e.hint;
+    out
+}
+
+/// Opens a session with the installed third-party plugins, so their compensators are registered
+/// (their processes start only if a journal row needs them).
+async fn plugin_session(
+    app: &App,
+    journal: std::sync::Arc<cylinder_core::Journal>,
+) -> CyResult<plugins::Session> {
+    plugins::cli::kernel_session(Some(&app.config.dir), &app.state_dir, journal)
+        .await
+        .map_err(plugin_error)
+}
+
+async fn maintain(app: &App) -> CyResult<Option<grant::Maintenance>> {
+    let Some(journal) = app.existing_journal()? else {
+        return Ok(None);
+    };
+    let session = plugin_session(app, journal).await?;
+    let host = match Host::start(app).await {
+        Ok(host) => host,
+        Err(e) => {
+            session.close().await;
+            return Err(e);
+        }
+    };
     let out = grant::maintain(app, &host).await;
     host.stop().await;
+    session.close().await;
     out.map(Some)
 }
 
@@ -708,7 +759,16 @@ async fn doctor(app: &App, offline: bool) -> CyResult<Report> {
         };
         return Ok(doctor_report(app, &fresh, None, &extra));
     };
-    let report = journal.report()?;
+    let session = match plugin_session(app, journal.clone()).await {
+        Ok(session) => session,
+        Err(e) => {
+            host.stop().await;
+            return Err(e);
+        }
+    };
+    let report = journal.report();
+    session.close().await;
+    let report = report?;
     let github = if offline || app.rootstore().app()?.is_none() {
         None
     } else {

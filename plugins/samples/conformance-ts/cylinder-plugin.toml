@@ -1,0 +1,44 @@
+# The conformance sample in TypeScript. Its behaviour is the contract the conformance suite checks
+# (crates/cylinder-plugin-conformance); the TypeScript, Python and Rust samples are identical
+# except for the suffix in their names.
+name = "conformance-ts"
+version = "1.0.0"
+description = "Conformance sample (TypeScript)"
+author = "cylinder"
+command = ["bun", "--no-install", "run", "plugin.ts"]
+provides = ["greeter-ts"]
+inject = ["state", "journal"]
+dispatch = ["sample/ping"]
+intents = [
+  "reads and writes its own and shared/ keys in state",
+  "journals conformance-ts.cleanup effects",
+]
+
+[[listen]]
+event = "sample/decide"
+mode = "waterfall"
+
+[[listen]]
+event = "sample/approve"
+mode = "serial"
+
+[[listen]]
+event = "sample/collect"
+mode = "parallel"
+
+[[listen]]
+event = "sample/notify"
+mode = "emit"
+
+[commands.hello-ts]
+description = "Say hello from the TypeScript sample"
+
+[providers.sample-ts]
+description = "Issues fake tokens"
+
+[compensators."conformance-ts.cleanup"]
+version = 1
+payload = { item = "string" }
+
+[config]
+greeting = "string?"

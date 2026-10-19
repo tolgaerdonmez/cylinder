@@ -14,7 +14,7 @@ use crate::github::{BoxName, GithubPlugin, GithubService};
 use crate::k8s::Kube;
 use crate::kernel::Kernel;
 use crate::output::{CyError, CyResult};
-use crate::plugins::{K8sPlugin, ProjectGitPlugin, catalog};
+use crate::plugins::native::{K8sPlugin, ProjectGitPlugin, catalog};
 use crate::project::ProjectSource;
 use crate::rootstore::RootStore;
 use crate::secrets::{self, Secrets};

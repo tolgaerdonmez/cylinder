@@ -3,10 +3,12 @@
 {
   lib,
   rustPlatform,
+  bun,
   cacert,
   git,
   openssh,
   openssl,
+  python3,
   sops,
 }:
 let
@@ -24,6 +26,8 @@ rustPlatform.buildRustPackage {
       ../clippy.toml
       ../rustfmt.toml
       ../crates
+      ../plugins
+      ../sdk
       ../src
       ../tests
     ];
@@ -34,14 +38,18 @@ rustPlatform.buildRustPackage {
   # Install only `cy`; test the whole workspace.
   cargoBuildFlags = [ "--package" "cylinder" ];
   cargoTestFlags = [ "--workspace" ];
+
   # The tests run a fake GitHub on 127.0.0.1 and drive git (http-backend, and the project-policy
-  # tests' local repositories), openssl (test App keys), ssh-keygen (agent signing) and sops (the
-  # secrets tests); rustls needs a CA store in the sandbox.
+  # tests' local repositories), openssl (test App keys), ssh-keygen (agent signing and plugin
+  # signatures), sops (the secrets tests), and real TypeScript (bun) and Python plugins; rustls
+  # needs a CA store in the sandbox.
   nativeCheckInputs = [
+    bun
     cacert
     git
     openssh
     openssl
+    python3
     sops
   ];
   SSL_CERT_FILE = "${cacert}/etc/ssl/certs/ca-bundle.crt";

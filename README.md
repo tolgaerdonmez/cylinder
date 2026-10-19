@@ -2,9 +2,23 @@
 
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
-Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`) and V7 (`k8s-ssh`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`) and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only cluster access minted from a credential verified to do nothing else) and `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action).
-Linux privilege separation and protocol plugins come in later phases.
+Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V7 (`k8s-ssh`) and V8 (`plugin-protocol`).
+The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only cluster access minted from a credential verified to do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
+Linux privilege separation comes in a later phase.
+
+## Plugins
+
+Third-party plugins are any executable speaking the `cylinder-plugin/1` protocol (JSON-RPC 2.0 over stdio, one message per line), or plain scripts (`kind = "script"`).
+A plugin directory holds a `cylinder-plugin.toml` manifest; `cy plugin schema` prints the protocol's JSON Schema.
+
+- `crates/cylinder-plugin-sdk`: protocol types, manifests and the Rust SDK.
+- `crates/cylinder-plugin-host`: runs protocol and script plugins on the runtime, started only when used.
+- `crates/cylinder-plugin-conformance`: the conformance suite and a prebuilt Rust sample.
+- `sdk/ts`, `sdk/python`: the TypeScript and Python SDKs; a plugin vendors the SDK file next to itself.
+- `plugins/samples`: conformance samples in TypeScript and Python, and the `deploy-box-ssh` script plugin.
+
+`cy plugin add <dir>` shows the manifest and installs only with the approval the kernel asks for (`strong` by default; the owner may lower `cylinder:plugins/<name>#install` in `policy.toml`).
+Installed plugins are pinned by content hash in the owner config (`$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`) and refuse to run when their stored copy changes.
 
 ## Build
 
@@ -93,5 +107,6 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) on 127.0.0.1 and need `git`, `openssl`, `ssh-keygen` and `sops` 3.10 or newer on `PATH`.
+The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) on 127.0.0.1 and real plugins, and need `git`, `openssl`, `ssh-keygen`, `sops` 3.10 or newer, `bun` and `python3` on `PATH`.
+After changing the protocol types or the SDKs, `CYLINDER_REGENERATE=1 cargo test -p cylinder-plugin-sdk --test generated` rewrites the generated SDK constants and the samples' vendored SDK copies.
 Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`; see `AGENTS.md`.

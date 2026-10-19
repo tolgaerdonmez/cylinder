@@ -14,7 +14,7 @@ use crate::host::Host;
 use crate::kernel::prompt::Prompt;
 use crate::kernel::{Approval, Decision, ProjectState, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
-use crate::plugins::catalog;
+use crate::plugins::native::catalog;
 use crate::policy::{Owner, ProjectView};
 use crate::project::acceptance;
 use crate::project::{MANIFEST_FILE, POLICY_FILE, ProjectId, ProjectInputs};

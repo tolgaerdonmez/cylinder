@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use cylinder_core::{BoxError, Ctx, Event, Runtime, Service, mode};
 use futures::future::BoxFuture;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use capability::{Capability, CapabilityError};
 pub use project::{ProjectLayer, ProjectRules, ProjectState};
@@ -119,7 +119,7 @@ pub enum KernelError {
 }
 
 /// What `policy/decide` listeners and the `policy` service receive.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DecideArgs {
     /// The parsed capability.
     pub capability: Capability,
