@@ -6,7 +6,8 @@
 //!
 //!   ```toml
 //!   [plugins.greeter]
-//!   source = "/path/it/came/from"
+//!   source = "github:acme/greeter@v1.0.0"    # as given to `cy plugin add`
+//!   resolved = "git+https://github.com/acme/greeter.git#<commit>"   # what `sync` fetches
 //!   version = "1.0.0"
 //!   hash = "sha256:…"        # the tree hash; checked before any plugin code runs
 //!   manifest = "sha256:…"    # the manifest file; checked when the plugin loads
@@ -25,6 +26,8 @@
 //!   says otherwise.
 //! - A project's `.cylinder/cylinder.toml` may only `requires = [...]` plugins: reported, never
 //!   installed.
+//! - A pin loads only when this machine's approval record (see [`approvals`](super::approvals))
+//!   names the same tree hash; the record also holds the pinned interpreter.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -33,13 +36,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use cylinder_core::{Cause, Journal};
-use cylinder_plugin_host::Installed;
 use cylinder_plugin_host::tree::{file_hash, files, tree_hash};
+use cylinder_plugin_host::{Installed, Interpreter};
 use cylinder_plugin_sdk::manifest::{MANIFEST_FILE, Manifest, SIGNATURE_FILE};
 use serde::Serialize;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, Item, Table, value};
 
+use super::approvals::{self, Approval};
 use crate::kernel::{KernelConfig, RuleSet};
 
 /// The owner config file.
@@ -77,6 +81,19 @@ pub enum TrustError {
     /// Already installed (use upgrade).
     #[error("plugin `{0}` is already installed")]
     AlreadyInstalled(String),
+    /// A source could not be fetched or was refused.
+    #[error("{0}")]
+    Source(String),
+    /// A fetched tree does not have the hash it must have.
+    #[error("plugin `{name}`: the fetched tree is {found}, but {expected} is pinned")]
+    HashMismatch {
+        /// The plugin.
+        name: String,
+        /// The hash it must have.
+        expected: String,
+        /// The hash fetched.
+        found: String,
+    },
     /// Durable effects of the plugin's kinds are still open.
     #[error("plugin `{name}` still has {count} open durable effect(s) ({kinds})")]
     OpenEffects {
@@ -100,6 +117,8 @@ impl TrustError {
             Self::BadSignature { .. } => "plugin-bad-signature",
             Self::NotInstalled(_) => "plugin-not-installed",
             Self::AlreadyInstalled(_) => "plugin-already-installed",
+            Self::Source(_) => "plugin-source",
+            Self::HashMismatch { .. } => "plugin-hash-mismatch",
             Self::OpenEffects { .. } => "plugin-open-effects",
         }
     }
@@ -113,9 +132,11 @@ impl TrustError {
                 "add the publisher's key under [trust.publishers] in the owner config".to_owned(),
             ),
             Self::NotInstalled(name) => {
-                Some(format!("install it with `cy plugin add <path>` ({name})"))
+                Some(format!("install it with `cy plugin add <source>` ({name})"))
             }
-            Self::AlreadyInstalled(name) => Some(format!("use `cy plugin upgrade {name} <path>`")),
+            Self::AlreadyInstalled(name) => {
+                Some(format!("use `cy plugin upgrade {name} [<source>]`"))
+            }
             Self::OpenEffects { .. } => Some(
                 "end the grants that own them first, or pass `--abandon` (a `strong` decision)"
                     .to_owned(),
@@ -136,6 +157,9 @@ pub struct Pin {
     pub name: String,
     /// Where it was installed from.
     pub source: String,
+    /// The reproducible form of the source (`git+<url>#<commit>` or a download URL).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
     /// The manifest's version.
     pub version: String,
     /// The tree hash.
@@ -207,6 +231,10 @@ impl OwnerConfig {
                     Pin {
                         name: name.clone(),
                         source: s(t, "source"),
+                        resolved: t
+                            .get("resolved")
+                            .and_then(toml::Value::as_str)
+                            .map(str::to_owned),
                         version: s(t, "version"),
                         hash: s(t, "hash"),
                         manifest: s(t, "manifest"),
@@ -252,6 +280,12 @@ impl OwnerConfig {
     pub fn set_pin(&mut self, pin: &Pin) {
         let t = self.entry(&pin.name);
         t["source"] = value(pin.source.clone());
+        match &pin.resolved {
+            Some(r) => t["resolved"] = value(r.clone()),
+            None => {
+                t.remove("resolved");
+            }
+        }
         t["version"] = value(pin.version.clone());
         t["hash"] = value(pin.hash.clone());
         t["manifest"] = value(pin.manifest.clone());
@@ -314,6 +348,69 @@ impl OwnerConfig {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The `[sources]` table, if any.
+    #[must_use]
+    pub fn sources(&self) -> Option<toml::Table> {
+        self.table()
+            .get("sources")
+            .and_then(toml::Value::as_table)
+            .cloned()
+    }
+
+    /// `[indexes.<name>] source = "..."`: name → source.
+    #[must_use]
+    pub fn indexes(&self) -> BTreeMap<String, String> {
+        self.table()
+            .get("indexes")
+            .and_then(toml::Value::as_table)
+            .map(|t| {
+                t.iter()
+                    .filter_map(|(k, v)| {
+                        v.get("source")
+                            .and_then(toml::Value::as_str)
+                            .map(|s| (k.clone(), s.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Records index `name` with `source`.
+    ///
+    /// # Errors
+    ///
+    /// `indexes` or `indexes.<name>` is not a table.
+    pub fn set_index(&mut self, name: &str, source: &str) -> Result<(), TrustError> {
+        let invalid = |what: &str| {
+            TrustError::Invalid(format!("{}: `{what}` is not a table", self.path.display()))
+        };
+        let indexes = self.doc.entry("indexes").or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        });
+        let Some(indexes) = indexes.as_table_mut() else {
+            return Err(invalid("indexes"));
+        };
+        let Some(entry) = indexes
+            .entry(name)
+            .or_insert_with(|| Item::Table(Table::new()))
+            .as_table_mut()
+        else {
+            return Err(invalid(&format!("indexes.{name}")));
+        };
+        entry["source"] = value(source);
+        Ok(())
+    }
+
+    /// Removes index `name`; whether it was there.
+    pub fn remove_index(&mut self, name: &str) -> bool {
+        self.doc
+            .get_mut("indexes")
+            .and_then(Item::as_table_mut)
+            .is_some_and(|t| t.remove(name).is_some())
     }
 
     /// Writes the file atomically.
@@ -520,8 +617,12 @@ pub struct Candidate {
     pub hash: String,
     /// The publisher whose signature verified.
     pub publisher: Option<String>,
-    /// Where it comes from.
-    pub source: PathBuf,
+    /// The directory holding the tree (a local plugin, or a staging copy).
+    pub dir: PathBuf,
+    /// The source to pin (the directory, unless a remote source replaces it).
+    pub source: String,
+    /// The reproducible form of a remote source.
+    pub resolved: Option<String>,
 }
 
 /// Reads and checks the plugin at `src`: manifest, tree hash, signature.
@@ -540,12 +641,14 @@ pub fn candidate(
     if publisher.is_none() && !unsigned {
         return Err(TrustError::Unsigned(manifest.name));
     }
-    let source = std::path::absolute(src).unwrap_or_else(|_| src.to_path_buf());
+    let dir = std::path::absolute(src).unwrap_or_else(|_| src.to_path_buf());
     Ok(Candidate {
         manifest,
         hash,
         publisher,
-        source,
+        source: dir.display().to_string(),
+        dir,
+        resolved: None,
     })
 }
 
@@ -566,7 +669,9 @@ pub fn audit(
         .map_err(|e| TrustError::Io(e.to_string()))
 }
 
-/// Copies the candidate into the store, pins it and audits it as `action`.
+/// Copies the candidate into the store, records this machine's approval (with `interpreter`
+/// and the `verdict` it satisfied) and the audit record of `action` in one transaction, then
+/// pins it.
 ///
 /// # Errors
 ///
@@ -577,15 +682,18 @@ pub fn pin(
     journal: &Journal,
     candidate: &Candidate,
     action: &str,
+    verdict: &str,
+    interpreter: Option<&Interpreter>,
 ) -> Result<Pin, TrustError> {
-    let (hash, dir) = copy_into_store(state, &candidate.source)?;
+    let (hash, dir) = copy_into_store(state, &candidate.dir)?;
     let manifest_hash = file_hash(&dir.join(MANIFEST_FILE)).map_err(|e| io(&dir, &e))?;
     let enabled = config
         .pin(&candidate.manifest.name)
         .is_none_or(|p| p.enabled);
     let pin = Pin {
         name: candidate.manifest.name.clone(),
-        source: candidate.source.display().to_string(),
+        source: candidate.source.clone(),
+        resolved: candidate.resolved.clone(),
         version: candidate.manifest.version.clone(),
         hash,
         manifest: manifest_hash,
@@ -593,15 +701,18 @@ pub fn pin(
         publisher: candidate.publisher.clone(),
         enabled,
     };
-    audit(
+    approvals::record(
         journal,
+        &approvals::approval(&pin.name, &pin.hash, interpreter.cloned(), verdict),
         action,
-        &pin.name,
         &json!({
             "version": pin.version,
             "hash": pin.hash,
+            "source": pin.source,
             "signed": pin.signed,
             "publisher": pin.publisher,
+            "interpreter": interpreter,
+            "verdict": verdict,
         }),
     )?;
     config.set_pin(&pin);
@@ -640,18 +751,47 @@ pub fn stored_manifest(state: &Path, pin: &Pin) -> Result<(Manifest, PathBuf), T
     Ok((manifest, dir))
 }
 
-/// Every enabled pinned plugin ready to load, and the problems of those that cannot.
+/// Why a pin does not load on this machine, if it does not: no approval record, or one for
+/// another tree.
 #[must_use]
-pub fn installed(state: &Path, config: &OwnerConfig) -> (Vec<Installed>, Vec<(String, String)>) {
+pub fn unapproved(pin: &Pin, approval: Option<&Approval>) -> Option<String> {
+    match approval {
+        None => Some(format!(
+            "plugin `{}` is not approved on this machine; approve it with `cy plugin sync`",
+            pin.name
+        )),
+        Some(a) if a.hash != pin.hash => Some(format!(
+            "plugin `{}` is pinned at {}, but this machine approved {}; approve it with \
+             `cy plugin sync`",
+            pin.name, pin.hash, a.hash
+        )),
+        Some(_) => None,
+    }
+}
+
+/// Every enabled pinned plugin this machine approved and that is ready to load, and the
+/// problems of those that cannot.
+#[must_use]
+pub fn installed(
+    state: &Path,
+    config: &OwnerConfig,
+    approvals: &BTreeMap<String, Approval>,
+) -> (Vec<Installed>, Vec<(String, String)>) {
     let mut ok = Vec::new();
     let mut problems = Vec::new();
     for pin in config.pins().into_values().filter(|p| p.enabled) {
+        let approval = approvals.get(&pin.name);
+        if let Some(problem) = unapproved(&pin, approval) {
+            problems.push((pin.name.clone(), problem));
+            continue;
+        }
         match stored_manifest(state, &pin) {
             Ok((manifest, dir)) => ok.push(Installed {
                 manifest,
                 dir,
                 config: config.plugin_config(&pin.name),
                 pin: Some(pin.hash.clone()),
+                interpreter: approval.and_then(|a| a.interpreter.clone()),
             }),
             Err(e) => problems.push((pin.name.clone(), e.to_string())),
         }

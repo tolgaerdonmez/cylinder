@@ -38,6 +38,7 @@ use crate::bridge::{Bridge, Caller, Forward, JsonService, NextFn};
 use crate::conn::{Conn, Incoming, LogFn};
 use crate::error::HostError;
 use crate::intern::intern;
+use crate::interpreter::{self, Interpreter};
 use crate::script;
 use crate::tree;
 
@@ -55,6 +56,9 @@ pub struct Installed {
     pub config: Value,
     /// The pinned tree hash; when set, the tree must match before any of its code runs.
     pub pin: Option<String>,
+    /// The pinned program of a process plugin's command; when set, the host runs this path and
+    /// checks its version before starting the plugin.
+    pub interpreter: Option<Interpreter>,
 }
 
 impl Installed {
@@ -69,6 +73,7 @@ impl Installed {
             dir: dir.to_path_buf(),
             config: Value::Null,
             pin: None,
+            interpreter: None,
         })
     }
 
@@ -83,6 +88,13 @@ impl Installed {
     #[must_use]
     pub fn with_pin(mut self, pin: impl Into<String>) -> Self {
         self.pin = Some(pin.into());
+        self
+    }
+
+    /// Sets the pinned interpreter.
+    #[must_use]
+    pub fn with_interpreter(mut self, interpreter: Interpreter) -> Self {
+        self.interpreter = Some(interpreter);
         self
     }
 }
@@ -708,6 +720,36 @@ impl PluginRef {
         Ok(())
     }
 
+    /// The pinned program, if it is still there and still reports the pinned version.
+    async fn check_interpreter(&self, pinned: &Interpreter) -> Result<PathBuf, HostError> {
+        let changed = |found: String| HostError::InterpreterChanged {
+            plugin: self.name.clone(),
+            program: pinned.command.clone(),
+            expected: format!(
+                "{}{}",
+                pinned.path.display(),
+                pinned
+                    .version
+                    .as_deref()
+                    .map(|v| format!(" ({v})"))
+                    .unwrap_or_default()
+            ),
+            found,
+        };
+        if !pinned.path.is_file() {
+            return Err(changed("nothing at that path".to_owned()));
+        }
+        if let Some(expected) = &pinned.version {
+            let found = interpreter::version(&pinned.path)
+                .await
+                .unwrap_or_else(|e| format!("no version ({e})"));
+            if found != *expected {
+                return Err(changed(found));
+            }
+        }
+        Ok(pinned.path.clone())
+    }
+
     /// Starts the plugin if it is not running: checks its pin, starts the process and
     /// negotiates the protocol version. Script plugins are only checked.
     ///
@@ -762,13 +804,14 @@ impl PluginRef {
         }
         self.verify(&inner, &installed)?;
         let m = &installed.manifest;
-        let program = if m.command[0].starts_with("./") {
-            installed.dir.join(&m.command[0])
-        } else {
-            PathBuf::from(&m.command[0])
+        let command = interpreter::harden(&m.command);
+        let program = match &installed.interpreter {
+            Some(pinned) => self.check_interpreter(pinned).await?,
+            None if command[0].starts_with("./") => installed.dir.join(&command[0]),
+            None => PathBuf::from(&command[0]),
         };
         let mut cmd = Command::new(&program);
-        cmd.args(&m.command[1..])
+        cmd.args(&command[1..])
             .current_dir(&installed.dir)
             .env("CY_PLUGIN", &self.name);
         let incoming = Arc::new(PluginIncoming {
