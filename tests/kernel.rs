@@ -16,6 +16,7 @@ fn rule(capability: &str, verdict: Verdict, locked: bool) -> Rule {
         capability: capability.to_owned(),
         verdict,
         locked,
+        requester: None,
     }
 }
 

@@ -1,0 +1,696 @@
+//! The `cy` command line.
+//!
+//! Every command returns a [`Report`] or a [`CyError`], printed as text or (`--json`) JSON.
+//! Exit codes: 0 ok, 1 error, 2 usage, 3 pending approval, 4 denied. Non-hot commands first run
+//! the lifecycle backstop ([`grant::maintain`]); the hot path (`git-credential`, `gh-shim`,
+//! `git-hook`, `token`) never does.
+
+use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+use serde_json::json;
+
+use crate::app::App;
+use crate::commands;
+use crate::github::{Mode, oauth};
+use crate::grant::{self, NewGrant, approve};
+use crate::host::Host;
+use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
+use crate::redact;
+
+/// Scoped keys, secrets and permissions for AI agents.
+#[derive(Debug, Parser)]
+#[command(name = "cy", version, about)]
+pub struct Cli {
+    /// Print JSON.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Undo what crashed or expired: compensate stale intents, finish interrupted disposals,
+    /// dispose expired grants and end grants whose `cy run` wrapper died.
+    Gc,
+    /// Report journal, audit and GitHub health, including open effects nothing can undo.
+    Doctor {
+        /// Skip the calls to GitHub.
+        #[arg(long)]
+        offline: bool,
+    },
+    /// Request a grant, or manage one (`resume`, `end`, `list`, `show`).
+    Grant(GrantArgs),
+    /// Approve a pending grant: `--quote` for `word`, the owner's passphrase at a terminal for
+    /// `strong`.
+    Approve {
+        /// The grant.
+        id: String,
+        /// The owner's words, relayed; must contain the request's code.
+        #[arg(long)]
+        quote: Option<String>,
+    },
+    /// Set the owner passphrase used for `strong` approvals (reads from the terminal).
+    Passphrase {
+        #[command(subcommand)]
+        action: PassphraseAction,
+    },
+    /// Run a command with a grant's workspace environment.
+    Run {
+        /// The grant.
+        #[arg(long)]
+        grant: String,
+        /// End the grant when the command exits.
+        #[arg(long)]
+        end_on_exit: bool,
+        /// The command and its arguments.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// This box's GitHub App and user login.
+    Github {
+        #[command(subcommand)]
+        action: GithubAction,
+    },
+    /// Git credential helper for a grant's workspace.
+    #[command(hide = true)]
+    GitCredential {
+        /// `get`, `store` or `erase`.
+        op: String,
+        /// The grant.
+        #[arg(long)]
+        grant: String,
+    },
+    /// Workspace git hook step.
+    #[command(hide = true)]
+    GitHook {
+        /// The hook.
+        hook: String,
+        /// The grant.
+        #[arg(long)]
+        grant: String,
+        /// The hook's arguments.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// The workspace gh shim.
+    #[command(hide = true)]
+    GhShim {
+        /// The grant.
+        #[arg(long)]
+        grant: String,
+        /// The gh arguments.
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// A grant's token, for the workspace gh shim only.
+    #[command(hide = true)]
+    Token {
+        /// The grant.
+        #[arg(long)]
+        grant: String,
+        /// The account.
+        #[arg(long)]
+        owner: String,
+        /// Asserts the caller is the shim (checked).
+        #[arg(long)]
+        for_shim: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+struct GrantArgs {
+    #[command(subcommand)]
+    action: Option<GrantAction>,
+    /// The job the grant is for.
+    #[arg(required = true)]
+    subject: Option<String>,
+    /// The profile to expand (`github-worker`, `github-reader` or one from cylinder.toml).
+    #[arg(long, default_value = "github-worker")]
+    profile: String,
+    /// A repository (`owner/name`); repeat for several.
+    #[arg(long = "repo")]
+    repos: Vec<String>,
+    /// The agent harness named in attribution.
+    #[arg(long)]
+    harness: Option<String>,
+    /// A maximum lifetime (such as `3d`); past the policy maximum it needs the owner's word.
+    #[arg(long)]
+    max_ttl: Option<String>,
+    /// `user` (dual identity) or `app-bot`.
+    #[arg(long, value_parser = parse_mode)]
+    mode: Option<Mode>,
+}
+
+fn parse_mode(s: &str) -> Result<Mode, String> {
+    match s {
+        "user" => Ok(Mode::User),
+        "app-bot" => Ok(Mode::AppBot),
+        _ => Err("expected `user` or `app-bot`".to_owned()),
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum GrantAction {
+    /// Issue an approved grant.
+    Resume {
+        /// The grant.
+        id: String,
+    },
+    /// End a grant: revoke its tokens, wipe its workspace, audit its pushes.
+    End {
+        /// The grant.
+        id: String,
+    },
+    /// List grants.
+    List,
+    /// Show one grant.
+    Show {
+        /// The grant.
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PassphraseAction {
+    /// Set or replace the passphrase.
+    Set,
+}
+
+#[derive(Debug, Subcommand)]
+enum GithubAction {
+    /// Store an existing App's credentials in this box's root store.
+    Import {
+        /// This box's name.
+        #[arg(long = "box")]
+        box_name: String,
+        /// The App metadata JSON (`id`, `slug`, `client_id`, `client_secret`).
+        #[arg(long)]
+        metadata: PathBuf,
+        /// The App private key (PEM).
+        #[arg(long)]
+        key: PathBuf,
+        /// A device-flow user token JSON (`access_token`, `refresh_token`, `expires_in`, …).
+        #[arg(long)]
+        user_token: Option<PathBuf>,
+        /// Replace a different App already stored.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Create this box's App with GitHub's manifest flow (prints the URL to open).
+    Setup {
+        /// This box's name.
+        #[arg(long = "box")]
+        box_name: String,
+        /// Create it under an organization instead of your account.
+        #[arg(long)]
+        org: Option<String>,
+        /// Open the URL in a browser (only when stdin is a terminal).
+        #[arg(long)]
+        open: bool,
+        /// Local port for the setup page (0 picks one).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+    },
+    /// Log in once per box with the device flow (user access token for dual identity).
+    Login {
+        /// This box's name.
+        #[arg(long = "box")]
+        box_name: String,
+        /// Open the verification URL in a browser (only when stdin is a terminal).
+        #[arg(long)]
+        open: bool,
+        /// Replace an existing user token.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show this box's App and user token (never their values).
+    Status,
+}
+
+fn runtime() -> CyResult<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CyError::internal)
+}
+
+/// The `cy` entry point; returns the process exit code.
+///
+/// # Panics
+///
+/// Only in debug builds, on purpose, when `CYLINDER_DEBUG_PANIC_WITH` is set (a test hook).
+#[must_use]
+pub fn main() -> u8 {
+    redact::install_panic_hook();
+    #[cfg(debug_assertions)]
+    if let Some(planted) = std::env::var_os("CYLINDER_DEBUG_PANIC_WITH") {
+        // Test hook (debug builds only): proves panic output is scrubbed.
+        let planted = redact::Secret::new(planted.to_string_lossy().into_owned());
+        panic!("debug panic carrying {}", planted.expose());
+    }
+    let cli = Cli::parse();
+    let json = cli.json;
+    let Some(command) = cli.command else {
+        return output::EXIT_OK;
+    };
+    let rt = match runtime() {
+        Ok(rt) => rt,
+        Err(e) => return output::render_error(&e, json),
+    };
+    rt.block_on(dispatch(command, json))
+}
+
+async fn dispatch(command: Command, json: bool) -> u8 {
+    let app = match App::from_env() {
+        Ok(app) => app,
+        Err(e) => return output::render_error(&e, json),
+    };
+    let result = match command {
+        Command::GitCredential { op, grant } => {
+            return match commands::credential::run(&app, &op, &grant).await {
+                Ok(_) => output::EXIT_OK,
+                Err(e) => {
+                    output::errln(&format!("cy: {} ({})", e.message, e.code));
+                    output::EXIT_ERROR
+                }
+            };
+        }
+        Command::GitHook { hook, grant, args } => {
+            let _ = args;
+            if hook != "pre-push" {
+                return output::EXIT_OK;
+            }
+            let mut input = String::new();
+            let _ = std::io::stdin().read_to_string(&mut input);
+            return match commands::pre_push(&app, &grant, &input) {
+                Ok(_) => output::EXIT_OK,
+                Err(e) => {
+                    output::errln(&format!("cy: {} ({})", e.message, e.code));
+                    output::EXIT_ERROR
+                }
+            };
+        }
+        Command::GhShim { grant, args } => {
+            return match commands::gh::shim(&app, &grant, &args).await {
+                Ok(code) => code,
+                Err(e) => output::render_error(&e, false),
+            };
+        }
+        Command::Token {
+            grant,
+            owner,
+            for_shim,
+        } => {
+            return match commands::gh::token(&app, &grant, &owner, for_shim).await {
+                Ok(()) => output::EXIT_OK,
+                Err(e) => output::render_error(&e, json),
+            };
+        }
+        Command::Run {
+            grant,
+            end_on_exit,
+            command,
+        } => {
+            if let Err(e) = maintain(&app).await {
+                return output::render_error(&e, json);
+            }
+            return match commands::run::run(&app, &grant, end_on_exit, &command).await {
+                Ok(code) => code,
+                Err(e) => output::render_error(&e, json),
+            };
+        }
+        other => non_hot(&app, other).await,
+    };
+    match result {
+        Ok(report) => output::render(&report, json),
+        Err(e) => output::render_error(&e, json),
+    }
+}
+
+async fn maintain(app: &App) -> CyResult<Option<grant::Maintenance>> {
+    if app.existing_journal()?.is_none() {
+        return Ok(None);
+    }
+    let host = Host::start(app).await?;
+    let out = grant::maintain(app, &host).await;
+    host.stop().await;
+    out.map(Some)
+}
+
+async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
+    let maintenance = maintain(app).await?;
+    match command {
+        Command::Gc => Ok(gc(app, maintenance)),
+        Command::Doctor { offline } => doctor(app, offline).await,
+        Command::Grant(args) => grant_command(app, args).await,
+        Command::Approve { id, quote } => {
+            redact::disable_core_dumps();
+            approve_command(app, &id, quote)
+        }
+        Command::Passphrase {
+            action: PassphraseAction::Set,
+        } => passphrase_set(app),
+        Command::Github { action } => {
+            redact::disable_core_dumps();
+            github_command(app, action).await
+        }
+        _ => Err(CyError::internal("unreachable command")),
+    }
+}
+
+async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
+    match args.action {
+        Some(GrantAction::Resume { id }) => grant::resume(app, &id).await,
+        Some(GrantAction::End { id }) => {
+            let host = Host::start(app).await?;
+            let out = grant::end(app, &host, &id, "ended by request").await;
+            host.stop().await;
+            out
+        }
+        Some(GrantAction::List) => grant::list_report(app),
+        Some(GrantAction::Show { id }) => {
+            let journal = app.journal()?;
+            Ok(grant::result(app, &grant::get(&journal, &id)?))
+        }
+        None => {
+            grant::request(
+                app,
+                NewGrant {
+                    subject: args.subject.unwrap_or_default(),
+                    profile: args.profile,
+                    repos: args.repos,
+                    harness: args.harness,
+                    max_ttl: args.max_ttl,
+                    mode: args.mode,
+                },
+            )
+            .await
+        }
+    }
+}
+
+fn approve_command(app: &App, id: &str, quote: Option<String>) -> CyResult<Report> {
+    let journal = app.journal()?;
+    let g = grant::get(&journal, id)?;
+    if let Some(q) = quote {
+        return approve::approve(app, id, &approve::Evidence::Quote(q));
+    }
+    if g.verdict != crate::kernel::Verdict::Strong {
+        return Err(CyError::new(
+            "approval.quote_missing",
+            format!("grant `{id}` needs the owner's word: pass --quote with their answer"),
+        ));
+    }
+    let Some(passphrase) = approve::read_tty_passphrase("cylinder owner passphrase: ")? else {
+        return Ok(Report::with(
+            Outcome::Pending,
+            json!({ "grant": id, "state": "pending", "needs": "strong", "reason": "no terminal" }),
+            format!("grant {id} stays pending: a `strong` approval needs the owner at a terminal"),
+        ));
+    };
+    let factor = approve::passphrase_factor(app, &passphrase)?;
+    approve::approve(app, id, &approve::Evidence::Factor(factor))
+}
+
+fn passphrase_set(app: &App) -> CyResult<Report> {
+    let no_tty = || {
+        CyError::new("approval.no_tty", "setting the passphrase needs a terminal")
+            .exit(EXIT_PENDING)
+    };
+    let first = approve::read_tty_passphrase("new owner passphrase: ")?.ok_or_else(no_tty)?;
+    let second = approve::read_tty_passphrase("again: ")?.ok_or_else(no_tty)?;
+    if first != second {
+        return Err(CyError::new("approval.mismatch", "the passphrases differ"));
+    }
+    if first.expose().chars().count() < 8 {
+        return Err(CyError::new("approval.weak", "use at least 8 characters"));
+    }
+    app.rootstore().set_passphrase(&first)?;
+    app.journal()?.store().write(|tx| {
+        tx.audit(
+            &cylinder_core::Cause::new(grant::KERNEL),
+            "approval.passphrase.set",
+            "owner",
+            &json!({}),
+        )
+    })?;
+    Ok(Report::ok(json!({ "set": true }), "owner passphrase set"))
+}
+
+async fn github_command(app: &App, action: GithubAction) -> CyResult<Report> {
+    match action {
+        GithubAction::Import {
+            box_name,
+            metadata,
+            key,
+            user_token,
+            force,
+        } => oauth::import(
+            app,
+            &box_name,
+            &metadata,
+            &key,
+            user_token.as_deref(),
+            force,
+        ),
+        GithubAction::Setup {
+            box_name,
+            org,
+            open,
+            port,
+        } => oauth::setup(app, &box_name, org.as_deref(), open, port).await,
+        GithubAction::Login {
+            box_name,
+            open,
+            force,
+        } => oauth::login(app, &box_name, open, force).await,
+        GithubAction::Status => oauth::status(app),
+    }
+}
+
+fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
+    let m = maintenance.unwrap_or_default();
+    let report = &m.gc;
+    let clean = report
+        .fibers
+        .iter()
+        .all(|f| f.missing.is_empty() && f.failed == 0 && f.refused == 0);
+    let json = json!({
+        "state_dir": app.state_dir,
+        "clean": clean,
+        "gc": report,
+        "reaped": m.reaped,
+        "expired": m.expired,
+    });
+    let mut text = format!(
+        "gc: {} expired, {} resumed, {} recovered, {} reaped",
+        report.expired,
+        report.resumed,
+        report.recovered,
+        m.reaped.len()
+    );
+    for f in &report.fibers {
+        if !f.missing.is_empty() {
+            let _ = write!(
+                text,
+                "\n  {}: left open, no compensator for {}",
+                f.fiber,
+                f.missing.join(", ")
+            );
+        }
+        if f.failed > 0 {
+            let _ = write!(
+                text,
+                "\n  {}: {} compensation(s) failed; run cy doctor",
+                f.fiber, f.failed
+            );
+        }
+        if f.refused > 0 {
+            let _ = write!(
+                text,
+                "\n  {}: {} untrusted row(s) refused",
+                f.fiber, f.refused
+            );
+        }
+    }
+    Report::with(
+        if clean {
+            Outcome::Ok
+        } else {
+            Outcome::Problems
+        },
+        json,
+        text,
+    )
+}
+
+fn broad_gh_login() -> bool {
+    std::process::Command::new("gh")
+        .args(["auth", "token"])
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+async fn doctor(app: &App, offline: bool) -> CyResult<Report> {
+    if app.existing_journal()?.is_none() {
+        let fresh = cylinder_core::journal::JournalReport {
+            audit_records: Some(0),
+            ..Default::default()
+        };
+        return Ok(doctor_report(app, &fresh, None));
+    }
+    let host = Host::start(app).await?;
+    let report = host.journal.report()?;
+    let github = if offline || app.rootstore().app()?.is_none() {
+        None
+    } else {
+        Some(match host.github() {
+            Ok(g) => g
+                .health()
+                .await
+                .unwrap_or_else(|e| json!({ "reachable": false, "error": e.message })),
+            Err(e) => json!({ "reachable": false, "error": e.message }),
+        })
+    };
+    host.stop().await;
+    Ok(doctor_report(app, &report, github.as_ref()))
+}
+
+#[allow(clippy::too_many_lines)] // one report: JSON and its text rendering side by side
+fn doctor_report(
+    app: &App,
+    report: &cylinder_core::journal::JournalReport,
+    github: Option<&serde_json::Value>,
+) -> Report {
+    let healthy = report.healthy();
+    let mut warnings: Vec<String> = grant::separation_warning()
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    if broad_gh_login() {
+        warnings.push(
+            "the owner's broad gh login answers `gh auth token`: grants are not narrow while it \
+             is reachable on this box"
+                .to_owned(),
+        );
+    }
+    if let Some(g) = &github
+        && g["clock_skew_warning"].as_bool() == Some(true)
+    {
+        warnings.push(format!(
+            "clock skew against GitHub is {} ms",
+            g["clock_skew_ms"].as_i64().unwrap_or_default()
+        ));
+    }
+    let separation = if cfg!(target_os = "macos") {
+        "none"
+    } else {
+        "unknown"
+    };
+    let app_info = app.rootstore().app().ok().flatten();
+    let json = json!({
+        "state_dir": app.state_dir,
+        "healthy": healthy,
+        "journal": report,
+        "separation": separation,
+        "github": { "app": app_info, "online": github },
+        "warnings": warnings,
+    });
+    let counts = |m: &std::collections::BTreeMap<String, usize>| {
+        if m.is_empty() {
+            "none".to_owned()
+        } else {
+            m.iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    };
+    let mut text = format!(
+        "state: {}\nfibers: {}\neffects: {}\n",
+        app.state_dir.display(),
+        counts(&report.fibers),
+        counts(&report.effects)
+    );
+    match (&report.audit_break, report.audit_records) {
+        (Some(b), _) => {
+            let _ = writeln!(text, "audit: {b}");
+        }
+        (None, Some(n)) => {
+            let _ = writeln!(text, "audit: {n} records, chain intact");
+        }
+        (None, None) => text.push_str("audit: unknown\n"),
+    }
+    let refs = |title: &str, refs: &[cylinder_core::journal::EffectRef], text: &mut String| {
+        for r in refs {
+            let detail = r
+                .detail
+                .as_deref()
+                .map_or(String::new(), |d| format!(": {d}"));
+            let _ = writeln!(
+                text,
+                "{title}: effect {} (kind {}, fiber {}, {}){detail}",
+                r.id, r.kind, r.fiber, r.state
+            );
+        }
+    };
+    refs(
+        "missing compensator",
+        &report.missing_compensators,
+        &mut text,
+    );
+    refs("refused", &report.refused, &mut text);
+    refs("failed", &report.failed, &mut text);
+    let _ = writeln!(text, "separation: {separation}");
+    match &app_info {
+        Some(a) => {
+            let _ = writeln!(
+                text,
+                "github: App {} ({}) for box `{}`",
+                a.slug, a.app_id, a.box_name
+            );
+        }
+        None => text.push_str("github: no App on this box\n"),
+    }
+    if let Some(g) = &github {
+        let _ = writeln!(
+            text,
+            "github online: status {}, clock skew {} ms, rate limit remaining {}",
+            g["status"], g["clock_skew_ms"], g["ratelimit_remaining"]
+        );
+    }
+    for w in &warnings {
+        let _ = writeln!(text, "warning: {w}");
+    }
+    text.push_str(if healthy { "ok" } else { "problems found" });
+    Report::with(
+        if healthy {
+            Outcome::Ok
+        } else {
+            Outcome::Problems
+        },
+        json,
+        text,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+}

@@ -1,12 +1,53 @@
-//! The cylinder state directory and the journal stored in it.
+//! The cylinder state directory, the journal stored in it and cylinder's own tables.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cylinder_core::{Journal, Roots, Store};
+use rusqlite::OptionalExtension;
 
 /// The database file inside the state directory.
 pub const DB_FILE: &str = "cylinder.db";
+
+/// The version of cylinder's own tables (`grants`, `pushes`), kept in `app_meta`.
+pub const APP_SCHEMA: i64 = 1;
+
+const APP_TABLES: &str = r"
+CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS grants (
+    id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL,
+    profile TEXT NOT NULL,
+    requester TEXT NOT NULL,
+    state TEXT NOT NULL,
+    request TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    code TEXT,
+    quote TEXT,
+    factor TEXT,
+    error TEXT,
+    fiber_id TEXT,
+    lease_hash TEXT,
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER,
+    pending_until INTEGER,
+    issued_at INTEGER,
+    max_expires_at INTEGER,
+    last_used_at INTEGER,
+    end_on_exit INTEGER NOT NULL DEFAULT 0,
+    ended_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS grants_state ON grants (state);
+CREATE TABLE IF NOT EXISTS pushes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    grant_id TEXT NOT NULL,
+    local_ref TEXT NOT NULL,
+    local_sha TEXT NOT NULL,
+    remote_ref TEXT NOT NULL,
+    at INTEGER NOT NULL
+);
+";
 
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
@@ -14,11 +55,15 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
+fn absolute_var(var: &str) -> Option<PathBuf> {
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
+}
+
+fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
+    absolute_var(var)
         .or_else(|| home().map(|h| h.join(fallback)))
         .map(|base| base.join("cylinder"))
 }
@@ -43,11 +88,35 @@ pub fn config_dir() -> Option<PathBuf> {
         .or_else(|| xdg("XDG_CONFIG_HOME", ".config"))
 }
 
+/// Where grant workspaces live: `CYLINDER_WORKSPACE_DIR`, else `$XDG_RUNTIME_DIR/cylinder` on
+/// Linux (tmpfs, gone at reboot), else `$TMPDIR/cylinder` (macOS), else the state directory.
+#[must_use]
+pub fn workspace_root(state: &Path) -> PathBuf {
+    if let Some(dir) = absolute_var("CYLINDER_WORKSPACE_DIR") {
+        return dir;
+    }
+    let runtime = if cfg!(target_os = "linux") {
+        absolute_var("XDG_RUNTIME_DIR")
+    } else {
+        None
+    };
+    runtime
+        .or_else(|| absolute_var("TMPDIR"))
+        .map_or_else(|| state.join("workspaces"), |d| d.join("cylinder"))
+}
+
+fn absolute(dir: &Path) -> PathBuf {
+    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
 /// The fixed roots compensators may derive targets from.
 #[must_use]
-pub fn roots(dir: &Path) -> Roots {
-    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    Roots::new().with("workspaces", dir.join("workspaces"))
+pub fn roots(dir: &Path, workspaces: &Path) -> Roots {
+    let dir = absolute(dir);
+    Roots::new()
+        .with("workspaces", absolute(workspaces))
+        .with("tokens", dir.join("tokens"))
+        .with("run", dir.join("run"))
 }
 
 /// Whether the state directory already holds a database.
@@ -56,28 +125,75 @@ pub fn exists(dir: &Path) -> bool {
     dir.join(DB_FILE).exists()
 }
 
-/// Opens (creating with mode 0700 if needed) the state directory's journal.
+/// Opens (creating with mode 0700 if needed) the state directory's journal and cylinder's tables,
+/// with workspaces in their default place.
 ///
 /// # Errors
 ///
-/// The directory cannot be created or the database cannot be opened.
+/// The directory cannot be created, the database cannot be opened, or cylinder's tables are
+/// newer than this build.
 pub fn open(dir: &Path) -> Result<Arc<Journal>, String> {
-    create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let store = Store::open(&dir.join(DB_FILE)).map_err(|e| e.to_string())?;
-    Ok(Arc::new(Journal::new(Arc::new(store), roots(dir))))
+    open_with(dir, &workspace_root(dir))
 }
 
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+/// [`open`] with workspaces under `workspaces`.
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> {
+    crate::fsutil::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let store = Store::open(&dir.join(DB_FILE)).map_err(|e| e.to_string())?;
+    let ready: Option<String> = store
+        .read(|conn| {
+            Ok(conn
+                .query_row("SELECT value FROM app_meta WHERE key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .unwrap_or(None))
+        })
+        .map_err(|e| e.to_string())?;
+    if ready.as_deref() == Some("1") {
+        return Ok(Arc::new(Journal::new(
+            Arc::new(store),
+            roots(dir, workspaces),
+        )));
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(dir)
-    }
+    store
+        .write(|tx| {
+            let conn = tx.conn();
+            conn.execute_batch(APP_TABLES)?;
+            let version: Option<String> = conn
+                .query_row("SELECT value FROM app_meta WHERE key = 'schema'", [], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            match version.as_deref().map(str::parse::<i64>) {
+                None => {
+                    conn.execute(
+                        "INSERT INTO app_meta (key, value) VALUES ('schema', ?1)",
+                        [APP_SCHEMA.to_string()],
+                    )?;
+                }
+                Some(Ok(APP_SCHEMA)) => {}
+                Some(Ok(newer)) if newer > APP_SCHEMA => {
+                    return Err(cylinder_core::Error::Journal(format!(
+                        "cylinder tables version {newer} are newer than this build supports \
+                         ({APP_SCHEMA}); refusing to touch them"
+                    )));
+                }
+                Some(other) => {
+                    return Err(cylinder_core::Error::Journal(format!(
+                        "cylinder tables have an unknown version {other:?}"
+                    )));
+                }
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Arc::new(Journal::new(
+        Arc::new(store),
+        roots(dir, workspaces),
+    )))
 }

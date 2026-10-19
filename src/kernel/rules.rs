@@ -7,12 +7,32 @@
 //! capability = "github:*#contents=write"   # `*` matches any run of characters
 //! verdict = "auto"
 //! locked = false                            # owner rules only: projects may not loosen it
+//! requester = "job"                         # optional: only for this requester role
 //! ```
 
 use cylinder_core::{ConfigError, ConfigSet};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::verdict::Verdict;
+
+/// Who asks for a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Requester {
+    /// The orchestrator (no job lease).
+    Orchestrator,
+    /// A job, identified by its grant's lease.
+    Job,
+}
+
+impl std::fmt::Display for Requester {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Orchestrator => "orchestrator",
+            Self::Job => "job",
+        })
+    }
+}
 
 /// One rule.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -25,6 +45,9 @@ pub struct Rule {
     /// Whether later layers may not loosen it.
     #[serde(default)]
     pub locked: bool,
+    /// The requester role this rule applies to; `None` applies to both.
+    #[serde(default)]
+    pub requester: Option<Requester>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -83,6 +106,20 @@ impl RuleSet {
         Self {
             rules,
             accepted: false,
+        }
+    }
+
+    /// The rules that apply to `role`.
+    #[must_use]
+    pub fn for_role(&self, role: Requester) -> Self {
+        Self {
+            rules: self
+                .rules
+                .iter()
+                .filter(|r| r.requester.is_none_or(|q| q == role))
+                .cloned()
+                .collect(),
+            accepted: self.accepted,
         }
     }
 

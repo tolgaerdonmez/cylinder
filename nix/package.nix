@@ -1,6 +1,13 @@
 # The cylinder package. Takes a `rustPlatform` built from the toolchain pinned in
 # rust-toolchain.toml (see flake.nix); nixpkgs' default rustc may be older than `rust-version`.
-{ lib, rustPlatform }:
+{
+  lib,
+  rustPlatform,
+  cacert,
+  git,
+  openssh,
+  openssl,
+}:
 let
   manifest = builtins.fromTOML (builtins.readFile ../Cargo.toml);
 in
@@ -26,6 +33,17 @@ rustPlatform.buildRustPackage {
   # Install only `cy`; test the whole workspace.
   cargoBuildFlags = [ "--package" "cylinder" ];
   cargoTestFlags = [ "--workspace" ];
+
+  # The tests run a fake GitHub on 127.0.0.1 and drive git (http-backend), openssl (test App
+  # keys) and ssh-keygen (agent signing); rustls needs a CA store in the sandbox.
+  nativeCheckInputs = [
+    cacert
+    git
+    openssh
+    openssl
+  ];
+  SSL_CERT_FILE = "${cacert}/etc/ssl/certs/ca-bundle.crt";
+  __darwinAllowLocalNetworking = true;
 
   meta = {
     inherit (manifest.package) description;
