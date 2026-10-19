@@ -1,0 +1,290 @@
+//! The `gh` shim (W-3, H-10) and `cy token` (C-6).
+//!
+//! `bin/gh` in a workspace execs `cy gh-shim --grant <id> -- <args>`, which resolves the owner the
+//! call is for, takes that owner's token from the shared cache, and runs the real `gh` with it in
+//! `GH_TOKEN` (which overrides any keyring login). After a successful `gh pr create` or
+//! `gh pr edit` it names the agent on the pull request.
+
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::app::App;
+use crate::cache;
+use crate::grant::Grant;
+use crate::host::Host;
+use crate::output::{self, CyError, CyResult};
+use crate::redact;
+
+/// The repository a `gh` invocation targets, if it names one.
+#[must_use]
+pub fn repo_from_args(args: &[String]) -> Option<String> {
+    let mut iter = args.iter().peekable();
+    let mut positional = Vec::new();
+    while let Some(arg) = iter.next() {
+        if arg == "-R" || arg == "--repo" {
+            return iter.next().and_then(|v| normalize(v));
+        }
+        if let Some(v) = arg.strip_prefix("--repo=") {
+            return normalize(v);
+        }
+        if !arg.starts_with('-') {
+            positional.push(arg.clone());
+        }
+    }
+    if positional.first().map(String::as_str) == Some("api") {
+        let path = positional.get(1)?.trim_start_matches('/');
+        let rest = path.strip_prefix("repos/")?;
+        let mut parts = rest.split(['/', '?']);
+        let (o, r) = (parts.next()?, parts.next()?);
+        return normalize(&format!("{o}/{r}"));
+    }
+    None
+}
+
+fn normalize(value: &str) -> Option<String> {
+    let v = value.trim_end_matches('/').trim_end_matches(".git");
+    let v = v
+        .split_once("://")
+        .map_or(v, |(_, rest)| rest.split_once('/').map_or(rest, |(_, p)| p));
+    let parts: Vec<&str> = v.split('/').filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [o, r] | [_, o, r] => Some(format!("{o}/{r}")),
+        _ => None,
+    }
+}
+
+/// The repository of the current directory's `origin` remote.
+#[must_use]
+pub fn repo_from_cwd() -> Option<String> {
+    let out = Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let url = String::from_utf8(out.stdout).ok()?;
+    let url = url.trim();
+    let path = url
+        .split_once("://")
+        .map(|(_, rest)| rest.split_once('/').map_or("", |(_, p)| p))
+        .or_else(|| url.split_once(':').map(|(_, p)| p))?;
+    normalize(path)
+}
+
+/// The owner a shim call is for.
+///
+/// # Errors
+///
+/// `shim.repo_not_granted` or `shim.ambiguous`.
+pub fn resolve_owner(grant: &Grant, args: &[String], cwd_repo: Option<String>) -> CyResult<String> {
+    let repo = repo_from_args(args).or(cwd_repo);
+    if let Some(repo) = repo {
+        if !grant.request.covers(&repo) {
+            return Err(CyError::new(
+                "shim.repo_not_granted",
+                format!("grant `{}` does not cover {repo}", grant.id),
+            )
+            .hint("request a grant for that repository"));
+        }
+        return Ok(repo.split('/').next().unwrap_or_default().to_owned());
+    }
+    let owners = grant.request.owners();
+    match owners.len() {
+        1 => Ok(owners.into_iter().next().unwrap_or_default()),
+        _ => Err(CyError::new(
+            "shim.ambiguous",
+            format!(
+                "cannot tell which account this gh call is for; grant `{}` covers {}",
+                grant.id,
+                owners.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        )
+        .hint("pass -R owner/repo or run it inside the repository")),
+    }
+}
+
+/// The real `gh`: the first on `PATH` that is not a workspace shim.
+#[must_use]
+pub fn real_gh(app: &App) -> Option<PathBuf> {
+    let root = crate::state::workspace_root(&app.state_dir);
+    let root = std::fs::canonicalize(&root).unwrap_or(root);
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("gh"))
+        .find(|c| {
+            c.is_file()
+                && std::fs::canonicalize(c).is_ok_and(|r| !r.starts_with(&root))
+                && !c.starts_with(&root)
+        })
+}
+
+fn pr_url(text: &str) -> Option<(String, u64)> {
+    text.split_whitespace().rev().find_map(|word| {
+        let (_, rest) = word.split_once("://")?;
+        let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
+        match parts.as_slice() {
+            [_, o, r, "pull", n] => Some((format!("{o}/{r}"), n.parse().ok()?)),
+            _ => None,
+        }
+    })
+}
+
+fn edit_target(args: &[String], gh: &Path, token: &str) -> Option<(String, u64)> {
+    let positional: Vec<&String> = args
+        .iter()
+        .skip(2)
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    if let Some(first) = positional.first() {
+        if let Some(found) = pr_url(first) {
+            return Some(found);
+        }
+        if let Ok(n) = first.parse::<u64>() {
+            let repo = repo_from_args(args).or_else(repo_from_cwd)?;
+            return Some((repo, n));
+        }
+    }
+    let out = Command::new(gh)
+        .args(["pr", "view", "--json", "url", "-q", ".url"])
+        .env("GH_TOKEN", token)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    pr_url(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Runs the shim; returns the exit code of the real `gh`.
+///
+/// # Errors
+///
+/// An inactive grant, an ungranted or ambiguous target, no real `gh`, or a failure naming the
+/// agent on the pull request.
+pub async fn shim(app: &App, grant_id: &str, args: &[String]) -> CyResult<u8> {
+    redact::disable_core_dumps();
+    let journal = app.journal()?;
+    let grant = super::live_grant(app, &journal, grant_id)?;
+    let owner = resolve_owner(&grant, args, repo_from_cwd())?;
+    let entry = cache::token(app, &journal, &grant, &owner).await?;
+    let gh = real_gh(app).ok_or_else(|| {
+        CyError::new("shim.no_gh", "no real `gh` on PATH").hint("install the GitHub CLI")
+    })?;
+    let attribute = matches!(
+        (
+            args.first().map(String::as_str),
+            args.get(1).map(String::as_str)
+        ),
+        (Some("pr"), Some("create" | "edit"))
+    );
+    let mut cmd = Command::new(&gh);
+    cmd.args(args)
+        .env("GH_TOKEN", entry.token.expose())
+        .env_remove("GITHUB_TOKEN")
+        .env("GH_PROMPT_DISABLED", "1");
+    if !attribute {
+        let status = cmd
+            .status()
+            .map_err(|e| CyError::new("shim.exec", e.to_string()))?;
+        return Ok(exit_code(status));
+    }
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| CyError::new("shim.exec", e.to_string()))?;
+    let mut captured = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        let mut out = std::io::stdout().lock();
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = writeln!(out, "{}", redact::scrub(&line));
+            captured.push_str(&line);
+            captured.push('\n');
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|e| CyError::new("shim.exec", e.to_string()))?;
+    if !status.success() {
+        return Ok(exit_code(status));
+    }
+    let target = if args.get(1).map(String::as_str) == Some("create") {
+        pr_url(&captured)
+    } else {
+        edit_target(args, &gh, entry.token.expose())
+    };
+    let Some((repo, number)) = target else {
+        return Err(CyError::new(
+            "shim.pr_unknown",
+            "gh succeeded but cylinder could not tell which pull request to name the agent on",
+        ));
+    };
+    let host = Host::start(app).await?;
+    let github = host.github()?;
+    let agent = format!(
+        "{} ({}, {})",
+        grant.subject, grant.request.harness, grant.request.box_name
+    );
+    github
+        .attribute_pr(
+            &entry.token,
+            &repo,
+            number,
+            &format!("Agent: {agent}"),
+            &format!("agent:{}", grant.subject),
+        )
+        .await?;
+    host.stop().await;
+    output::errln(&format!("cy: named agent {agent} on {repo}#{number}"));
+    Ok(0)
+}
+
+fn exit_code(status: std::process::ExitStatus) -> u8 {
+    use std::os::unix::process::ExitStatusExt as _;
+    status
+        .code()
+        .map(|c| u8::try_from(c).unwrap_or(1))
+        .or_else(|| status.signal().map(|s| u8::try_from(128 + s).unwrap_or(1)))
+        .unwrap_or(1)
+}
+
+/// `cy token`: answers only with `--for-shim` when the parent process is a workspace `gh` shim.
+///
+/// # Errors
+///
+/// `token.refused` otherwise, or the grant is not live.
+pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> CyResult<()> {
+    redact::disable_core_dumps();
+    let refused = || {
+        CyError::new(
+            "token.refused",
+            "`cy token` only answers a workspace gh shim",
+        )
+        .hint("git and gh get tokens through the workspace; nothing else needs one")
+    };
+    if !for_shim {
+        return Err(refused());
+    }
+    let parent = std::os::unix::process::parent_id();
+    let out = Command::new("ps")
+        .args(["-o", "command=", "-p", &parent.to_string()])
+        .output()
+        .map_err(|_| refused())?;
+    let command = String::from_utf8_lossy(&out.stdout);
+    let shim = app.workspace_dir(grant_id).join("bin").join("gh");
+    if !command.contains(&shim.display().to_string()) {
+        return Err(refused());
+    }
+    let journal = app.journal()?;
+    let grant = super::live_grant(app, &journal, grant_id)?;
+    if !grant
+        .request
+        .owners()
+        .iter()
+        .any(|o| o.eq_ignore_ascii_case(owner))
+    {
+        return Err(refused());
+    }
+    let entry = cache::token(app, &journal, &grant, owner).await?;
+    output::secret_out(&format!("{}\n", entry.token.expose()));
+    Ok(())
+}

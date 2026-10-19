@@ -24,7 +24,7 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 
 pub use capability::{Capability, CapabilityError};
-pub use rules::{Rule, RuleSet};
+pub use rules::{Requester, Rule, RuleSet};
 pub use verdict::Verdict;
 
 /// The verdict for a capability no rule matches. Fail safe until the default tables (V2) land.
