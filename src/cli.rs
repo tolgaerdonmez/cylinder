@@ -17,6 +17,7 @@ use crate::commands;
 use crate::github::{Mode, oauth};
 use crate::grant::{self, NewGrant, approve};
 use crate::host::Host;
+use crate::k8s;
 use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
 use crate::redact;
 use crate::secret_cli;
@@ -86,6 +87,12 @@ enum Command {
     /// Agent secrets: sops files with per-box recipients and an owner-signed manifest.
     #[command(subcommand)]
     Secret(secret_cli::SecretCommand),
+    /// View-only Kubernetes access minted from a credential that can do nothing else.
+    #[command(subcommand)]
+    K8s(K8sCommand),
+    /// This box's own SSH authentication and signing keys.
+    #[command(subcommand, name = "ssh-keys")]
+    SshKeys(SshKeysCommand),
     /// Git credential helper for a grant's workspace.
     #[command(hide = true)]
     GitCredential {
@@ -214,6 +221,58 @@ enum PolicyCommand {
     Accept {
         /// The project (`owner/repo`).
         project: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum K8sCommand {
+    /// Print the RBAC objects to apply once with your own admin access.
+    Manifest {
+        /// The cluster name used with `cy k8s import`.
+        cluster: String,
+        /// The namespace for the service accounts.
+        #[arg(long, default_value = k8s::DEFAULT_NAMESPACE)]
+        namespace: String,
+    },
+    /// Verify a minter kubeconfig (read from stdin) and store it as the cluster's root material.
+    Import {
+        /// The cluster name.
+        cluster: String,
+        /// The namespace the minter and `agent-viewer` live in.
+        #[arg(long, default_value = k8s::DEFAULT_NAMESPACE)]
+        namespace: String,
+    },
+    /// Re-check that the stored minter can do nothing but mint view tokens.
+    Check {
+        /// The cluster name.
+        cluster: String,
+    },
+    /// Mint a short view token and write a view-only kubeconfig (`k8s:<cluster>#view`).
+    Kubeconfig {
+        /// The cluster name.
+        cluster: String,
+        /// The kubeconfig file to write (mode 0600).
+        #[arg(long)]
+        out: PathBuf,
+        /// Token lifetime in seconds (600 to 3600; default the maximum).
+        #[arg(long)]
+        duration_secs: Option<u32>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SshKeysCommand {
+    /// Generate this box's keys, or report the existing ones.
+    Generate {
+        /// The box name; default the `ssh-keys` plugin's `box` setting, else `box`.
+        #[arg(long = "box")]
+        name: Option<String>,
+    },
+    /// Register this box's public keys on the owner's GitHub (`strong`).
+    Register {
+        /// The box name; default the `ssh-keys` plugin's `box` setting, else `box`.
+        #[arg(long = "box")]
+        name: Option<String>,
     },
 }
 
@@ -423,6 +482,32 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
             reason,
         }) => {
             commands::policy::check(app, &capabilities, project.as_deref(), reason.as_deref()).await
+        }
+        Command::K8s(command) => {
+            use commands::k8s::K8sAction;
+            let (cluster, action) = match command {
+                K8sCommand::Manifest { cluster, namespace } => {
+                    (cluster, K8sAction::Manifest { namespace })
+                }
+                K8sCommand::Import { cluster, namespace } => {
+                    (cluster, K8sAction::Import { namespace })
+                }
+                K8sCommand::Check { cluster } => (cluster, K8sAction::Check),
+                K8sCommand::Kubeconfig {
+                    cluster,
+                    out,
+                    duration_secs,
+                } => (cluster, K8sAction::Kubeconfig { out, duration_secs }),
+            };
+            redact::disable_core_dumps();
+            commands::k8s::k8s(app, &cluster, action).await
+        }
+        Command::SshKeys(SshKeysCommand::Generate { name }) => {
+            commands::k8s::ssh_keys(app, name, false).await
+        }
+        Command::SshKeys(SshKeysCommand::Register { name }) => {
+            redact::disable_core_dumps();
+            commands::k8s::ssh_keys(app, name, true).await
         }
         Command::Policy(PolicyCommand::Accept { project }) => {
             redact::disable_core_dumps();

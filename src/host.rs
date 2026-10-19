@@ -1,7 +1,7 @@
 //! The plugin host for one command: a `cylinder-core` runtime with the kernel's guard, the host
 //! services (journal, root store, clock, box name) and the first-party plugins the owner config
-//! enables (by default `github-app`, `policy-layers`, `project-git`, `secrets-sops` and
-//! `workspace-fs`; see
+//! enables (by default `github-app`, `k8s`, `policy-layers`, `project-git`, `secrets-sops`,
+//! `ssh-keys` and `workspace-fs`; see
 //! [`crate::plugins`]).
 
 use std::sync::Arc;
@@ -11,12 +11,14 @@ use cylinder_core::{ConfigError, Ctx, FiberHandle, Journal, Plugin, Runtime, Ser
 use crate::app::App;
 use crate::clock::Clock;
 use crate::github::{BoxName, GithubPlugin, GithubService};
+use crate::k8s::Kube;
 use crate::kernel::Kernel;
 use crate::output::{CyError, CyResult};
-use crate::plugins::{ProjectGitPlugin, catalog};
+use crate::plugins::{K8sPlugin, ProjectGitPlugin, catalog};
 use crate::project::ProjectSource;
 use crate::rootstore::RootStore;
 use crate::secrets::{self, Secrets};
+use crate::sshkeys::SshKeys;
 
 impl Service for dyn Clock {
     const NAME: &'static str = "clock";
@@ -89,9 +91,15 @@ impl Host {
             "state_dir".to_owned(),
             toml::Value::String(app.state_dir.display().to_string()),
         );
+        let mut k8s = toml::Table::new();
+        k8s.insert(
+            "root".to_owned(),
+            toml::Value::String(app.state_dir.join("root").join("k8s").display().to_string()),
+        );
         let ctx = ctx
             .intercept(ProjectGitPlugin::NAME, git)
-            .intercept(secrets::PLUGIN, secrets);
+            .intercept(secrets::PLUGIN, secrets)
+            .intercept(K8sPlugin::NAME, k8s);
         let plugins = catalog().load(&ctx, &app.config.owner.config).await;
         Ok(Self {
             runtime,
@@ -128,6 +136,18 @@ impl Host {
     #[must_use]
     pub fn secrets(&self) -> Option<Arc<dyn Secrets>> {
         self.ctx().service::<dyn Secrets>()
+    }
+
+    /// The `k8s` service, if a plugin provides it.
+    #[must_use]
+    pub fn k8s(&self) -> Option<Arc<dyn Kube>> {
+        self.ctx().service::<dyn Kube>()
+    }
+
+    /// The `ssh-keys` service, if a plugin provides it.
+    #[must_use]
+    pub fn ssh_keys(&self) -> Option<Arc<dyn SshKeys>> {
+        self.ctx().service::<dyn SshKeys>()
     }
 
     /// The `github` service.
