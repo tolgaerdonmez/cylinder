@@ -292,6 +292,7 @@ fn doctor_lists_the_default_plugins_without_owner_config() {
         ("github-app", "pending"),
         ("policy-layers", "active"),
         ("project-git", "active"),
+        ("secrets-sops", "active"),
         ("workspace-fs", "pending"),
     ]
     .map(|(n, s)| (n.to_owned(), s.to_owned()));

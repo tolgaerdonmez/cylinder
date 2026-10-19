@@ -19,6 +19,7 @@ use crate::grant::{self, NewGrant, approve};
 use crate::host::Host;
 use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
 use crate::redact;
+use crate::secret_cli;
 
 /// Scoped keys, secrets and permissions for AI agents.
 #[derive(Debug, Parser)]
@@ -79,6 +80,12 @@ enum Command {
     /// Inspect, check and accept project policy.
     #[command(subcommand)]
     Policy(PolicyCommand),
+    /// This box's identity, and adding or removing boxes as secret recipients.
+    #[command(subcommand, name = "box")]
+    Box(secret_cli::BoxCommand),
+    /// Agent secrets: sops files with per-box recipients and an owner-signed manifest.
+    #[command(subcommand)]
+    Secret(secret_cli::SecretCommand),
     /// Git credential helper for a grant's workspace.
     #[command(hide = true)]
     GitCredential {
@@ -358,6 +365,19 @@ async fn dispatch(command: Command, json: bool) -> u8 {
                 Ok(code) => code,
                 Err(e) => output::render_error(&e, json),
             };
+        }
+        Command::Box(command) => {
+            if let Err(e) = maintain(&app).await {
+                return output::render_error(&e, json);
+            }
+            return secret_cli::run_box(&app, command, json);
+        }
+        Command::Secret(command) => {
+            if let Err(e) = maintain(&app).await {
+                return output::render_error(&e, json);
+            }
+            redact::disable_core_dumps();
+            return secret_cli::run_secret(&app, command, json).await;
         }
         other => non_hot(&app, other).await,
     };

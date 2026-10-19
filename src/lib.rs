@@ -2,8 +2,8 @@
 //!
 //! Built on the generic `cylinder-core` runtime. This crate holds the thin kernel - the rules no
 //! plugin can bypass - and cylinder's first-party plugins and commands: grants, policy tiers, the
-//! project policy inputs and their acceptance, the `github-app` plugin, workspaces, the token
-//! cache and the `cy` command line.
+//! project policy inputs and their acceptance, sops-encrypted agent secrets, the `github-app`
+//! plugin, workspaces, the token cache and the `cy` command line.
 
 pub mod app;
 pub mod cache;
@@ -24,5 +24,7 @@ pub mod project;
 pub mod redact;
 pub mod rootstore;
 pub mod scope;
+pub mod secret_cli;
+pub mod secrets;
 pub mod state;
 pub mod workspace;

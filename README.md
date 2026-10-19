@@ -2,9 +2,9 @@
 
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
-Status: phases V2 (`github-slice`) and V4 (`core-rest`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`) and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, and `cy gc` / `cy doctor` / `cy policy status|check|accept`.
-Secrets, Linux privilege separation and protocol plugins come in later phases.
+Status: phases V2 (`github-slice`), V4 (`core-rest`) and V5 (`secrets-sops`).
+The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`) and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`.
+Linux privilege separation and protocol plugins come in later phases.
 
 ## Build
 
@@ -80,6 +80,11 @@ Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` 
 
 A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs the owner's passphrase at a terminal).
 
+## Agent secrets
+
+Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the owner's and each box's age recipient, and which boxes each secret file is encrypted to), a generated `.sops.yaml`, sops files in `secrets/` and a manifest signed with the owner's passphrase-sealed key (`cy secret owner-key init`; its public key goes into `[plugins.secrets-sops.config] owner_key` on every box).
+`cy` reads a secret only from the default branch and only when the signed manifest covers its exact ciphertext; a job gets just the keys its `secret:<owner>/<repo>/<file>/<key>#read` capabilities name.
+
 ## Development
 
 ```sh
@@ -88,5 +93,5 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) on 127.0.0.1 and need `git`, `openssl` and `ssh-keygen`.
+The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) on 127.0.0.1 and need `git`, `openssl`, `ssh-keygen` and `sops` 3.10 or newer on `PATH`.
 Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`; see `AGENTS.md`.

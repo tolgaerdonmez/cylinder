@@ -102,11 +102,12 @@ src/project/mod.rs            modified  ProjectSource::file
 src/project/git.rs            modified  GitSource::file
 src/plugins.rs                modified  secrets-sops plugin, intercept, Host::secrets
 src/policy.rs                 modified  built-in config enables secrets-sops
-src/main.rs                   modified  cy box …, cy secret …, doctor secrets section
+src/main.rs                   modified  `box`/`secret` subcommands, doctor secrets section
+src/secret_cli.rs             new       `cy box …` and `cy secret …` handlers (binary module)
 src/lib.rs                    modified  secrets module
 Cargo.toml                    modified  dependencies
 nix/package.nix               modified  sops in nativeCheckInputs
-tests/secrets/mod.rs          new       shared fixture (keys, fake op, sops recorder, CLI helper)
+tests/secret_fixture/mod.rs   new       shared fixture (keys, fake op, sops recorder, CLI helper)
 tests/secret_files.rs         new       S-1, S-4, layout and names
 tests/secret_access.rs        new       S-2, S-7, service
 tests/secret_tools.rs         new       S-3, S-5, S-6, CLI identity/owner-key, doctor
@@ -135,9 +136,9 @@ README.md                     modified  status
 
 | Test file | Covers (spec → scenario) |
 |---|---|
-| `tests/secret_files.rs` | secret-files: Invalid names refused; Boxes decrypt the files they are allowed (S-1); Recipient injection refused; Allowing a box on a production file; Setting a value never prints it; Removed box cannot decrypt anything (S-4) |
-| `tests/secret_access.rs` | job-secret-access: Same file, other key (S-2); Malformed secret capability; Other project's capability ignored; Default provider; signed-secret-manifest: Planted file refused (S-7); Replaced ciphertext refused; Tampered manifest; Manifest signed by another key; Worker branch ignored; Unsigned file in the checkout is not adopted |
-| `tests/secret_tools.rs` | sops-wrapper: No secret in argv or on disk; Config always present (S-3); Planted config ignored; Inherited key variables ignored; sops not installed; secret-identities: Identity created once; Loose permissions refused; Host key mode as an ordinary user (S-5); No terminal means pending; Wrong passphrase; One 1Password read per box command; Agents never reach 1Password (S-6); plus the planted fake secret never printed (N-4) |
+| `tests/secret_files.rs` | secret-files: Files written by an owner command; Invalid names refused; Allowed box decrypts an existing file; Boxes decrypt the files they are allowed (S-1); Recipient injection refused; Allowing a box on a production file; Setting a value never prints it; Removed box cannot decrypt anything (S-4) |
+| `tests/secret_access.rs` | job-secret-access: Same file, other key (S-2); Malformed secret capability; Other project's capability ignored; Default provider; signed-secret-manifest: Planted file refused (S-7); Replaced ciphertext refused; Tampered manifest; Manifest signed by another key; Worker branch ignored; Unsigned file in the checkout is not adopted; plus a manifest for another project, no owner key configured and `cy secret verify` |
+| `tests/secret_tools.rs` | sops-wrapper: No secret in argv or on disk; Config always present (S-3); Planted config ignored; Inherited key variables ignored (every recorded sops environment holds only the variables cylinder set); sops not installed; secret-identities: Identity created once; Loose permissions refused; Host key mode as an ordinary user (S-5); No terminal means pending; Wrong passphrase; One 1Password read per box command; Agents never reach 1Password (S-6); plus a wrong 1Password identity, owner-key init, audit records without values and the planted fake secret never printed (N-4) |
 | `tests/policy_cli.rs` | job-secret-access: Default provider (doctor plugin list) |
 
 ## Verification

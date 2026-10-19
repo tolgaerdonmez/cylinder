@@ -205,6 +205,35 @@ pub trait ProjectSource: Send + Sync {
         project: &ProjectId,
         offline: bool,
     ) -> BoxFuture<'static, Result<ProjectInputs, String>>;
+
+    /// The text of `path` (under `.cylinder/`) at `commit`, a commit this source resolved
+    /// earlier; `Ok(None)` when the file is absent. The default refuses, so a source that
+    /// cannot read files makes secret reads fail.
+    fn file(
+        &self,
+        project: &ProjectId,
+        commit: &str,
+        path: &str,
+    ) -> BoxFuture<'static, Result<Option<String>, String>> {
+        let _ = (commit, path);
+        let message = format!("the project source for {project} cannot read files");
+        Box::pin(async move { Err(message) })
+    }
+}
+
+/// Whether `path` may be read through [`ProjectSource::file`]: under `.cylinder/`, without `.`
+/// or `..` segments.
+#[must_use]
+pub fn readable_path(path: &str) -> bool {
+    path.strip_prefix(".cylinder/").is_some_and(|rest| {
+        rest.split('/').all(|s| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        })
+    })
 }
 
 cylinder_core::service!(pub dyn ProjectSource => "project-source", ProjectSourceExt::project_source);

@@ -1,6 +1,7 @@
 //! The plugin host for one command: a `cylinder-core` runtime with the kernel's guard, the host
 //! services (journal, root store, clock, box name) and the first-party plugins the owner config
-//! enables (by default `github-app`, `policy-layers`, `project-git` and `workspace-fs`; see
+//! enables (by default `github-app`, `policy-layers`, `project-git`, `secrets-sops` and
+//! `workspace-fs`; see
 //! [`crate::plugins`]).
 
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use crate::output::{CyError, CyResult};
 use crate::plugins::{ProjectGitPlugin, catalog};
 use crate::project::ProjectSource;
 use crate::rootstore::RootStore;
+use crate::secrets::{self, Secrets};
 
 impl Service for dyn Clock {
     const NAME: &'static str = "clock";
@@ -82,7 +84,14 @@ impl Host {
             toml::Value::String(app.state_dir.join("projects").display().to_string()),
         );
         git.insert("urls".to_owned(), toml::Value::Table(urls));
-        let ctx = ctx.intercept(ProjectGitPlugin::NAME, git);
+        let mut secrets = toml::Table::new();
+        secrets.insert(
+            "state_dir".to_owned(),
+            toml::Value::String(app.state_dir.display().to_string()),
+        );
+        let ctx = ctx
+            .intercept(ProjectGitPlugin::NAME, git)
+            .intercept(secrets::PLUGIN, secrets);
         let plugins = catalog().load(&ctx, &app.config.owner.config).await;
         Ok(Self {
             runtime,
@@ -113,6 +122,12 @@ impl Host {
     #[must_use]
     pub fn project_source(&self) -> Option<Arc<dyn ProjectSource>> {
         self.ctx().service::<dyn ProjectSource>()
+    }
+
+    /// The `secrets` service, if a plugin provides it.
+    #[must_use]
+    pub fn secrets(&self) -> Option<Arc<dyn Secrets>> {
+        self.ctx().service::<dyn Secrets>()
     }
 
     /// The `github` service.
