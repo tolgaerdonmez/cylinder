@@ -432,6 +432,36 @@ fn run_ends_the_grant_when_the_worker_exits() {
 }
 
 #[test]
+fn the_backstop_leaves_a_held_run_lock_alone() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let g = grant(&b, "w1");
+    let mut child = b
+        .cy()
+        .args(["run", "--grant", &g, "--end-on-exit", "--", "sleep", "3"])
+        .spawn()
+        .unwrap();
+    let lock = b.run_root().join(&g).join("lock");
+    let held = (0..100).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::File::open(&lock).is_ok_and(|f| f.try_lock().is_err())
+    });
+    assert!(held, "the wrapper took the run lock");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let (code, v) = b.call(&json!({ "op": "gc" }));
+    assert_eq!(code, 0, "{v}");
+    let (_, v) = b.call(&json!({ "op": "show", "grant": g }));
+    assert_eq!(v["data"]["state"], "active", "a held lock is not reaped: {v}");
+    assert_eq!(mode(&b.run_root().join(&g)), 0o750, "the run directory keeps its mode");
+    assert!(child.wait().unwrap().success());
+    let (_, v) = b.call(&json!({ "op": "show", "grant": g }));
+    assert_eq!(v["data"]["state"], "ended", "{v}");
+}
+
+#[test]
 fn unrouted_commands_are_refused_on_a_privileged_box() {
     if !enabled() {
         return;

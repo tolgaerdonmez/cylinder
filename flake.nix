@@ -43,5 +43,22 @@
           default = pkgs.callPackage ./nix/package.nix { inherit rustPlatform; };
         }
       );
+
+      # The `cylinder` user, the sudo rule for `cy-priv` and the runtime directories (K-3).
+      nixosModules = {
+        cylinder = import ./nix/module.nix self;
+        default = self.nixosModules.cylinder;
+      };
+
+      # NixOS VM tests; they need a Linux builder.
+      checks = nixpkgs.lib.genAttrs [ "aarch64-linux" "x86_64-linux" ] (
+        system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+        in
+        {
+          linux-priv = pkgs.testers.runNixOSTest (import ./nix/tests/linux-priv.nix self);
+        }
+      );
     };
 }

@@ -350,10 +350,13 @@ pub fn real_root(root: &Path) -> CyResult<()> {
 }
 
 /// Creates the new directory `dir` with `mode` (never an existing one, never through a link).
+/// Keeps the setgid bit a directory inherited from a setgid root, so what is created in it
+/// belongs to the agents group too.
 fn new_dir(dir: &Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
     std::fs::DirBuilder::new().mode(mode).create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+    let setgid = std::fs::symlink_metadata(dir)?.mode() & 0o2000;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | setgid))
 }
 
 /// Builds the workspace for `spec` with the job's `lease`. Returns its directory.

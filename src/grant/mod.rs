@@ -980,11 +980,15 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
         if grant.state != State::Active || !grant.end_on_exit {
             continue;
         }
-        let lock =
-            fsutil::try_lock(&app.run_dir(&grant.id).join("lock")).map_err(CyError::internal)?;
-        if let Some(lock) = lock {
-            drop(lock);
-            if end(
+        // Probe the existing lock read only: never create it or touch its directory's mode
+        // (on a privileged box jobs open it through the group). A missing lock has no holder.
+        let free = match fsutil::try_lock_existing(&app.run_dir(&grant.id).join("lock")) {
+            Ok(lock) => lock.is_some(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(CyError::internal(e)),
+        };
+        if free
+            && end(
                 app,
                 host,
                 &grant.id,
@@ -992,9 +996,8 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
             )
             .await
             .is_ok()
-            {
-                out.reaped.push(grant.id.clone());
-            }
+        {
+            out.reaped.push(grant.id.clone());
         }
     }
     out.gc = journal.gc(&Cause::new(KERNEL)).await?;
