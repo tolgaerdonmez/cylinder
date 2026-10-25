@@ -2,7 +2,7 @@
 
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
-Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V7 (`k8s-ssh`) V8 (`plugin-protocol`) and V9 (`plugin-sources`).
+Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V7 (`k8s-ssh`) V8 (`plugin-protocol`), V9 (`plugin-sources`) and V10 (`cy-axi`).
 The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only cluster access minted from a credential verified to do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
 Linux privilege separation comes in a later phase.
 
@@ -25,6 +25,26 @@ Mirrors for GitHub, npm and PyPI go under `[sources]` in the owner config.
 Installed plugins are pinned by content hash in the owner config (`$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`), which is the lockfile, and refuse to run when their stored copy changes.
 Each machine also records which pins it approved and the interpreter a plugin runs under (its path and version); a pin this machine did not approve does not load, and a changed interpreter stops the plugin until it is approved again.
 On a new machine, copy the owner config and run `cy plugin sync`: every pin is fetched, checked against its hash and installed after one install decision.
+
+## Agent interface: `cy axi`
+
+`plugins/axi` is a plugin that adds `cy axi`, an interface for agents that follows the [axi](https://axi.md) conventions: TOON output, a home view with live state, counts and explicit empty states, `help[]` next steps, structured errors on stdout (exit 1, or 2 for usage errors and unknown flags) and no prompts.
+It is installed like any other plugin and reads cylinder only through `cy --json`; it needs `python3`.
+
+```sh
+cy plugin add ./plugins/axi          # from a checkout; or github:<owner>/cylinder/plugins/axi@<tag>
+cy axi                               # home view: grants, approvals waiting, health (or the current grant inside a workspace)
+cy axi grants --state all            # count, then id,state,subject,expires_in per grant
+cy axi grant w1 --repo acme/app      # idempotent: a live grant with the same subject, profile and repos is returned
+cy axi grant view|resume|end g_…
+cy axi whoami | secrets | doctor     # secrets lists names only
+cy axi setup hooks                   # SessionStart hook for Claude Code and Codex printing the home view
+cy axi setup skill                   # the cy-axi skill (also shipped in plugins/axi/skills)
+```
+
+A pending approval is a normal result (exit 0) whose `help[]` lines say what the owner or orchestrator must do.
+The plugin runs the `cy` on `PATH`, or the one named by `cy = "/path/to/cy"` under `[plugins.axi.config]`.
+`cy axi setup hooks` writes `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.codex/config.toml` (only for agents whose directory exists, unless `--agent` names them), keeps every other hook, and never writes through a symlink: in a home-manager setup it prints the hook command to add there instead.
 
 ## Build
 

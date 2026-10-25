@@ -1,0 +1,801 @@
+//! `cy axi` (C-4): the axi plugin in `plugins/axi`, installed with `cy plugin add` and run through
+//! the real `cy` binary - TOON output, the home view, counts and empty states, grant requests,
+//! structured errors and exit codes, help, secret names only, the session hook and the skill.
+
+mod secret_fixture;
+mod support;
+
+use std::fmt::Write as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use serde_json::Value;
+use support::{Env, show};
+
+const ALLOW_INSTALL: &str =
+    "[[rule]]\ncapability = \"cylinder:plugins/*#install\"\nverdict = \"auto\"\n";
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn plugin_dir() -> PathBuf {
+    repo().join("plugins/axi")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Installs the axi plugin with `cy` (the install tier lowered in the owner policy).
+fn install(config: &Path, mut cy: assert_cmd::Command) {
+    let policy = config.join("policy.toml");
+    let rules = std::fs::read_to_string(&policy).unwrap_or_default();
+    std::fs::write(&policy, rules + ALLOW_INSTALL).unwrap();
+    let out = cy
+        .args([
+            "plugin",
+            "add",
+            plugin_dir().to_str().unwrap(),
+            "--unsigned",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "install: {}", show(&out));
+}
+
+/// Points the axi plugin at the built `cy` in the owner config; returns its path.
+fn configure_cy(config: &Path) -> PathBuf {
+    let cy = assert_cmd::cargo::cargo_bin("cy");
+    let file = config.join("cylinder.toml");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    let _ = write!(text, "\n[plugins.axi.config]\ncy = \"{}\"\n", cy.display());
+    std::fs::write(&file, text).unwrap();
+    cy
+}
+
+/// A box with the axi plugin, finding `cy` through `PATH` (a link in the fake-bin directory).
+fn axi_box() -> Env {
+    let env = Env::new();
+    install(&env.config, env.cy());
+    std::os::unix::fs::symlink(assert_cmd::cargo::cargo_bin("cy"), env.bin.join("cy")).unwrap();
+    env
+}
+
+/// `cy axi <args>`; asserts that no token the fake GitHub issued is printed.
+fn axi(env: &Env, args: &[&str]) -> Output {
+    axi_with(env, args, &[])
+}
+
+fn axi_with(env: &Env, args: &[&str], vars: &[(String, String)]) -> Output {
+    let out = env
+        .cy()
+        .arg("axi")
+        .args(args)
+        .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .output()
+        .unwrap();
+    let (o, e) = (text(&out.stdout), text(&out.stderr));
+    let state = env.fake.state();
+    for token in state.tokens.keys() {
+        assert!(
+            !o.contains(token.as_str()) && !e.contains(token.as_str()),
+            "token printed: {o}{e}"
+        );
+    }
+    out
+}
+
+/// Asserts exit `code` and an empty stderr; returns stdout.
+fn ok(out: &Output, code: i32) -> String {
+    assert_eq!(out.status.code(), Some(code), "{}", show(out));
+    assert_eq!(text(&out.stderr), "", "{}", show(out));
+    text(&out.stdout)
+}
+
+fn id(v: &Value) -> String {
+    v["grant"].as_str().unwrap().to_owned()
+}
+
+/// The value of the top-level or indented `key: value` line in TOON `out`.
+fn field(out: &str, key: &str) -> Option<String> {
+    out.lines().find_map(|l| {
+        l.trim_start()
+            .strip_prefix(&format!("{key}: "))
+            .map(str::to_owned)
+    })
+}
+
+#[test]
+fn not_installed_is_unknown_command() {
+    let env = Env::new();
+    let out = env.cy().arg("axi").output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", show(&out));
+    assert!(text(&out.stderr).contains("unknown command `axi`"));
+}
+
+#[test]
+fn home_view_on_a_fresh_box() {
+    let env = axi_box();
+    // HOME above the fake-bin directory: `bin:` is shown with `~`.
+    let home = env.bin.parent().unwrap().to_str().unwrap().to_owned();
+    let out = ok(&axi_with(&env, &[], &[("HOME".into(), home)]), 0);
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("bin: ~/bin/cy"), "{out}");
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("description: \"Scoped keys, secrets and permissions"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\ngrants:\n  active: 0\n  pending: 0\n"),
+        "{out}"
+    );
+    assert!(field(&out, "separation").is_some(), "{out}");
+    assert!(
+        field(&out, "doctor").unwrap().starts_with("\"healthy"),
+        "{out}"
+    );
+    assert!(out.contains("\nhelp["), "{out}");
+    assert!(
+        out.contains("Run `cy axi grant <subject> --profile github-worker --repo <owner/name>`"),
+        "{out}"
+    );
+    assert!(!out.contains("expiring"), "{out}");
+    let (_, plugins, _) = env.json(&["plugin", "list"]);
+    assert!(
+        plugins["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "axi"),
+        "{plugins}"
+    );
+}
+
+#[test]
+fn configured_cy_is_used_without_path() {
+    let env = Env::new();
+    install(&env.config, env.cy());
+    let cy = configure_cy(&env.config);
+    let out = ok(&axi(&env, &[]), 0);
+    assert_eq!(
+        out.lines().next().unwrap(),
+        format!("bin: {}", cy.display())
+    );
+}
+
+#[test]
+fn missing_cy_is_a_structured_error() {
+    let env = Env::new();
+    install(&env.config, env.cy());
+    let out = axi_with(
+        &env,
+        &["grants"],
+        &[("PATH".into(), env.bin.display().to_string())],
+    );
+    // python3 must still be found: the plugin's interpreter is pinned by path at install.
+    let stdout = ok(&out, 1);
+    assert!(
+        stdout.starts_with("error: cannot find the `cy` executable\ncode: CY_NOT_FOUND\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn home_view_counts_and_workspace_grant() {
+    let env = axi_box();
+    let active = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let pending = id(&env.grant(&["w2", "--repo", "acme/app", "--repo", "acme/lib"], 3));
+    let out = ok(&axi(&env, &[]), 0);
+    assert!(
+        out.contains("\ngrants:\n  active: 1\n  pending: 1\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "\nexpiring[1]{{id,subject,expires_in}}:\n  {active},w1,23h59m\n"
+        )) || out.contains(&format!(
+            "\nexpiring[1]{{id,subject,expires_in}}:\n  {active},w1,1d\n"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "\nwaiting[1]{{id,subject,needs}}:\n  {pending},w2,word\n"
+        )),
+        "{out}"
+    );
+    // Inside the active grant's workspace: that grant.
+    let out = ok(&axi_with(&env, &[], &env.workspace_env(&active)), 0);
+    assert!(
+        out.contains(&format!(
+            "\ngrant:\n  id: {active}\n  state: active\n  subject: w1\n"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains("  capabilities[4]: \"github:acme/app#contents=write\","),
+        "{out}"
+    );
+    assert!(field(&out, "expires_in").is_some(), "{out}");
+    assert!(!out.contains("\ngrants:"), "{out}");
+    assert!(
+        out.contains(&format!(
+            "Run `cy axi grant view {active}` for the whole grant"
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn grants_list_fields_states_and_empty() {
+    let env = axi_box();
+    let out = ok(&axi(&env, &["grants", "--state", "pending"]), 0);
+    assert!(
+        out.starts_with("count: 0 of 0 total\ngrants: 0 pending grants\nhelp["),
+        "{out}"
+    );
+    let g1 = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let g2 = id(&env.grant(&["w2", "--repo", "acme/app", "--repo", "acme/lib"], 3));
+    let out = ok(&axi(&env, &["grants"]), 0);
+    assert!(
+        out.starts_with("count: 2 of 2 total\ngrants[2]{id,state,subject,expires_in}:\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("\n  {g2},pending,w2,null\n")),
+        "{out}"
+    );
+    assert!(out.contains(&format!("\n  {g1},active,w1,")), "{out}");
+    let out = ok(&axi(&env, &["grants", "--fields", "id,repos"]), 0);
+    assert!(out.contains("grants[2]{id,repos}:\n"), "{out}");
+    assert!(
+        out.contains(&format!("\n  {g2},acme/app acme/lib\n")),
+        "{out}"
+    );
+    let out = ok(&axi(&env, &["grants", "--state=pending"]), 0);
+    assert!(out.starts_with("count: 1 of 2 total\n"), "{out}");
+    let out = ok(&axi(&env, &["grants", "--limit", "1"]), 0);
+    assert!(out.starts_with("count: 1 of 2 total\n"), "{out}");
+    assert!(
+        out.contains("Run `cy axi grants --limit 2` to see all 2"),
+        "{out}"
+    );
+    let out = ok(&axi(&env, &["grants", "--full"]), 0);
+    assert!(
+        out.contains("grants[2]{id,state,subject,verdict,repos,created_at,expires_in}:"),
+        "{out}"
+    );
+    // Unknown field: usage error naming the allowed ones.
+    let out = ok(&axi(&env, &["grants", "--fields", "id,secret"]), 2);
+    assert!(
+        out.starts_with(
+            "error: \"unknown field secret; use any of id,state,subject,verdict,repos,created_at,expires_in\"\ncode: VALIDATION_ERROR\n"
+        ),
+        "{out}"
+    );
+    // Ended grants leave the default view and stay under --state all.
+    ok(&axi(&env, &["grant", "end", &g1]), 0);
+    let out = ok(&axi(&env, &["grants"]), 0);
+    assert!(out.starts_with("count: 1 of 2 total\n"), "{out}");
+    let out = ok(&axi(&env, &["grants", "--state", "all"]), 0);
+    assert!(out.contains(&format!("\n  {g1},ended,w1,null\n")), "{out}");
+}
+
+#[test]
+fn grant_requests_are_idempotent_and_pending_is_a_result() {
+    let env = axi_box();
+    let out = ok(&axi(&env, &["grant", "w1", "--repo", "acme/app"]), 0);
+    assert!(
+        out.starts_with("existing: false\ngrant:\n  id: g_"),
+        "{out}"
+    );
+    let gid = field(&out, "id").unwrap();
+    assert_eq!(field(&out, "state").as_deref(), Some("active"));
+    assert!(
+        out.contains(&format!("Run `cy run --grant {gid} -- <command>`")),
+        "{out}"
+    );
+    let again = ok(
+        &axi(
+            &env,
+            &[
+                "grant",
+                "w1",
+                "--repo=acme/app",
+                "--profile",
+                "github-worker",
+            ],
+        ),
+        0,
+    );
+    assert!(again.starts_with("existing: true\n"), "{again}");
+    assert_eq!(field(&again, "id"), Some(gid.clone()));
+    // Another profile is another grant.
+    let reader = ok(
+        &axi(
+            &env,
+            &[
+                "grant",
+                "w1",
+                "--repo",
+                "acme/app",
+                "--profile",
+                "github-reader",
+            ],
+        ),
+        0,
+    );
+    assert!(reader.starts_with("existing: false\n"), "{reader}");
+    assert_ne!(field(&reader, "id"), Some(gid.clone()));
+    // The owner's word: a normal result with the code and what to do.
+    let out = ok(
+        &axi(
+            &env,
+            &["grant", "w2", "--repo", "acme/app", "--repo", "acme/lib"],
+        ),
+        0,
+    );
+    assert_eq!(field(&out, "state").as_deref(), Some("pending"));
+    assert_eq!(field(&out, "needs").as_deref(), Some("word"));
+    let pending = field(&out, "id").unwrap();
+    let code = field(&out, "code").unwrap();
+    assert!(field(&out, "summary").is_some(), "{out}");
+    assert!(
+        out.contains(&format!(
+            "Run `cy approve {pending} --quote \\\"<their words>\\\"`, then `cy axi grant resume {pending}`"
+        )),
+        "{out}"
+    );
+    let again = ok(
+        &axi(
+            &env,
+            &["grant", "w2", "--repo", "acme/lib", "--repo", "acme/app"],
+        ),
+        0,
+    );
+    assert!(again.starts_with("existing: true\n"), "{again}");
+    // Approved by the orchestrator relaying the owner's words, then resumed through cy axi.
+    let (status, _, o) = env.json(&["approve", &pending, "--quote", &format!("ok {code}")]);
+    assert_eq!(status, Some(3), "{}", show(&o));
+    let out = ok(&axi(&env, &["grant", "view", &pending]), 0);
+    assert_eq!(field(&out, "state").as_deref(), Some("approved"));
+    assert!(
+        out.contains(&format!("Run `cy axi grant resume {pending}` to issue it")),
+        "{out}"
+    );
+    let out = ok(&axi(&env, &["grant", "resume", &pending]), 0);
+    assert_eq!(field(&out, "state").as_deref(), Some("active"));
+    // View: the full summary on request.
+    let out = ok(&axi(&env, &["grant", "view", &pending, "--full"]), 0);
+    assert!(
+        field(&out, "summary").is_some_and(|s| !s.contains("truncated")),
+        "{out}"
+    );
+}
+
+#[test]
+fn denied_requests_are_errors_and_end_is_idempotent() {
+    let env = axi_box();
+    let gid = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let mut config = std::fs::read_to_string(env.config.join("cylinder.toml")).unwrap();
+    config
+        .push_str("\n[profiles.admin]\ncapabilities = [\"github:{repo}#administration=write\"]\n");
+    std::fs::write(env.config.join("cylinder.toml"), config).unwrap();
+    let out = ok(
+        &axi(
+            &env,
+            &["grant", "w3", "--profile", "admin", "--repo", "acme/app"],
+        ),
+        1,
+    );
+    assert!(out.starts_with("error: \"grant g_"), "{out}");
+    assert!(
+        out.contains("#administration=write` is denied\"\n"),
+        "{out}"
+    );
+    assert!(out.contains("\ncode: denied\n"), "{out}");
+    // Ending: through cy, and idempotent.
+    let out = ok(&axi(&env, &["grant", "end", &gid]), 0);
+    assert!(out.contains("\n  state: ended\n"), "{out}");
+    ok(&axi(&env, &["grant", "end", &gid]), 0);
+}
+
+#[test]
+fn strong_requests_never_prompt() {
+    let env = axi_box();
+    let policy = env.config.join("policy.toml");
+    let rules = std::fs::read_to_string(&policy).unwrap();
+    std::fs::write(
+        &policy,
+        rules + "[[rule]]\ncapability = \"github:*#contents=write\"\nverdict = \"strong\"\n",
+    )
+    .unwrap();
+    let out = ok(&axi(&env, &["grant", "w1", "--repo", "acme/app"]), 0);
+    assert_eq!(field(&out, "state").as_deref(), Some("pending"));
+    assert_eq!(field(&out, "needs").as_deref(), Some("strong"));
+    assert!(
+        out.contains("The owner approves at a terminal with `cy approve g_"),
+        "{out}"
+    );
+}
+
+#[test]
+fn errors_are_structured_on_stdout() {
+    let env = axi_box();
+    let out = ok(&axi(&env, &["grant", "view", "g_missing"]), 1);
+    assert_eq!(
+        out,
+        "error: no grant `g_missing`\ncode: grant.not_found\nhelp[1]: list grants with `cy grant list`\n"
+    );
+    let out = ok(&axi(&env, &["grants", "--bogus"]), 2);
+    assert_eq!(
+        out,
+        "error: \"unknown flag for cy axi grants: --bogus\"\ncode: VALIDATION_ERROR\nhelp[2]: \"cy axi grants [flags]\",Run `cy axi grants --help` for usage\n"
+    );
+    for (args, message) in [
+        (&["nope"][..], "unknown command: nope"),
+        (&["--bogus"][..], "unknown flag for cy axi: --bogus"),
+        (&["grants", "--state"][..], "flag --state needs a value"),
+        (&["grants", "--state", "open"][..], "unknown state open"),
+        (
+            &["grants", "--limit", "0"][..],
+            "--limit needs a positive number",
+        ),
+        (&["grants", "--full=yes"][..], "flag --full takes no value"),
+        (
+            &["grants", "extra"][..],
+            "unexpected argument for cy axi grants: extra",
+        ),
+        (
+            &["grant", "view"][..],
+            "missing argument for cy axi grant view",
+        ),
+        (&["grant"][..], "missing argument for cy axi grant"),
+        (
+            &[
+                "grant",
+                "w1",
+                "--repo",
+                "a/b",
+                "--profile",
+                "x",
+                "--profile",
+                "y",
+            ][..],
+            "flag --profile given more than once",
+        ),
+        (&["setup"][..], "missing argument for cy axi setup"),
+        (&["setup", "nope"][..], "unknown setup action: nope"),
+        (
+            &["setup", "hooks", "--agent", "vim"][..],
+            "unknown agent vim",
+        ),
+        (
+            &["doctor", "--online"][..],
+            "unknown flag for cy axi doctor: --online",
+        ),
+    ] {
+        let out = ok(&axi(&env, args), 2);
+        assert!(out.contains(message), "{args:?}: {out}");
+        assert!(
+            out.contains("\ncode: VALIDATION_ERROR\nhelp[2]: "),
+            "{args:?}: {out}"
+        );
+    }
+    // cy's own usage errors keep cy's code and exit 2.
+    let out = ok(&axi(&env, &["grant", "w1", "--repo", "not-a-repo"]), 2);
+    assert!(out.contains("\ncode: grant.bad_repo\n"), "{out}");
+    let out = ok(
+        &axi(
+            &env,
+            &["grant", "w1", "--profile", "nope", "--repo", "acme/app"],
+        ),
+        2,
+    );
+    assert!(out.contains("\ncode: grant.unknown_profile\n"), "{out}");
+}
+
+#[test]
+fn help_is_concise_per_command() {
+    let env = axi_box();
+    let out = ok(&axi(&env, &["--help"]), 0);
+    assert!(
+        out.starts_with("usage: cy axi [command] [args] [flags]\ncommands[7]:\n"),
+        "{out}"
+    );
+    for command in ["grants", "grant", "whoami", "secrets", "doctor", "setup"] {
+        let out = ok(&axi(&env, &[command, "--help"]), 0);
+        assert!(
+            out.starts_with(&format!("usage: cy axi {command}")),
+            "{out}"
+        );
+        assert!(out.lines().count() <= 16, "{command}: {out}");
+    }
+    let out = ok(&axi(&env, &["grant", "view", "--help"]), 0);
+    assert!(out.starts_with("usage: cy axi grant"), "{out}");
+}
+
+#[test]
+fn whoami_and_doctor_aggregate() {
+    let env = axi_box();
+    let out = ok(&axi(&env, &["whoami"]), 0);
+    assert!(
+        out.starts_with("role: orchestrator\nbox: mac\nmode: user\napp: dev-mac\n"),
+        "{out}"
+    );
+    assert!(out.contains("accounts[2]: acme,other\n"), "{out}");
+    let g = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let out = ok(&axi_with(&env, &["whoami"], &env.workspace_env(&g)), 0);
+    assert!(
+        out.starts_with(&format!("role: job\ngrant: {g}\n")),
+        "{out}"
+    );
+    let out = ok(&axi(&env, &["doctor", "--offline"]), 0);
+    assert!(out.starts_with("healthy: true\nseparation: "), "{out}");
+    assert!(out.contains("\nproblems: 0 problems\n"), "{out}");
+    assert!(field(&out, "plugins").unwrap().contains("active"), "{out}");
+}
+
+#[test]
+fn secrets_lists_names_only() {
+    let env = secret_fixture::Env::new();
+    env.owner(
+        &[
+            "box",
+            "add",
+            "mac",
+            "--recipient",
+            &env.mac,
+            "--file",
+            "agent",
+        ],
+        None,
+    );
+    env.set("agent", "bedesten", secret_fixture::PLANTED);
+    env.set("agent", "hetzner-read", "hetzner-value-2");
+    env.publish("add agent secrets");
+    install(&env.config_dir(), env.cy());
+    configure_cy(&env.config_dir());
+    let pwd = env.work().join(".cylinder");
+    let run = |args: &[&str]| {
+        let out = env
+            .cy()
+            .env("PWD", &pwd)
+            .current_dir(&pwd)
+            .arg("axi")
+            .args(args)
+            .output()
+            .unwrap();
+        let (o, e) = (text(&out.stdout), text(&out.stderr));
+        for value in [secret_fixture::PLANTED, "hetzner-value-2"] {
+            assert!(
+                !o.contains(value) && !e.contains(value),
+                "value printed: {o}{e}"
+            );
+        }
+        out
+    };
+    let out = ok(&run(&["secrets"]), 0);
+    assert!(
+        out.starts_with("project: acme/app\ncount: 2 keys in 1 file\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("secrets[2]{file,key}:\n  agent,bedesten\n  agent,hetzner-read\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("files[1]{file,boxes,manifest}:\n  agent,mac,"),
+        "{out}"
+    );
+    // The home view in the checkout carries the counts.
+    let out = ok(&run(&[]), 0);
+    assert!(
+        out.contains("\nproject: acme/app\nsecrets: 2 keys in 1 file\n"),
+        "{out}"
+    );
+    // An explicit directory without a project: cy's error, structured.
+    let out = ok(&run(&["secrets", "--repo-dir", "/"]), 1);
+    assert!(out.starts_with("error: "), "{out}");
+}
+
+fn settings(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn managed(v: &Value) -> Vec<Value> {
+    v["hooks"]["SessionStart"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["hooks"].as_array().unwrap().clone())
+        .filter(|h| h["command"].as_str().unwrap_or("").ends_with(" axi"))
+        .collect()
+}
+
+#[test]
+fn setup_hooks_keeps_other_hooks_and_is_idempotent() {
+    let env = axi_box();
+    let claude = env.home.join(".claude/settings.json");
+    let codex = env.home.join(".codex");
+    std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&codex).unwrap();
+    std::fs::write(
+        &claude,
+        r#"{"model":"x","hooks":{"SessionStart":[{"matcher":"*","hooks":[{"type":"command","command":"other-axi"}]}],"Stop":[{"hooks":[{"type":"command","command":"bye"}]}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        codex.join("config.toml"),
+        "model = \"m\"\n\n[features]\nother = true\n\n[tools]\nx = 1\n",
+    )
+    .unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks"]), 0);
+    assert!(
+        out.starts_with("hooks[2]{agent,status,path}:\n  claude-code,installed,"),
+        "{out}"
+    );
+    assert!(out.contains("\n  codex,installed,"), "{out}");
+    assert!(out.contains("\ncommand: cy axi\n"), "{out}");
+    let v = settings(&claude);
+    assert_eq!(v["model"], "x");
+    assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "bye");
+    assert_eq!(
+        v["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+        "other-axi"
+    );
+    assert_eq!(
+        managed(&v),
+        vec![serde_json::json!({"type": "command", "command": "cy axi", "timeout": 10})]
+    );
+    assert_eq!(managed(&settings(&codex.join("hooks.json"))).len(), 1);
+    assert_eq!(
+        std::fs::read_to_string(codex.join("config.toml")).unwrap(),
+        "model = \"m\"\n\n[features]\nother = true\n\nhooks = true\n[tools]\nx = 1\n"
+    );
+    // Again: nothing changes.
+    let before = std::fs::read_to_string(&claude).unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks"]), 0);
+    assert!(
+        out.contains("claude-code,unchanged,") && out.contains("codex,unchanged,"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), before);
+    // A stale entry (old path, other timeout) is repaired in place.
+    std::fs::write(
+        &claude,
+        before
+            .replace("\"cy axi\"", "\"'/old/nix store/bin/cy' axi\"")
+            .replace("\"timeout\": 10", "\"timeout\": 3"),
+    )
+    .unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "claude"]), 0);
+    assert!(
+        out.starts_with("hooks[1]{agent,status,path}:\n  claude-code,updated,"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), before);
+    // A symlinked file (a home-manager link) is left alone and the command reported.
+    let elsewhere = env.home.join("managed.json");
+    std::fs::write(&elsewhere, "{}").unwrap();
+    std::fs::remove_file(&claude).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &claude).unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "claude"]), 0);
+    assert!(out.contains("claude-code,skipped,"), "{out}");
+    assert!(
+        out.contains("is a symlink; add a SessionStart hook running `cy axi`"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "{}");
+    // Settings that are not JSON are never overwritten.
+    std::fs::remove_file(&claude).unwrap();
+    std::fs::write(&claude, "{ not json").unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "claude"]), 0);
+    assert!(
+        out.contains("claude-code,skipped,") && out.contains("is not valid settings"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&claude).unwrap(), "{ not json");
+}
+
+#[test]
+fn setup_hooks_skips_agents_that_are_not_there() {
+    let env = axi_box();
+    let out = ok(&axi(&env, &["setup", "hooks"]), 0);
+    assert!(
+        out.contains("  claude-code,skipped,") && out.contains("  codex,skipped,"),
+        "{out}"
+    );
+    assert!(
+        out.contains("run `cy axi setup hooks --agent claude` to install anyway"),
+        "{out}"
+    );
+    assert!(!env.home.join(".claude").exists() && !env.home.join(".codex").exists());
+    // Named explicitly, it is installed, and a new settings file is private.
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "codex"]), 0);
+    assert!(out.contains("  codex,installed,"), "{out}");
+    let mode = std::fs::metadata(env.home.join(".codex/hooks.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(
+        std::fs::read_to_string(env.home.join(".codex/config.toml")).unwrap(),
+        "[features]\nhooks = true\n"
+    );
+}
+
+#[test]
+fn setup_skill_matches_shipped_skill() {
+    let env = axi_box();
+    let dir = env.home.join("skills");
+    let out = ok(
+        &axi(&env, &["setup", "skill", "--dir", dir.to_str().unwrap()]),
+        0,
+    );
+    assert!(
+        out.starts_with("skill:\n  name: cy-axi\n  status: installed\n"),
+        "{out}"
+    );
+    let shipped = std::fs::read_to_string(plugin_dir().join("skills/cy-axi/SKILL.md")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("cy-axi/SKILL.md")).unwrap(),
+        shipped
+    );
+    assert!(shipped.starts_with("---\nname: cy-axi\ndescription: "));
+    let out = ok(
+        &axi(&env, &["setup", "skill", "--dir", dir.to_str().unwrap()]),
+        0,
+    );
+    assert!(out.contains("  status: unchanged\n"), "{out}");
+    // Default: ~/.claude/skills.
+    ok(&axi(&env, &["setup", "skill"]), 0);
+    assert!(env.home.join(".claude/skills/cy-axi/SKILL.md").exists());
+}
+
+#[test]
+fn toon_encoder_matches_reference_vectors() {
+    // Vectors produced with @toon-format/toon 2.3.1 (the encoder axi-sdk-js uses).
+    let script = "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport toon\n\
+                  bad = [c for c in json.load(open(sys.argv[2])) if toon.encode(c['value']) != c['toon']]\n\
+                  print(json.dumps(bad))\nsys.exit(1 if bad else 0)\n";
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-B", "-c", script])
+        .arg(plugin_dir())
+        .arg(repo().join("tests/axi/toon-vectors.json"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "mismatches: {}", show(&out));
+}
+
+#[test]
+fn vendored_sdk_is_current() {
+    for file in ["cylinder_plugin.py", "cylinder_plugin_protocol.py"] {
+        assert_eq!(
+            std::fs::read_to_string(plugin_dir().join(file)).unwrap(),
+            std::fs::read_to_string(repo().join("sdk/python").join(file)).unwrap(),
+            "{file}: copy sdk/python/{file} into plugins/axi"
+        );
+    }
+}
+
+#[test]
+fn long_summaries_are_truncated_with_a_size_hint() {
+    let script = "import sys\nsys.path.insert(0, sys.argv[1])\nimport axi\n\
+                  g = {'grant': 'g_1', 'state': 'pending', 'summary': 'x' * 500}\n\
+                  short = axi.grant_view(g)['summary']\n\
+                  assert short.endswith('... (truncated, 500 chars total - use --full to see the complete summary)'), short\n\
+                  assert short.startswith('x' * 300) and not short.startswith('x' * 301), short\n\
+                  assert axi.grant_view(g, full=True)['summary'] == 'x' * 500\n";
+    let out = std::process::Command::new("python3")
+        .args(["-I", "-B", "-c", script])
+        .arg(plugin_dir())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+}

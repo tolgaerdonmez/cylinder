@@ -77,17 +77,22 @@ None - the plugin keeps no state; `setup hooks` and `setup skill` edit only agen
 
 Integration tests in `tests/axi.rs` (the plugin installed with `cy plugin add` and the install tier lowered in the owner policy; the fake GitHub from `tests/support` for grants; `tests/secret_fixture` for secrets):
 
-- `home_view_on_a_fresh_box` - Home view / Fresh box; Delivered as a plugin / Installed plugin adds the command.
+- `home_view_on_a_fresh_box` - Home view / Fresh box (`bin:` with `~`); Delivered as a plugin / Installed plugin adds the command.
 - `not_installed_is_unknown_command` - Delivered as a plugin / Not installed.
-- `home_view_counts_and_workspace_grant` - Home view / Inside a workspace; Aggregates.
+- `configured_cy_is_used_without_path`, `missing_cy_is_a_structured_error` - how the plugin finds `cy`.
+- `home_view_counts_and_workspace_grant` - Home view state / Grants on the box, Inside a workspace.
 - `grants_list_fields_states_and_empty` - TOON output / A list is tabular; Aggregates and empty states / No grants match; Field selection / Unknown field.
-- `grant_requests_are_idempotent_and_pending_is_a_result` - Grant commands / Idempotent request, Pending is a normal result, Denied; `grant view` truncation.
-- `errors_are_structured_on_stdout` - Structured errors / Unknown flag, Not found; unknown command, missing value, missing argument; no prompt with stdin closed.
+- `grant_requests_are_idempotent_and_pending_is_a_result` - Grant commands / Idempotent request; Grant outcomes / Pending is a normal result; approve, view and resume.
+- `denied_requests_are_errors_and_end_is_idempotent` - Grant outcomes / Denied; `grant end`.
+- `strong_requests_never_prompt` - Structured errors (no prompt); Grant outcomes for `strong`.
+- `long_summaries_are_truncated_with_a_size_hint` - Field selection and truncation.
+- `errors_are_structured_on_stdout` - Structured errors / Unknown flag, Not found; unknown command, missing value, missing argument; `cy`'s own codes.
 - `help_is_concise_per_command` - Next steps and help / Command help.
-- `secrets_lists_names_only` - Secret names only / Planted secret.
-- `setup_hooks_keeps_other_hooks_and_is_idempotent` - Session hook / Install keeps other hooks, Managed file (symlink); Codex hooks and feature flag.
+- `whoami_and_doctor_aggregate` - Aggregates for `whoami` and `doctor`.
+- `secrets_lists_names_only` - Secret names only / Planted secret; Home view state (project counts).
+- `setup_hooks_keeps_other_hooks_and_is_idempotent`, `setup_hooks_skips_agents_that_are_not_there` - Session hook / Install keeps other hooks, Managed file (symlink); Codex hooks and feature flag; repair in place; invalid settings never overwritten.
 - `setup_skill_matches_shipped_skill` - Skill / Shipped skill is current.
-- `toon_encoder_matches_reference_vectors` - TOON output (quoting, escaping, tabular, list and empty arrays, nested objects).
+- `toon_encoder_matches_reference_vectors` - TOON output (quoting, escaping, tabular, list and empty arrays, nested objects; vectors in `tests/axi/toon-vectors.json`).
 - `vendored_sdk_is_current` - the plugin's SDK copies equal `sdk/python`.
 
 ## Verification

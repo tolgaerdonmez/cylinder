@@ -1,0 +1,19 @@
+# `cy axi`: cylinder for agents, following the axi conventions (https://axi.md): TOON output,
+# a live home view, counts, structured errors, next-step hints, a session hook and a skill.
+# It reads cylinder's state only by running `cy --json ...`.
+name = "axi"
+version = "1.0.0"
+description = "Agent-ergonomic interface to cylinder (cy axi)"
+author = "cylinder"
+command = ["python3", "-I", "-B", "-u", "plugin.py"]
+intents = [
+  "runs `cy --json` subcommands (grant, doctor, github status, secret list) and reads their JSON",
+  "cy axi setup hooks writes ~/.claude/settings.json, ~/.codex/hooks.json and ~/.codex/config.toml",
+  "cy axi setup skill writes ~/.claude/skills/cy-axi/SKILL.md (or the given directory)",
+]
+
+[commands.axi]
+description = "Agent interface: home view, grants, secrets, doctor and setup, in TOON"
+
+[config]
+cy = "string?"

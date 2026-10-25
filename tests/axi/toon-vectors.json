@@ -1,0 +1,232 @@
+[
+ {
+  "value": {
+   "bin": "~/.local/bin/cy",
+   "description": "Scoped keys: grants",
+   "count": 3
+  },
+  "toon": "bin: ~/.local/bin/cy\ndescription: \"Scoped keys: grants\"\ncount: 3"
+ },
+ {
+  "value": {
+   "help": [
+    "Run `cy axi grants`",
+    "cy axi grants [flags]",
+    "a,b",
+    "- dash",
+    "true",
+    "05",
+    "12",
+    "1e5",
+    " pad",
+    "x:y",
+    "quote\"d",
+    "back\\slash",
+    "new\nline",
+    "tab\tx",
+    "ctl\u0001x",
+    "ünïcode",
+    "[br]",
+    "{b}",
+    "-"
+   ]
+  },
+  "toon": "help[19]: Run `cy axi grants`,\"cy axi grants [flags]\",\"a,b\",\"- dash\",\"true\",\"05\",\"12\",\"1e5\",\" pad\",\"x:y\",\"quote\\\"d\",\"back\\\\slash\",\"new\\nline\",\"tab\\tx\",\"ctl\\u0001x\",ünïcode,\"[br]\",\"{b}\",\"-\""
+ },
+ {
+  "value": {
+   "grants": [
+    {
+     "id": "g_1",
+     "state": "active",
+     "subject": "w1",
+     "expires_in": "23h"
+    },
+    {
+     "id": "g_2",
+     "state": "pending",
+     "subject": "w 2",
+     "expires_in": null
+    }
+   ]
+  },
+  "toon": "grants[2]{id,state,subject,expires_in}:\n  g_1,active,w1,23h\n  g_2,pending,w 2,null"
+ },
+ {
+  "value": {
+   "empty": [],
+   "obj": {},
+   "nested": {
+    "a": {
+     "b": 1,
+     "c": [
+      1,
+      2
+     ]
+    },
+    "d": true
+   }
+  },
+  "toon": "empty: []\nobj:\nnested:\n  a:\n    b: 1\n    c[2]: 1,2\n  d: true"
+ },
+ {
+  "value": {
+   "mixed": [
+    1,
+    {
+     "a": 1
+    },
+    "x",
+    [
+     1,
+     2
+    ],
+    [
+     {
+      "a": 1
+     }
+    ],
+    {}
+   ]
+  },
+  "toon": "mixed[6]:\n  - 1\n  - a: 1\n  - x\n  - [2]: 1,2\n  - [1]:\n    - a: 1\n  -"
+ },
+ {
+  "value": {
+   "rows": [
+    {
+     "a": 1,
+     "b": [
+      1
+     ]
+    },
+    {
+     "a": 2,
+     "b": [
+      2
+     ]
+    }
+   ]
+  },
+  "toon": "rows[2]:\n  - a: 1\n    b[1]: 1\n  - a: 2\n    b[1]: 2"
+ },
+ {
+  "value": {
+   "items": [
+    {
+     "t": [
+      {
+       "x": 1
+      },
+      {
+       "x": 2
+      }
+     ],
+     "y": 3
+    },
+    {
+     "k": [
+      1,
+      2
+     ],
+     "z": {
+      "q": 1
+     }
+    },
+    {
+     "e": []
+    },
+    {
+     "o": {
+      "p": 1
+     }
+    },
+    {
+     "o": {}
+    },
+    {
+     "l": [
+      [
+       1
+      ],
+      [
+       2
+      ]
+     ]
+    }
+   ]
+  },
+  "toon": "items[6]:\n  - t[2]{x}:\n      1\n      2\n    y: 3\n  - k[2]: 1,2\n    z:\n      q: 1\n  - e: []\n  - o:\n      p: 1\n  - o:\n  - l[2]:\n      - [1]: 1\n      - [1]: 2"
+ },
+ {
+  "value": {
+   "arrs": [
+    [
+     1,
+     2
+    ],
+    [],
+    [
+     "a",
+     "b,c"
+    ]
+   ]
+  },
+  "toon": "arrs[3]:\n  - [2]: 1,2\n  - [0]:\n  - [2]: a,\"b,c\""
+ },
+ {
+  "value": {
+   "weird key": 1,
+   "9lead": 2,
+   "ok.key": 3,
+   "a-b": 4,
+   "": 5
+  },
+  "toon": "\"weird key\": 1\n\"9lead\": 2\nok.key: 3\n\"a-b\": 4\n\"\": 5"
+ },
+ {
+  "value": [
+   1,
+   2,
+   3
+  ],
+  "toon": "[3]: 1,2,3"
+ },
+ {
+  "value": [
+   {
+    "a": 1
+   },
+   {
+    "a": 2
+   }
+  ],
+  "toon": "[2]{a}:\n  1\n  2"
+ },
+ {
+  "value": "plain",
+  "toon": "plain"
+ },
+ {
+  "value": "",
+  "toon": "\"\""
+ },
+ {
+  "value": {
+   "n": 0,
+   "f": 1.5,
+   "neg": -3,
+   "big": 12345678901
+  },
+  "toon": "n: 0\nf: 1.5\nneg: -3\nbig: 12345678901"
+ },
+ {
+  "value": {
+   "capabilities": [
+    "github:acme/app#contents=write",
+    "github:acme/app#metadata=read"
+   ]
+  },
+  "toon": "capabilities[2]: \"github:acme/app#contents=write\",\"github:acme/app#metadata=read\""
+ }
+]
