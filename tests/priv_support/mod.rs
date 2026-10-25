@@ -397,3 +397,33 @@ pub fn show(out: &Output) -> String {
         String::from_utf8_lossy(&out.stderr)
     )
 }
+
+/// The owner's passphrase in these tests.
+pub const PASSPHRASE: &str = "correct horse battery staple";
+
+/// Creates the owner signing key in `state` (sealed with [`PASSPHRASE`]) and a passphrase file
+/// in `dir`; returns the public key (hex) and the file.
+pub fn owner_key(state: &Path, dir: &Path) -> (String, PathBuf) {
+    let public = cylinder::secrets::identity::create_owner_key(
+        state,
+        &cylinder::secrets::Value::new(PASSPHRASE.to_owned()),
+    )
+    .unwrap();
+    let file = dir.join("owner-passphrase");
+    std::fs::write(&file, format!("{PASSPHRASE}\n")).unwrap();
+    (public, file)
+}
+
+/// The unsealed owner signing key in `state`.
+pub fn unsealed(state: &Path) -> ed25519_dalek::SigningKey {
+    cylinder::secrets::identity::unseal_owner_key(
+        state,
+        &cylinder::secrets::Value::new(PASSPHRASE.to_owned()),
+    )
+    .unwrap()
+}
+
+/// `op` as the JSON request `cy-priv` reads.
+pub fn request(op: &cylinder::privileged::request::Op) -> Vec<u8> {
+    cylinder::privileged::request::encode(op)
+}
