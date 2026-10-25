@@ -289,6 +289,7 @@ fn doctor_lists_the_default_plugins_without_owner_config() {
         .collect();
     // Without state the plugins that need the journal wait for it, which is not a problem.
     let expected = [
+        ("boxes-ssh", "active"),
         ("github-app", "pending"),
         ("k8s", "active"),
         ("policy-layers", "active"),

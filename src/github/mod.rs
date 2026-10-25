@@ -536,35 +536,7 @@ impl GithubService {
         footer: &str,
         label: &str,
     ) -> CyResult<()> {
-        let auth = Auth::Token(token);
-        let path = format!("/repos/{repo}/pulls/{number}");
-        let pr = self
-            .api
-            .rest(Method::GET, &path, &auth, None)
-            .await?
-            .check("github.pr", "reading the pull request")?;
-        let body = pr.body["body"].as_str().unwrap_or_default().to_owned();
-        if !body.contains(footer) {
-            let body = if body.trim().is_empty() {
-                footer.to_owned()
-            } else {
-                format!("{}\n\n{footer}", body.trim_end())
-            };
-            self.api
-                .rest(Method::PATCH, &path, &auth, Some(&json!({ "body": body })))
-                .await?
-                .check("github.pr", "adding the agent footer")?;
-        }
-        self.api
-            .rest(
-                Method::POST,
-                &format!("/repos/{repo}/issues/{number}/labels"),
-                &auth,
-                Some(&json!({ "labels": [label] })),
-            )
-            .await?
-            .check("github.pr", "adding the agent label")?;
-        Ok(())
+        attribute_pr(&self.api, token, repo, number, footer, label).await
     }
 
     /// GitHub's view of this box: clock skew and the user token's rate limit (for `cy doctor`).
@@ -614,4 +586,46 @@ pub fn permissions(capabilities: &[crate::kernel::Capability]) -> BTreeMap<Strin
         }
     }
     out
+}
+
+/// Appends `footer` to a pull request's body (once) and adds `label` (H-10), with the token the
+/// grant's job already holds.
+///
+/// # Errors
+///
+/// A GitHub error.
+pub async fn attribute_pr(
+    api: &Api,
+    token: &Secret,
+    repo: &str,
+    number: u64,
+    footer: &str,
+    label: &str,
+) -> CyResult<()> {
+    let auth = Auth::Token(token);
+    let path = format!("/repos/{repo}/pulls/{number}");
+    let pr = api
+        .rest(Method::GET, &path, &auth, None)
+        .await?
+        .check("github.pr", "reading the pull request")?;
+    let body = pr.body["body"].as_str().unwrap_or_default().to_owned();
+    if !body.contains(footer) {
+        let body = if body.trim().is_empty() {
+            footer.to_owned()
+        } else {
+            format!("{}\n\n{footer}", body.trim_end())
+        };
+        api.rest(Method::PATCH, &path, &auth, Some(&json!({ "body": body })))
+            .await?
+            .check("github.pr", "adding the agent footer")?;
+    }
+    api.rest(
+        Method::POST,
+        &format!("/repos/{repo}/issues/{number}/labels"),
+        &auth,
+        Some(&json!({ "labels": [label] })),
+    )
+    .await?
+    .check("github.pr", "adding the agent label")?;
+    Ok(())
 }

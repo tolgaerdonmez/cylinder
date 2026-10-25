@@ -53,7 +53,7 @@ pub struct AppRecord {
 }
 
 /// What callers may see of the App.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
     /// The box this App belongs to.
     #[serde(rename = "box")]
@@ -226,20 +226,30 @@ impl RootStore {
         let app = self
             .app_record()?
             .ok_or_else(|| CyError::new("github.not_imported", "this box has no GitHub App"))?;
-        let key = jsonwebtoken::EncodingKey::from_rsa_pem(app.key_pem.expose().as_bytes())
-            .map_err(|e| CyError::new("github.bad_key", format!("App private key: {e}")))?;
-        let claims = Claims {
-            iat: now_secs - 60,
-            exp: now_secs + 540,
-            iss: &app.client_id,
-        };
-        let jwt = jsonwebtoken::encode(
-            &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
-            &claims,
-            &key,
-        )
-        .map_err(|e| CyError::new("github.bad_key", format!("signing the App JWT: {e}")))?;
-        Ok(Secret::new(jwt))
+        sign_jwt(&app.key_pem, &app.client_id, now_secs)
+    }
+
+    /// Replaces the stored App's private key (for `box_name`); returns when the previous key was
+    /// stored (unix ms).
+    ///
+    /// # Errors
+    ///
+    /// No App, another box's App, or a filesystem error.
+    pub fn replace_key(
+        &self,
+        box_name: &str,
+        key_pem: Secret,
+        now_ms: i64,
+    ) -> Result<i64, CyError> {
+        self.app_for(box_name)?;
+        let mut app = self
+            .app_record()?
+            .ok_or_else(|| CyError::new("github.not_imported", "this box has no GitHub App"))?;
+        let previous = app.stored_at;
+        app.key_pem = key_pem;
+        app.stored_at = now_ms;
+        self.put_app(&app)?;
+        Ok(previous)
     }
 
     /// The App's client secret, for user-token refresh.
@@ -374,6 +384,88 @@ impl RootStore {
     #[must_use]
     pub fn passphrase_path(&self) -> PathBuf {
         self.dir.join(PASSPHRASE)
+    }
+
+    /// The stored passphrase hash (PHC string), to send to another box of the same owner.
+    ///
+    /// # Errors
+    ///
+    /// A refused or corrupt file.
+    pub fn passphrase_hash(&self) -> Result<Option<String>, CyError> {
+        match fsutil::read_protected(&self.dir.join(PASSPHRASE)) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map(|t| Some(t.trim().to_owned()))
+                .map_err(|_| CyError::new("rootstore.corrupt", "passphrase hash is not text")),
+            Err(ProtectedError::Missing(_)) => Ok(None),
+            Err(e) => Err(protected(e)),
+        }
+    }
+
+    /// Stores a passphrase hash received from the owner's machine.
+    ///
+    /// # Errors
+    ///
+    /// Not an argon2 hash, or a filesystem error.
+    pub fn put_passphrase_hash(&self, hash: &str) -> Result<(), CyError> {
+        check_passphrase_hash(hash)?;
+        self.write(PASSPHRASE, hash.trim().as_bytes())
+    }
+}
+
+/// Signs an App JWT with `key_pem` for the App `client_id` at `now_secs` (`iat` 60 s back, `exp`
+/// 9 min ahead).
+///
+/// # Errors
+///
+/// An unusable key.
+pub fn sign_jwt(key_pem: &Secret, client_id: &str, now_secs: i64) -> Result<Secret, CyError> {
+    let key = jsonwebtoken::EncodingKey::from_rsa_pem(key_pem.expose().as_bytes())
+        .map_err(|e| CyError::new("github.bad_key", format!("App private key: {e}")))?;
+    let claims = Claims {
+        iat: now_secs - 60,
+        exp: now_secs + 540,
+        iss: client_id,
+    };
+    let jwt = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256),
+        &claims,
+        &key,
+    )
+    .map_err(|e| CyError::new("github.bad_key", format!("signing the App JWT: {e}")))?;
+    Ok(Secret::new(jwt))
+}
+
+/// Checks that `key_pem` is an RSA private key in PEM.
+///
+/// # Errors
+///
+/// `github.bad_key`.
+pub fn check_key(key_pem: &Secret) -> Result<(), CyError> {
+    jsonwebtoken::EncodingKey::from_rsa_pem(key_pem.expose().as_bytes())
+        .map(drop)
+        .map_err(|e| {
+            CyError::new(
+                "github.bad_key",
+                format!("not an RSA private key in PEM: {e}"),
+            )
+        })
+}
+
+/// Checks that `hash` is an argon2 PHC string.
+///
+/// # Errors
+///
+/// `rootstore.corrupt`.
+pub fn check_passphrase_hash(hash: &str) -> Result<(), CyError> {
+    let parsed = PasswordHash::new(hash.trim())
+        .map_err(|e| CyError::new("rootstore.corrupt", format!("passphrase hash: {e}")))?;
+    if parsed.algorithm.as_str().starts_with("argon2") {
+        Ok(())
+    } else {
+        Err(CyError::new(
+            "rootstore.corrupt",
+            "the passphrase hash is not an argon2 hash",
+        ))
     }
 }
 

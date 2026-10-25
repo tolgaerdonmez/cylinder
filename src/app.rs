@@ -10,6 +10,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
 use crate::github::GithubConfig;
 use crate::output::{CyError, CyResult};
+use crate::privileged::client::{self, Client};
 use crate::rootstore::RootStore;
 use crate::state;
 
@@ -22,6 +23,7 @@ pub struct App {
     /// The clock.
     pub clock: Arc<dyn Clock>,
     journal: OnceLock<Arc<Journal>>,
+    client: Option<Client>,
 }
 
 impl std::fmt::Debug for App {
@@ -49,6 +51,21 @@ impl App {
         Self::new(&state_dir, &config_dir, Arc::new(SystemClock))
     }
 
+    /// The context of `cy-priv`: the fixed roots and nothing from the environment.
+    ///
+    /// # Errors
+    ///
+    /// The config is invalid.
+    pub fn privileged(roots: &crate::privileged::Roots, clock: Arc<dyn Clock>) -> CyResult<Self> {
+        Self::new(&roots.state, &roots.config, clock)
+    }
+
+    /// Whether this is `cy-priv`'s context.
+    #[must_use]
+    pub fn is_privileged(&self) -> bool {
+        crate::privileged::active().is_some_and(|r| r.state == self.state_dir)
+    }
+
     /// A context with explicit directories and clock.
     ///
     /// # Errors
@@ -60,7 +77,31 @@ impl App {
             config: Config::load(config_dir)?,
             clock,
             journal: OnceLock::new(),
+            client: None,
         })
+    }
+
+    /// The context of `cy` on a privileged box: the config from `/etc/cylinder`, the state only
+    /// through `cy-priv` ([`App::journal`] refuses).
+    ///
+    /// # Errors
+    ///
+    /// The config is invalid.
+    pub fn for_client(client: Client) -> CyResult<Self> {
+        let mut app = Self::new(
+            &client.roots.state,
+            &client.roots.config,
+            Arc::new(SystemClock),
+        )?;
+        let command = app.config.privileged.command();
+        app.client = Some(client.with_command(command));
+        Ok(app)
+    }
+
+    /// The client when this `cy` runs on a privileged box.
+    #[must_use]
+    pub fn client(&self) -> Option<&Client> {
+        self.client.as_ref()
     }
 
     /// The journal, creating the state directory and database if needed.
@@ -69,6 +110,9 @@ impl App {
     ///
     /// The database cannot be opened.
     pub fn journal(&self) -> CyResult<Arc<Journal>> {
+        if self.client.is_some() {
+            return Err(client::unsupported("this command"));
+        }
         if let Some(j) = self.journal.get() {
             return Ok(j.clone());
         }
@@ -83,6 +127,9 @@ impl App {
     ///
     /// The database cannot be opened.
     pub fn existing_journal(&self) -> CyResult<Option<Arc<Journal>>> {
+        if self.client.is_some() {
+            return Err(client::unsupported("this command"));
+        }
         if self.journal.get().is_some() || state::exists(&self.state_dir) {
             self.journal().map(Some)
         } else {
@@ -124,7 +171,10 @@ impl App {
     /// The run-lock directory of a grant.
     #[must_use]
     pub fn run_dir(&self, grant: &str) -> PathBuf {
-        self.state_dir.join("run").join(grant)
+        if let Some(client) = &self.client {
+            return client.roots.run.join(grant);
+        }
+        state::run_root(&self.state_dir).join(grant)
     }
 
     /// The token-cache directory of a grant.
@@ -133,9 +183,16 @@ impl App {
         self.state_dir.join("tokens").join(grant)
     }
 
-    /// Where workspaces live: `[workspace] root`, else the platform default.
+    /// Where workspaces live: `[workspace] root`, else the platform default; under `cy-priv`
+    /// always the fixed root.
     #[must_use]
     pub fn workspace_root(&self) -> PathBuf {
+        if let Some(roots) = crate::privileged::active() {
+            return roots.workspaces.clone();
+        }
+        if let Some(client) = &self.client {
+            return client.roots.workspaces.clone();
+        }
         self.config
             .workspace
             .root

@@ -136,12 +136,17 @@ impl Api {
 
     fn client(&self) -> &reqwest::Client {
         self.client.get_or_init(|| {
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder()
                 .user_agent(concat!("cylinder/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .unwrap_or_default()
+                .timeout(std::time::Duration::from_secs(30));
+            // Under `cy-priv` no proxy comes from the caller's environment.
+            let builder = if crate::privileged::active().is_some() {
+                builder.no_proxy()
+            } else {
+                builder
+            };
+            builder.build().unwrap_or_default()
         })
     }
 

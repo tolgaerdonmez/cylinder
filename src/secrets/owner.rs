@@ -65,6 +65,7 @@ pub struct Tools {
     /// Where the owner's passphrase comes from.
     pub passphrase: PassphraseInput,
     owner_identity: OnceCell<Identity>,
+    signing: OnceCell<SigningKey>,
 }
 
 impl Tools {
@@ -77,6 +78,7 @@ impl Tools {
             config,
             passphrase,
             owner_identity: OnceCell::new(),
+            signing: OnceCell::new(),
         }
     }
 
@@ -119,12 +121,22 @@ impl Tools {
         Ok(public)
     }
 
-    fn unseal(&self) -> Result<SigningKey> {
+    /// The owner signing key, unsealed with the owner's passphrase at most once per [`Tools`].
+    ///
+    /// # Errors
+    ///
+    /// No key, a key that is not the configured one, or a wrong passphrase.
+    pub fn unseal(&self) -> Result<SigningKey> {
+        if let Some(key) = self.signing.get() {
+            return Ok(key.clone());
+        }
         self.signing_public()?;
         let passphrase = self
             .passphrase
             .read("Owner passphrase (signs the secrets manifest)", false)?;
-        identity::unseal_owner_key(&self.state_dir, &passphrase)
+        let key = identity::unseal_owner_key(&self.state_dir, &passphrase)?;
+        let _ = self.signing.set(key.clone());
+        Ok(key)
     }
 }
 
@@ -149,6 +161,9 @@ pub struct Report {
     pub rotate: Vec<String>,
     /// Hints for the owner.
     pub notes: Vec<String>,
+    /// What happened on the remote box (`box add|remove` over SSH).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<serde_json::Value>,
 }
 
 /// One secret file, as listed.

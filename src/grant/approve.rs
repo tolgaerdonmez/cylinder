@@ -31,7 +31,8 @@ pub enum Evidence {
 ///
 /// A terminal error after the terminal was opened.
 pub fn read_tty_passphrase(prompt: &str) -> CyResult<Option<Secret>> {
-    if std::env::var_os("CYLINDER_NO_TTY").is_some() {
+    // `cy-priv` reads no environment; it only ever finds the owner's terminal or none.
+    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
         return Ok(None);
     }
     let Ok(tty) = std::fs::OpenOptions::new()

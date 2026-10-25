@@ -9,7 +9,9 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::app::App;
+use crate::boxes;
 use crate::host::Host;
+use crate::privileged::signed::Action;
 use crate::project::ProjectId;
 use crate::secrets::identity::{self, PassphraseInput};
 use crate::secrets::owner::{Checkout, Report, Tools};
@@ -23,13 +25,17 @@ pub enum BoxCommand {
     /// Print this box's age recipient, creating its identity if needed (the identity itself is
     /// never printed).
     Identity,
-    /// Register a box's recipient in a checkout and allow it on secret files (owner).
+    /// Register a box's recipient in a checkout and allow it on secret files (owner). With
+    /// `--ssh`, the box generates its identity as `cylinder` and sends its recipient back.
     Add {
         /// The box name.
         name: String,
         /// Its age recipient (`age1…`) or `ssh-ed25519` public key.
+        #[arg(long, required_unless_present = "ssh", conflicts_with = "ssh")]
+        recipient: Option<String>,
+        /// The box's SSH host: ask the box itself (over SSH) and remember it.
         #[arg(long)]
-        recipient: String,
+        ssh: Option<String>,
         /// Secret files the box may decrypt.
         #[arg(long = "file")]
         files: Vec<String>,
@@ -37,7 +43,8 @@ pub enum BoxCommand {
         owner: OwnerArgs,
     },
     /// Remove a box from every secret file, rotate their data keys and list the values to
-    /// rotate at their source (owner).
+    /// rotate at their source (owner). A box added with `--ssh` also has its live grants ended
+    /// over SSH and its GitHub App listed for deletion.
     Remove {
         /// The box name.
         name: String,
@@ -235,39 +242,170 @@ fn exit(result: Result<(), Error>) -> u8 {
 }
 
 /// Runs `cy box …`.
-pub fn run_box(app: &App, command: BoxCommand, json: bool) -> u8 {
+pub async fn run_box(app: &App, command: BoxCommand, json: bool) -> u8 {
     let dir = app.state_dir.as_path();
     exit(match command {
         BoxCommand::Identity => box_identity(dir, json),
         BoxCommand::Add {
             name,
             recipient,
+            ssh,
             files,
             owner,
-        } => (|| {
-            let tools = tools(app, owner.passphrase_file)?;
-            let report =
-                Checkout::new(owner.repo_dir).box_add(&tools, &name, &recipient, &files)?;
-            report_audit(
-                dir,
-                "box.add",
-                &report,
-                serde_json::json!({ "box": name, "recipient": recipient }),
-            )?;
-            print_report(json, &report)
-        })(),
-        BoxCommand::Remove { name, owner } => (|| {
-            let tools = tools(app, owner.passphrase_file)?;
-            let report = Checkout::new(owner.repo_dir).box_remove(&tools, &name)?;
-            report_audit(
-                dir,
-                "box.remove",
-                &report,
-                serde_json::json!({ "box": name }),
-            )?;
-            print_report(json, &report)
-        })(),
+        } => box_add(app, &name, recipient, ssh, &files, owner, json).await,
+        BoxCommand::Remove { name, owner } => box_remove(app, &name, owner, json).await,
     })
+}
+
+fn cy_error(e: &crate::output::CyError) -> Error {
+    match e.exit {
+        crate::output::EXIT_PENDING => Error::Pending(e.message.clone()),
+        crate::output::EXIT_USAGE => Error::Usage(e.message.clone()),
+        _ => Error::Failed(format!("{} ({})", e.message, e.code)),
+    }
+}
+
+async fn box_add(
+    app: &App,
+    name: &str,
+    recipient: Option<String>,
+    ssh: Option<String>,
+    files: &[String],
+    owner: OwnerArgs,
+    json: bool,
+) -> Result<(), Error> {
+    let dir = app.state_dir.as_path();
+    secrets::check_box(name)?;
+    let tools = tools(app, owner.passphrase_file)?;
+    let (recipient, remote) = match (recipient, &ssh) {
+        (Some(r), None) => (r, None),
+        (None, Some(host)) => {
+            // The box makes its own identity (as `cylinder`) and answers with its recipient.
+            let key = tools.unseal()?;
+            let host_rt = Host::start(app).await.map_err(|e| cy_error(&e))?;
+            let answer = boxes::service(&host_rt).and_then(|b| {
+                boxes::send(app, &b, &key, name, host, Action::Receive(Box::default()))
+            });
+            host_rt.stop().await;
+            let answer = answer.map_err(|e| cy_error(&e))?;
+            let recipient = answer.json["recipient"]
+                .as_str()
+                .ok_or_else(|| Error::Failed(format!("box `{name}` sent no recipient")))?
+                .to_owned();
+            (recipient, Some(answer.json))
+        }
+        _ => {
+            return Err(Error::Usage("pass either --recipient or --ssh".to_owned()));
+        }
+    };
+    let mut report = Checkout::new(owner.repo_dir).box_add(&tools, name, &recipient, files)?;
+    report_audit(
+        dir,
+        "box.add",
+        &report,
+        serde_json::json!({ "box": name, "recipient": recipient, "ssh": ssh }),
+    )?;
+    if let Some(host) = &ssh {
+        let journal = app.journal().map_err(|e| cy_error(&e))?;
+        let app_info = remote
+            .as_ref()
+            .and_then(|r| serde_json::from_value(r["app"].clone()).ok());
+        boxes::put(
+            &journal,
+            &boxes::Entry {
+                name: name.to_owned(),
+                host: host.clone(),
+                recipient: Some(recipient.clone()),
+                app: app_info,
+            },
+            "box.register",
+            app.clock.now_ms(),
+        )
+        .map_err(|e| cy_error(&e))?;
+        report.notes.push(format!(
+            "box `{name}` at `{host}` is registered; give it its own GitHub App with \
+             `cy github setup --box {name} --ssh {host}`"
+        ));
+        report.remote = Some(serde_json::json!({
+            "box": name,
+            "host": host,
+            "recipient": recipient,
+        }));
+    }
+    print_report(json, &report)
+}
+
+async fn box_remove(app: &App, name: &str, owner: OwnerArgs, json: bool) -> Result<(), Error> {
+    let dir = app.state_dir.as_path();
+    secrets::check_box(name)?;
+    let tools = tools(app, owner.passphrase_file)?;
+    let mut report = Checkout::new(owner.repo_dir).box_remove(&tools, name)?;
+    report_audit(
+        dir,
+        "box.remove",
+        &report,
+        serde_json::json!({ "box": name }),
+    )?;
+    let journal = app.journal().map_err(|e| cy_error(&e))?;
+    if let Some(entry) = boxes::get(&journal, name).map_err(|e| cy_error(&e))? {
+        let key = tools.unseal()?;
+        let host_rt = Host::start(app).await.map_err(|e| cy_error(&e))?;
+        let ended = boxes::service(&host_rt).and_then(|b| {
+            boxes::send(
+                app,
+                &b,
+                &key,
+                name,
+                &entry.host,
+                Action::Panic {
+                    reason: format!("box `{name}` removed by the owner"),
+                },
+            )
+        });
+        host_rt.stop().await;
+        let grants = match &ended {
+            Ok(r) => {
+                let n = r.json["ended"].as_array().map_or(0, Vec::len);
+                report
+                    .notes
+                    .push(format!("ended {n} live grant(s) on box `{name}`"));
+                serde_json::json!({ "reached": true, "ended": r.json["ended"], "failed": r.json["failed"] })
+            }
+            Err(e) => {
+                report.notes.push(format!(
+                    "could not end the live grants on box `{name}`: {}; its GitHub tokens \
+                     expire within the hour, deleting its App stops it at once",
+                    e.message
+                ));
+                serde_json::json!({ "reached": false, "error": e.message })
+            }
+        };
+        let delete = entry.app.as_ref().map(|a| {
+            let page = format!(
+                "{}/settings/apps/{}",
+                app.github_config().map_or_else(
+                    |_| "https://github.com".to_owned(),
+                    |c| c.web_url.trim_end_matches('/').to_owned()
+                ),
+                a.slug
+            );
+            report.notes.push(format!(
+                "delete box `{name}`'s own GitHub App `{}` ({}) on {page} (Advanced → Delete \
+                 GitHub App); other boxes keep their Apps",
+                a.slug, a.app_id
+            ));
+            serde_json::json!({ "slug": a.slug, "app_id": a.app_id, "page": page })
+        });
+        let remote = serde_json::json!({
+            "box": name,
+            "host": entry.host,
+            "grants": grants,
+            "delete_at_github": delete.into_iter().collect::<Vec<_>>(),
+        });
+        boxes::forget(&journal, name, &remote).map_err(|e| cy_error(&e))?;
+        report.remote = Some(remote);
+    }
+    print_report(json, &report)
 }
 
 fn box_identity(dir: &Path, json: bool) -> Result<(), Error> {

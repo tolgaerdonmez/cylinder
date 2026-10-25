@@ -35,6 +35,7 @@ use serde::de::DeserializeOwned;
 use crate::clock::{DAY, HOUR, parse_duration};
 use crate::output::CyError;
 use crate::policy::Owner;
+use crate::privileged::PrivConfig;
 
 /// The owner config file name.
 pub const CONFIG_FILE: &str = "cylinder.toml";
@@ -104,6 +105,8 @@ struct Top {
     profiles: BTreeMap<String, Profile>,
     #[serde(default)]
     kernel: Option<KernelConfig>,
+    #[serde(default, rename = "priv")]
+    privileged: PrivConfig,
     // Read by `Owner`.
     #[serde(default)]
     plugins: Option<serde::de::IgnoredAny>,
@@ -138,6 +141,8 @@ pub struct Config {
     pub profiles: BTreeMap<String, Profile>,
     /// `[kernel]`.
     pub kernel: KernelConfig,
+    /// `[priv]`: the privileged interface on a Linux box.
+    pub privileged: PrivConfig,
     /// The owner rule layer from `policy.toml`, with the `[[label]]` entries.
     pub policy: RuleSet,
     /// The kernel, plugin, project and label settings and the owner rules.
@@ -199,6 +204,7 @@ impl Config {
             grants: top.grants,
             profiles: top.profiles,
             kernel: top.kernel.unwrap_or_default(),
+            privileged: top.privileged,
             policy: owner.rules.clone(),
             owner,
         })
@@ -272,13 +278,17 @@ impl Config {
         Self::duration(self.grants.pending_ttl.as_ref(), HOUR, "grants.pending_ttl")
     }
 
-    /// The developer identity: `[identity]`, else git's global `user.name`/`user.email`.
+    /// The developer identity: `[identity]`, else git's global `user.name`/`user.email` (never
+    /// under `cy-priv`, which reads only its own config).
     ///
     /// # Errors
     ///
     /// When neither gives a name and an email.
     pub fn identity(&self) -> Result<(String, String), CyError> {
         let git = |key: &str| -> Option<String> {
+            if crate::privileged::active().is_some() {
+                return None;
+            }
             let out = std::process::Command::new("git")
                 .args(["config", "--global", "--get", key])
                 .output()

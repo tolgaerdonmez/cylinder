@@ -6,6 +6,7 @@
 //! plugin, workspaces, the token cache and the `cy` command line.
 
 pub mod app;
+pub mod boxes;
 pub mod cache;
 pub mod cli;
 pub mod clock;
@@ -21,6 +22,7 @@ pub mod kernel;
 pub mod output;
 pub mod plugins;
 pub mod policy;
+pub mod privileged;
 pub mod project;
 pub mod redact;
 pub mod rootstore;

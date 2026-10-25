@@ -34,6 +34,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
             cmd.env_remove(key);
         }
     }
+    // Under `cy-priv`: a cleared environment, the fixed PATH, a private HOME.
+    crate::privileged::harden(&mut cmd);
     let out = cmd
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_DIR", dir)

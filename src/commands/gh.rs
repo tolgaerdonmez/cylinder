@@ -11,10 +11,9 @@ use std::process::{Command, Stdio};
 
 use crate::app::App;
 use crate::cache;
-use crate::grant::Grant;
-use crate::host::Host;
+use crate::grant::Request;
 use crate::output::{self, CyError, CyResult};
-use crate::redact;
+use crate::redact::{self, Secret};
 
 /// The repository a `gh` invocation targets, if it names one.
 #[must_use]
@@ -79,26 +78,30 @@ pub fn repo_from_cwd() -> Option<String> {
 /// # Errors
 ///
 /// `shim.repo_not_granted` or `shim.ambiguous`.
-pub fn resolve_owner(grant: &Grant, args: &[String], cwd_repo: Option<String>) -> CyResult<String> {
+pub fn resolve_owner(
+    id: &str,
+    request: &Request,
+    args: &[String],
+    cwd_repo: Option<String>,
+) -> CyResult<String> {
     let repo = repo_from_args(args).or(cwd_repo);
     if let Some(repo) = repo {
-        if !grant.request.covers(&repo) {
+        if !request.covers(&repo) {
             return Err(CyError::new(
                 "shim.repo_not_granted",
-                format!("grant `{}` does not cover {repo}", grant.id),
+                format!("grant `{id}` does not cover {repo}"),
             )
             .hint("request a grant for that repository"));
         }
         return Ok(repo.split('/').next().unwrap_or_default().to_owned());
     }
-    let owners = grant.request.owners();
+    let owners = request.owners();
     match owners.len() {
         1 => Ok(owners.into_iter().next().unwrap_or_default()),
         _ => Err(CyError::new(
             "shim.ambiguous",
             format!(
-                "cannot tell which account this gh call is for; grant `{}` covers {}",
-                grant.id,
+                "cannot tell which account this gh call is for; grant `{id}` covers {}",
                 owners.into_iter().collect::<Vec<_>>().join(", ")
             ),
         )
@@ -161,12 +164,78 @@ fn edit_target(args: &[String], gh: &Path, token: &str) -> Option<(String, u64)>
 ///
 /// An inactive grant, an ungranted or ambiguous target, no real `gh`, or a failure naming the
 /// agent on the pull request.
-pub async fn shim(app: &App, grant_id: &str, args: &[String]) -> CyResult<u8> {
-    redact::disable_core_dumps();
+/// What the shim knows of its grant: the job, the request and the token for the call's account.
+struct Job {
+    subject: String,
+    request: Request,
+    token: Secret,
+}
+
+/// The grant as a privileged box's `cy-priv` shows it to the job.
+fn request_from(shown: &serde_json::Value) -> Request {
+    let text = |k: &str| shown[k].as_str().unwrap_or_default().to_owned();
+    Request {
+        capabilities: Vec::new(),
+        repos: shown["repos"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|r| r.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        harness: text("harness"),
+        box_name: text("box"),
+        mode: crate::github::Mode::default(),
+        idle_ttl_ms: 0,
+        max_ttl_ms: 0,
+        parent: None,
+        installations: std::collections::BTreeMap::new(),
+    }
+}
+
+async fn job(app: &App, grant_id: &str, args: &[String]) -> CyResult<Job> {
+    if let Some(client) = app.client() {
+        let shown = client.show(grant_id)?;
+        if shown["state"].as_str() != Some("active") {
+            return Err(CyError::new(
+                "grant.inactive",
+                format!("grant `{grant_id}` is not active"),
+            ));
+        }
+        let request = request_from(&shown);
+        let owner = resolve_owner(grant_id, &request, args, repo_from_cwd())?;
+        let minted = client.mint(grant_id, &owner, None)?;
+        return Ok(Job {
+            subject: shown["subject"].as_str().unwrap_or_default().to_owned(),
+            request,
+            token: minted.token,
+        });
+    }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
-    let owner = resolve_owner(&grant, args, repo_from_cwd())?;
+    let owner = resolve_owner(grant_id, &grant.request, args, repo_from_cwd())?;
     let entry = cache::token(app, &journal, &grant, &owner).await?;
+    Ok(Job {
+        subject: grant.subject,
+        request: grant.request,
+        token: entry.token,
+    })
+}
+
+/// Runs the shim; returns the exit code of the real `gh`.
+///
+/// # Errors
+///
+/// An inactive grant, an ungranted or ambiguous target, no real `gh`, or a failure naming the
+/// agent on the pull request.
+pub async fn shim(app: &App, grant_id: &str, args: &[String]) -> CyResult<u8> {
+    redact::disable_core_dumps();
+    let Job {
+        subject,
+        request,
+        token,
+    } = job(app, grant_id, args).await?;
     let gh = real_gh(app).ok_or_else(|| {
         CyError::new("shim.no_gh", "no real `gh` on PATH").hint("install the GitHub CLI")
     })?;
@@ -179,7 +248,7 @@ pub async fn shim(app: &App, grant_id: &str, args: &[String]) -> CyResult<u8> {
     );
     let mut cmd = Command::new(&gh);
     cmd.args(args)
-        .env("GH_TOKEN", entry.token.expose())
+        .env("GH_TOKEN", token.expose())
         .env_remove("GITHUB_TOKEN")
         .env("GH_PROMPT_DISABLED", "1");
     if !attribute {
@@ -210,7 +279,7 @@ pub async fn shim(app: &App, grant_id: &str, args: &[String]) -> CyResult<u8> {
     let target = if args.get(1).map(String::as_str) == Some("create") {
         pr_url(&captured)
     } else {
-        edit_target(args, &gh, entry.token.expose())
+        edit_target(args, &gh, token.expose())
     };
     let Some((repo, number)) = target else {
         return Err(CyError::new(
@@ -218,22 +287,18 @@ pub async fn shim(app: &App, grant_id: &str, args: &[String]) -> CyResult<u8> {
             "gh succeeded but cylinder could not tell which pull request to name the agent on",
         ));
     };
-    let host = Host::start(app).await?;
-    let github = host.github()?;
-    let agent = format!(
-        "{} ({}, {})",
-        grant.subject, grant.request.harness, grant.request.box_name
-    );
-    github
-        .attribute_pr(
-            &entry.token,
-            &repo,
-            number,
-            &format!("Agent: {agent}"),
-            &format!("agent:{}", grant.subject),
-        )
-        .await?;
-    host.stop().await;
+    let cfg = app.github_config()?;
+    let api = crate::github::api::Api::new(&cfg.api_url, &cfg.web_url);
+    let agent = format!("{subject} ({}, {})", request.harness, request.box_name);
+    crate::github::attribute_pr(
+        &api,
+        &token,
+        &repo,
+        number,
+        &format!("Agent: {agent}"),
+        &format!("agent:{subject}"),
+    )
+    .await?;
     output::errln(&format!("cy: named agent {agent} on {repo}#{number}"));
     Ok(0)
 }
@@ -273,6 +338,11 @@ pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> Cy
     let shim = app.workspace_dir(grant_id).join("bin").join("gh");
     if !command.contains(&shim.display().to_string()) {
         return Err(refused());
+    }
+    if let Some(client) = app.client() {
+        let minted = client.mint(grant_id, owner, None).map_err(|_| refused())?;
+        output::secret_out(&format!("{}\n", minted.token.expose()));
+        return Ok(());
     }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;

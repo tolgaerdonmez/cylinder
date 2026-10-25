@@ -119,12 +119,16 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The stable path workspaces run `cy` by: `[workspace] cy`, else the first `cy` on `PATH`
-/// (outside `/nix/store`) that resolves to this binary, else this binary.
+/// The stable path workspaces run `cy` by: `[workspace] cy`, else (under `cy-priv`) the system
+/// profile's `cy`, else the first `cy` on `PATH` (outside `/nix/store`) that resolves to this
+/// binary, else this binary.
 #[must_use]
 pub fn stable_cy(app: &App) -> PathBuf {
     if let Some(cy) = &app.config.workspace.cy {
         return cy.clone();
+    }
+    if crate::privileged::active().is_some() {
+        return PathBuf::from(crate::privileged::STABLE_CY);
     }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("cy"));
     let real = std::fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
@@ -251,14 +255,22 @@ pub fn env(app: &App, spec: &Spec, cy: &Path) -> Vec<(String, String)> {
     let mut env = vec![
         ("CYLINDER_GRANT".to_owned(), spec.grant.clone()),
         ("CYLINDER_WORKSPACE".to_owned(), dir.display().to_string()),
-        (
-            "CYLINDER_STATE_DIR".to_owned(),
-            app.state_dir.display().to_string(),
-        ),
-        (
-            "CYLINDER_CONFIG_DIR".to_owned(),
-            app.config.dir.display().to_string(),
-        ),
+    ];
+    // On a privileged box the job's `cy` finds `cy-priv` through /etc/cylinder; it has no use
+    // for (and no access to) the state directory.
+    if !app.is_privileged() {
+        env.extend([
+            (
+                "CYLINDER_STATE_DIR".to_owned(),
+                app.state_dir.display().to_string(),
+            ),
+            (
+                "CYLINDER_CONFIG_DIR".to_owned(),
+                app.config.dir.display().to_string(),
+            ),
+        ]);
+    }
+    env.extend([
         (
             "CYLINDER_LEASE_FILE".to_owned(),
             dir.join("lease").display().to_string(),
@@ -266,7 +278,7 @@ pub fn env(app: &App, spec: &Spec, cy: &Path) -> Vec<(String, String)> {
         ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
         ("GH_PROMPT_DISABLED".to_owned(), "1".to_owned()),
         ("GH_NO_UPDATE_NOTIFIER".to_owned(), "1".to_owned()),
-    ];
+    ]);
     let config = git_config(spec, &dir, cy);
     env.push(("GIT_CONFIG_COUNT".to_owned(), config.len().to_string()));
     for (i, (k, v)) in config.into_iter().enumerate() {
@@ -276,12 +288,78 @@ pub fn env(app: &App, spec: &Spec, cy: &Path) -> Vec<(String, String)> {
     env
 }
 
-fn write_exec(path: &Path, text: &str) -> std::io::Result<()> {
-    fsutil::write_atomic(path, text.as_bytes(), 0o700)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+/// File modes of a workspace: private to the owner, or (on a privileged box) readable by the
+/// agents group and writable only by `cylinder`.
+#[derive(Debug, Clone, Copy)]
+struct Modes {
+    dir: u32,
+    file: u32,
+    exec: u32,
+}
+
+impl Modes {
+    fn of(app: &App) -> Self {
+        if app.is_privileged() {
+            Self {
+                dir: 0o750,
+                file: 0o640,
+                exec: 0o750,
+            }
+        } else {
+            Self {
+                dir: 0o700,
+                file: 0o600,
+                exec: 0o700,
+            }
+        }
+    }
+}
+
+fn write_mode(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
+    fsutil::write_atomic(path, text.as_bytes(), mode)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+/// Requires `root` to be a real directory (not a symlink), creating it (`0750`) when missing.
+///
+/// # Errors
+///
+/// `priv.symlink` when it is anything but a directory, or a filesystem error.
+pub fn real_root(root: &Path) -> CyResult<()> {
+    let io = |e: std::io::Error| CyError::new("workspace.io", format!("{}: {e}", root.display()));
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(CyError::new(
+            "priv.symlink",
+            format!(
+                "{} is not a directory (a symlink is refused)",
+                root.display()
+            ),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o750)
+                .create(root)
+                .map_err(io)?;
+            real_root(root)
+        }
+        Err(e) => Err(io(e)),
+    }
+}
+
+/// Creates the new directory `dir` with `mode` (never an existing one, never through a link).
+fn new_dir(dir: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new().mode(mode).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
 }
 
 /// Builds the workspace for `spec` with the job's `lease`. Returns its directory.
+///
+/// On a privileged box the root must be a real directory and the workspace must not exist yet;
+/// nothing is created through a symlink.
 ///
 /// # Errors
 ///
@@ -289,13 +367,24 @@ fn write_exec(path: &Path, text: &str) -> std::io::Result<()> {
 pub fn create(app: &App, spec: &Spec, lease: &str) -> CyResult<PathBuf> {
     let dir = app.workspace_dir(&spec.grant);
     let cy = stable_cy(app);
+    let modes = Modes::of(app);
     let io = |e: std::io::Error| CyError::new("workspace.io", format!("{}: {e}", dir.display()));
-    if let Some(root) = dir.parent() {
-        fsutil::private_dir(root).map_err(io)?;
+    if app.is_privileged() {
+        let root = dir
+            .parent()
+            .ok_or_else(|| CyError::internal("workspace has no root"))?;
+        real_root(root)?;
+        new_dir(&dir, modes.dir).map_err(io)?;
+        new_dir(&dir.join("bin"), modes.dir).map_err(io)?;
+        new_dir(&dir.join("hooks"), modes.dir).map_err(io)?;
+    } else {
+        if let Some(root) = dir.parent() {
+            fsutil::private_dir(root).map_err(io)?;
+        }
+        fsutil::private_dir(&dir).map_err(io)?;
+        fsutil::private_dir(&dir.join("bin")).map_err(io)?;
+        fsutil::private_dir(&dir.join("hooks")).map_err(io)?;
     }
-    fsutil::private_dir(&dir).map_err(io)?;
-    fsutil::private_dir(&dir.join("bin")).map_err(io)?;
-    fsutil::private_dir(&dir.join("hooks")).map_err(io)?;
     let mut text = format!(
         "# cylinder workspace for grant {} - paths and settings only, no secrets.\n",
         spec.grant
@@ -308,9 +397,9 @@ pub fn create(app: &App, spec: &Spec, lease: &str) -> CyResult<PathBuf> {
         "export PATH={}:\"$PATH\"",
         sh_quote(&dir.join("bin").display().to_string())
     );
-    fsutil::write_atomic(&dir.join("env"), text.as_bytes(), 0o600).map_err(io)?;
-    fsutil::write_atomic(&dir.join("lease"), lease.as_bytes(), 0o600).map_err(io)?;
-    write_exec(
+    write_mode(&dir.join("env"), &text, modes.file).map_err(io)?;
+    write_mode(&dir.join("lease"), lease, modes.file).map_err(io)?;
+    write_mode(
         &dir.join("bin").join("gh"),
         &format!(
             "#!/bin/sh\n# cylinder gh shim for grant {}\nexec {} gh-shim --grant {} -- \"$@\"\n",
@@ -318,10 +407,16 @@ pub fn create(app: &App, spec: &Spec, lease: &str) -> CyResult<PathBuf> {
             sh_quote(&cy.display().to_string()),
             sh_quote(&spec.grant)
         ),
+        modes.exec,
     )
     .map_err(io)?;
     for name in HOOKS {
-        write_exec(&dir.join("hooks").join(name), &hook_script(name, spec, &cy)).map_err(io)?;
+        write_mode(
+            &dir.join("hooks").join(name),
+            &hook_script(name, spec, &cy),
+            modes.exec,
+        )
+        .map_err(io)?;
     }
     Ok(dir)
 }

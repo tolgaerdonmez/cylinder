@@ -581,7 +581,9 @@ pub fn verify_signature(
     std::fs::write(&scratch, lines).map_err(|e| io(&scratch, &e))?;
     let mut found = None;
     for publisher in publishers.keys() {
-        let child = Command::new("ssh-keygen")
+        let mut cmd = Command::new("ssh-keygen");
+        crate::privileged::harden(&mut cmd);
+        let child = cmd
             .args(["-Y", "verify", "-f"])
             .arg(&scratch)
             .args(["-I", publisher, "-n", NAMESPACE, "-s"])
