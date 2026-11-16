@@ -1,18 +1,30 @@
-//! `cy run --grant <id> [--end-on-exit] -- <cmd>` (L-7, W-2).
+//! `cy run --grant <id> [--end-on-exit] -- <cmd>` (L-7, W-2, secret-delivery).
 //!
-//! Runs the command with the grant's workspace environment (paths and settings, no secrets) and
-//! waits for it - an event, not a poll. With `--end-on-exit` the wrapper holds the grant's run
-//! lock while the command runs and ends the grant as soon as the command exits, however it
-//! exits. If the wrapper itself is killed, the kernel drops the lock with it and the next
-//! non-hot `cy` call (or the boot-time `cy gc`) ends the grant.
+//! Runs the command with the grant's workspace environment (paths and settings) and waits for
+//! it - an event, not a poll. When the grant carries `secret:` keys, they are read through the
+//! `secrets` service first and handed to the command as `0400` files under
+//! `$CYLINDER_SECRETS_DIR` or as the variables the grant's profile names (see
+//! [`crate::delivery`]); the directory is removed as soon as the command exits. With
+//! `--end-on-exit` the wrapper holds the grant's run lock while the command runs and ends the
+//! grant as soon as the command exits, however it exits. If the wrapper itself is killed, the
+//! kernel drops the lock with it and the next non-hot `cy` call (or the boot-time `cy gc`) ends
+//! the grant, which removes its workspace and any secrets left in it.
 
+use std::collections::BTreeMap;
 use std::os::unix::process::ExitStatusExt as _;
 
+use cylinder_core::{Cause, Journal};
+use serde_json::json;
+
 use crate::app::App;
+use crate::delivery;
 use crate::fsutil;
-use crate::grant::{self, Grant};
+use crate::grant::{self, Grant, KERNEL};
 use crate::host::Host;
+use crate::kernel::Capability;
 use crate::output::{self, CyError, CyResult};
+use crate::project::ProjectId;
+use crate::secrets::SecretSet;
 use crate::workspace;
 
 /// The environment `cy run` gives its child, on top of the inherited one.
@@ -44,11 +56,123 @@ pub fn child_env(app: &App, grant: &Grant) -> CyResult<Vec<(String, String)>> {
     Ok(env)
 }
 
+/// The grant's secrets for one run: the files' directory (removed when dropped) and the values
+/// handed over as variables.
+#[derive(Default)]
+struct Delivered {
+    dir: Option<delivery::Dir>,
+    sets: Vec<SecretSet>,
+    /// `(variable, index into sets, file, key)`.
+    vars: Vec<(String, usize, String, String)>,
+}
+
+impl Delivered {
+    fn apply(&self, cmd: &mut tokio::process::Command) {
+        if let Some(dir) = &self.dir {
+            cmd.env(delivery::ENV_DIR, dir.path());
+        }
+        for (name, set, file, key) in &self.vars {
+            if let Some(value) = self.sets[*set].get(file, key) {
+                cmd.env(name, value.expose());
+            }
+        }
+    }
+}
+
+fn secrets_error(message: String) -> CyError {
+    CyError::new("run.secrets", message).hint(
+        "`cy secret verify --project <owner/repo>` checks the signed manifest; the command was \
+         not started",
+    )
+}
+
+/// Reads the grant's secret keys and writes the file-delivered ones. Nothing is written unless
+/// every key was read.
+async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delivered> {
+    let refs = delivery::refs(&grant.request.parsed())?;
+    let workspace = app.workspace_dir(&grant.id);
+    // A directory left by a killed wrapper never survives into the next run.
+    delivery::wipe(&workspace)?;
+    if refs.is_empty() {
+        return Ok(Delivered::default());
+    }
+    let mut by_project: BTreeMap<ProjectId, Vec<Capability>> = BTreeMap::new();
+    for (cap, r) in &refs {
+        by_project
+            .entry(r.project.clone())
+            .or_default()
+            .push(cap.clone());
+    }
+    let host = Host::start(app).await?;
+    let read = async {
+        let service = host
+            .secrets()
+            .ok_or_else(|| secrets_error("no plugin provides `secrets`".to_owned()))?;
+        let mut sets = Vec::new();
+        for (project, caps) in &by_project {
+            let set = service
+                .read(project, caps)
+                .await
+                .map_err(|e| secrets_error(format!("cannot read the grant's secrets: {e}")))?;
+            sets.push(set);
+        }
+        Ok::<_, CyError>(sets)
+    }
+    .await;
+    host.stop().await;
+    let mut out = Delivered {
+        sets: read?,
+        ..Delivered::default()
+    };
+    let vars: BTreeMap<&str, &str> = grant
+        .request
+        .secret_env
+        .iter()
+        .map(|(name, key)| (key.as_str(), name.as_str()))
+        .collect();
+    let mut audit = Vec::new();
+    for (_, r) in &refs {
+        let resource = delivery::resource(r);
+        let set = out
+            .sets
+            .iter()
+            .position(|s| s.project == r.project)
+            .ok_or_else(|| secrets_error(format!("`{resource}` was not read")))?;
+        let commit = out.sets[set].commit.clone();
+        let value = out.sets[set]
+            .get(&r.file, &r.key)
+            .ok_or_else(|| secrets_error(format!("`{resource}` was not returned")))?;
+        let how = if let Some(name) = vars.get(resource.as_str()) {
+            out.vars
+                .push(((*name).to_owned(), set, r.file.clone(), r.key.clone()));
+            (*name).to_owned()
+        } else {
+            let dir = match &out.dir {
+                Some(dir) => dir,
+                None => out.dir.insert(delivery::Dir::create(&workspace)?),
+            };
+            dir.write(r, value.expose().as_bytes())?;
+            "file".to_owned()
+        };
+        audit.push(json!({ "key": resource, "as": how, "commit": commit }));
+    }
+    journal.store().write(|tx| {
+        tx.audit(
+            &Cause::new(KERNEL),
+            "grant.secrets.delivered",
+            &grant.id,
+            &json!({ "keys": audit }),
+        )
+    })?;
+    Ok(out)
+}
+
 /// Runs the command; returns its exit code (128 + signal when it was killed).
 ///
 /// # Errors
 ///
-/// An inactive grant, a busy run lock, or a command that cannot start.
+/// An inactive grant, a busy run lock, a granted secret that cannot be read or written, or a
+/// command that cannot start.
 pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) -> CyResult<u8> {
     let (program, rest) = argv
         .split_first()
@@ -63,6 +187,8 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
             format!("another `cy run` holds grant `{grant_id}`"),
         ));
     };
+    // Before anything changes the grant: a secret that cannot be delivered starts nothing.
+    let mut delivered = deliver(app, &journal, &grant).await?;
     // Starting a worker is a privileged call: it slides the grant.
     grant::slide(&journal, &grant, app.clock.now_ms())?;
     if end_on_exit {
@@ -74,9 +200,13 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .envs(env);
+    delivered.apply(&mut cmd);
     let mut child = cmd
         .spawn()
         .map_err(|e| CyError::new("run.spawn", format!("{program}: {e}")))?;
+    // The child has its copy; cylinder's values are wiped now (the files stay until it exits).
+    drop(cmd);
+    delivered.sets.clear();
     let pid = child.id();
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(CyError::internal)?;
@@ -101,6 +231,7 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
             _ = hangup.recv() => forward(rustix::process::Signal::HUP),
         }
     };
+    drop(delivered);
     let code = status
         .code()
         .map(|c| u8::try_from(c).unwrap_or(1))

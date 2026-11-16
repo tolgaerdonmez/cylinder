@@ -293,7 +293,10 @@ pub fn orchestrator() -> RuleSet {
         ("github:*#administration=*", Deny),
         ("k8s:*#view", Auto),
         ("k8s:*#cluster-admin", Strong),
-        ("secret:agent/*#read", Auto),
+        // Files under `agent` in any project (`<owner>/<repo>/agent/…/<key>`); a deeper
+        // `…/<x>/agent/…` file is more specific and stays `word`, like every other secret.
+        ("secret:*/*/agent/*#read", Auto),
+        ("secret:*/*/*/agent/*#read", Word),
         ("secret:*#read", Word),
         ("deploy:*#*", Strong),
         ("hetzner:*#write", Strong),
