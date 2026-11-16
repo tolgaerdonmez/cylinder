@@ -256,13 +256,17 @@ enum K8sCommand {
         /// The cluster name.
         cluster: String,
     },
-    /// Mint a short view token and write a view-only kubeconfig (`k8s:<cluster>#view`).
+    /// Mint a short token and write a kubeconfig: view-only (`k8s:<cluster>#view`), or a named
+    /// role declared under `[plugins.k8s.config.roles]` (`k8s:<cluster>#<role>`).
     Kubeconfig {
         /// The cluster name.
         cluster: String,
         /// The kubeconfig file to write (mode 0600).
         #[arg(long)]
         out: PathBuf,
+        /// A declared role; default `view`.
+        #[arg(long)]
+        role: Option<String>,
         /// Token lifetime in seconds (600 to 3600; default the maximum).
         #[arg(long)]
         duration_secs: Option<u32>,
@@ -547,8 +551,16 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
                 K8sCommand::Kubeconfig {
                     cluster,
                     out,
+                    role,
                     duration_secs,
-                } => (cluster, K8sAction::Kubeconfig { out, duration_secs }),
+                } => (
+                    cluster,
+                    K8sAction::Kubeconfig {
+                        out,
+                        role,
+                        duration_secs,
+                    },
+                ),
             };
             redact::disable_core_dumps();
             commands::k8s::k8s(app, &cluster, action).await

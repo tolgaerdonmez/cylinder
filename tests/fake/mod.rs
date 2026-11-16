@@ -77,8 +77,8 @@ fn script(path: &Path, body: &str) {
 ///
 /// - `config view` prints the kubeconfig file it was given;
 /// - `create -f -` (a rules review) prints `rules.<token>.<namespace>` or `rules.<token>`;
-/// - `create token` prints a token request with the content of `viewtoken` when `mint.<token>`
-///   exists, else fails as forbidden.
+/// - `create token <account>` prints a token request with the content of `token.<account>` (else
+///   `viewtoken`) when `mint.<token>` exists, else fails as forbidden.
 ///
 /// Every call appends its arguments to `kubectl.log` and its environment to `kubectl.env`.
 pub fn kubectl(fix: &Path) -> PathBuf {
@@ -103,7 +103,11 @@ tok=$(sed -n 's/.*"token": *"\([^"]*\)".*/\1/p' "$kc" | head -n 1)
 case " $* " in
   *" create token "*)
     if [ -f "$FIX/mint.$tok" ]; then
-      printf '{{"status":{{"token":"%s","expirationTimestamp":"2026-10-19T05:00:00Z"}}}}' "$(cat "$FIX/viewtoken")"
+      sa=""; prev=""
+      for a in "$@"; do [ "$prev" = token ] && sa="$a"; prev="$a"; done
+      minted="$FIX/viewtoken"
+      [ -f "$FIX/token.$sa" ] && minted="$FIX/token.$sa"
+      printf '{{"status":{{"token":"%s","expirationTimestamp":"2026-10-19T05:00:00Z"}}}}' "$(cat "$minted")"
       exit 0
     fi
     echo 'error: failed to create token: forbidden' >&2; exit 1;;
