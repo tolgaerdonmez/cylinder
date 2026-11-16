@@ -31,7 +31,7 @@
 
 ### D4: Directory and files
 
-- **Choice**: `delivery::prepare(workspace)`: `remove_dir_all(<ws>/secrets)` (ignore `NotFound`), `fsutil::private_dir`, then on Linux `rustix::fs::statfs` and require `f_type` `TMPFS_MAGIC` (`0x0102_1994`) or `RAMFS_MAGIC` (`0x8584_58f6`); else `run.secrets_disk` naming the hex type with the hint "put workspaces on tmpfs: set XDG_RUNTIME_DIR, CYLINDER_WORKSPACE_DIR or [workspace] root". Files: parents created with `private_dir`, file opened `create_new` with mode `0o400`, `write_all`, `sync_all`. The directory is created only when at least one key is file-delivered.
+- **Choice**: `delivery::Dir::create(workspace)`: `remove_dir_all(<ws>/secrets)` (ignore `NotFound`), `fsutil::private_dir`, then `rustix::fs::statfs` (read on every platform so the code is compiled and run everywhere) and, on Linux, require `f_type` `TMPFS_MAGIC` (`0x0102_1994`) or `RAMFS_MAGIC` (`0x8584_58f6`); else `run.secrets_disk` naming the hex type with the hint "put workspaces on tmpfs: set XDG_RUNTIME_DIR, CYLINDER_WORKSPACE_DIR or [workspace] root". Files: parents created with `private_dir`, file opened `create_new` with mode `0o400`, `write_all`, `sync_all`. The directory is created only when at least one key is file-delivered.
 - **Rationale**: Files by default; tmpfs on Linux.
 
 ### D5: Child environment and cleanup

@@ -212,13 +212,21 @@ impl Drop for Dir {
     }
 }
 
-/// Refuses a directory that is not memory-backed (`tmpfs` or `ramfs`).
-#[cfg(target_os = "linux")]
-fn memory_backed(dir: &Path) -> CyResult<()> {
+/// Whether a Linux `statfs` filesystem type is `tmpfs` or `ramfs`.
+#[must_use]
+pub fn is_memory_fs(kind: u32) -> bool {
     const TMPFS: u32 = 0x0102_1994;
     const RAMFS: u32 = 0x8584_58f6;
+    kind == TMPFS || kind == RAMFS
+}
+
+/// On Linux, refuses a directory that is not memory-backed (`tmpfs` or `ramfs`). macOS has no
+/// `tmpfs` for unprivileged users: there the directory stays in the workspace root (`$TMPDIR`),
+/// with the platform's advisory separation. The filesystem is read on every platform, so this
+/// code is compiled and run everywhere.
+fn memory_backed(dir: &Path) -> CyResult<()> {
     let fs = rustix::fs::statfs(dir).map_err(|e| io(dir)(e.into()))?;
-    // `f_type` is a signed or unsigned word depending on the architecture; the magic numbers
+    // `f_type` is a signed or unsigned word depending on the platform; the Linux magic numbers
     // fit in 32 bits, so its low 32 bits identify the filesystem.
     #[allow(
         clippy::cast_possible_truncation,
@@ -226,27 +234,20 @@ fn memory_backed(dir: &Path) -> CyResult<()> {
         clippy::unnecessary_cast
     )]
     let kind = fs.f_type as u32;
-    if kind == TMPFS || kind == RAMFS {
-        Ok(())
-    } else {
-        Err(CyError::new(
-            "run.secrets_disk",
-            format!(
-                "refusing to write secret files to {}: it is not on tmpfs (filesystem type \
-                 {kind:#x})",
-                dir.display()
-            ),
-        )
-        .hint("put workspaces on tmpfs: set XDG_RUNTIME_DIR, CYLINDER_WORKSPACE_DIR or [workspace] root"))
+    if !cfg!(target_os = "linux") || is_memory_fs(kind) {
+        return Ok(());
     }
-}
-
-/// macOS has no `tmpfs` for unprivileged users; the directory stays in the workspace root
-/// (`$TMPDIR`), with the platform's advisory separation.
-#[cfg(not(target_os = "linux"))]
-#[allow(clippy::unnecessary_wraps)]
-fn memory_backed(_dir: &Path) -> CyResult<()> {
-    Ok(())
+    Err(CyError::new(
+        "run.secrets_disk",
+        format!(
+            "refusing to write secret files to {}: it is not on tmpfs (filesystem type \
+             {kind:#x})",
+            dir.display()
+        ),
+    )
+    .hint(
+        "put workspaces on tmpfs: set XDG_RUNTIME_DIR, CYLINDER_WORKSPACE_DIR or [workspace] root",
+    ))
 }
 
 #[cfg(test)]
@@ -305,6 +306,14 @@ mod tests {
                 .unwrap_err()
                 .contains("reserved")
         );
+    }
+
+    #[test]
+    fn memory_filesystems() {
+        assert!(is_memory_fs(0x0102_1994), "tmpfs");
+        assert!(is_memory_fs(0x8584_58f6), "ramfs");
+        assert!(!is_memory_fs(0xef53), "ext4");
+        assert!(!is_memory_fs(0x9123_683e), "btrfs");
     }
 
     #[test]
