@@ -90,10 +90,12 @@ None - no table changes; role mints add audit rows.
   - `role_without_a_rule_is_pending` → No rule for the role.
   - `view_is_unchanged_with_roles_declared` → View with roles declared.
   - The existing V7 tests stay green → View unchanged.
+- `tests/k8s_apiserver.rs` `roles_against_a_real_api_server` (real etcd and `kube-apiserver`, skipped without `CYLINDER_TEST_KUBE_BIN`; needs no controller manager, so the kubebuilder envtest binaries work on macOS): the applied manifest lets the minter mint exactly `agent-viewer` and the role's account, import verifies the role, the role kubeconfig can create and delete pods, read logs, port-forward and create jobs in its namespace but cannot read Secrets, exec, create deployments or act in other namespaces, and after the role's account is bound to more, `cy k8s check` and the next mint refuse → Role manifest, Roles verified by the cluster, Role kubeconfig, Minted role tokens verified before writing.
 
 ## Verification
 
 - `cargo fmt --check` → no diff.
 - `cargo clippy --all-targets -- -D warnings` → no warnings.
 - `cargo test` → all pass; `tests/k8s_apiserver.rs` still skipped without `CYLINDER_TEST_KUBE_BIN`.
+- `CYLINDER_TEST_KUBE_BIN=$(setup-envtest use -p path) cargo test --test k8s_apiserver roles_against_a_real_api_server` → passes against a real API server.
 - `npx -y @fission-ai/openspec@1.14.3 validate k8s-roles --strict` → valid.

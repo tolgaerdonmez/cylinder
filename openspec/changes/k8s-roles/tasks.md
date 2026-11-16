@@ -20,6 +20,10 @@
 
 - [x] 5.1 Document roles and the pod-creation caveat in `README.md`
 
-## 6. Integration checks
+## 6. Real API server
 
-- [x] 6.1 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `openspec validate k8s-roles --strict`; verify all pass
+- [x] 6.1 Add `roles_against_a_real_api_server` to `tests/k8s_apiserver.rs` (controller manager optional); verify it passes with the envtest `etcd` and `kube-apiserver`
+
+## 7. Integration checks
+
+- [x] 7.1 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` and `openspec validate k8s-roles --strict`; verify all pass
