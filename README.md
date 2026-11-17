@@ -85,6 +85,8 @@ A grant is `active`, `pending` (exit 3) or `denied` (exit 4).
 Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim; no token is ever in the environment.
 In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
 
+In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation; the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
+
 Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
 

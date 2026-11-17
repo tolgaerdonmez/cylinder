@@ -176,10 +176,18 @@ async fn mint(app: &App, grant: &Grant, owner: &str) -> CyResult<Entry> {
                     o.eq_ignore_ascii_case(owner).then(|| name.to_owned())
                 })
                 .collect();
-            let perms = permissions(&grant.request.parsed());
+            let capabilities: Vec<_> = grant
+                .request
+                .parsed()
+                .into_iter()
+                .filter(|c| c.provider() == "github" && c.account().eq_ignore_ascii_case(owner))
+                .collect();
+            let organization = capabilities.iter().any(|c| !c.resource().contains('/'));
+            let repos = (!organization).then_some(repos.as_slice());
+            let perms = permissions(&capabilities);
             let fiber = grant.fiber_id.clone().unwrap_or_default();
             let (token, expires_at) = github
-                .mint_installation(&cause, &fiber, &installation, &repos, &perms)
+                .mint_installation(&cause, &fiber, &installation, repos, &perms)
                 .await?;
             Entry {
                 token,
