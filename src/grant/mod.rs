@@ -106,13 +106,30 @@ pub struct Request {
 }
 
 impl Request {
-    /// The owners of the requested repositories.
+    /// The owners of the requested repositories and GitHub capabilities.
     #[must_use]
     pub fn owners(&self) -> BTreeSet<String> {
-        self.repos
+        let mut owners = BTreeSet::new();
+        let capabilities = self.parsed();
+        let candidates = self
+            .repos
             .iter()
             .filter_map(|r| r.split_once('/').map(|(o, _)| o.to_owned()))
-            .collect()
+            .chain(
+                capabilities
+                    .iter()
+                    .filter(|c| c.provider() == "github")
+                    .map(|c| c.account().to_owned()),
+            );
+        for owner in candidates {
+            if !owners
+                .iter()
+                .any(|o: &String| o.eq_ignore_ascii_case(&owner))
+            {
+                owners.insert(owner);
+            }
+        }
+        owners
     }
 
     /// Whether `owner/name` is one of the grant's repositories (case-insensitive, like GitHub).
@@ -695,15 +712,22 @@ async fn issue(app: &App, host: &Host, grant: Grant) -> CyResult<Grant> {
 async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
     let cause = Cause::new(KERNEL);
     let spec = spec(app, grant)?;
-    // Coverage and allowlist, per repository (H-1). A grant without repositories (secrets
-    // only, say) needs no GitHub App.
+    // Check every repository's coverage, then resolve any remaining organization owners.
+    // Grants without GitHub capabilities or repositories need no GitHub App.
     let mut installations = BTreeMap::new();
-    if !grant.request.repos.is_empty() {
+    let owners = grant.request.owners();
+    if !owners.is_empty() {
         let github = host.github()?;
         for repo in &grant.request.repos {
             let (owner, name) = repo.split_once('/').unwrap_or_default();
             let inst = github.installation_for(owner, name).await?;
             installations.insert(owner.to_owned(), inst);
+        }
+        for owner in owners {
+            if !installations.keys().any(|o| o.eq_ignore_ascii_case(&owner)) {
+                let inst = github.installation_for_org(&owner).await?;
+                installations.insert(owner, inst);
+            }
         }
         if grant.request.mode == Mode::User {
             github.user_token(&cause).await?;
@@ -1080,4 +1104,25 @@ pub fn list_report(app: &App) -> CyResult<Report> {
             .join("\n")
     };
     Ok(Report::ok(json!({ "grants": items }), text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Request;
+    use serde_json::json;
+
+    #[test]
+    fn owners_include_github_organizations_and_deduplicate_case() {
+        let request: Request = serde_json::from_value(json!({
+            "capabilities": ["github:ACME#organization-self-hosted-runners=write", "github:other#members=read", "secret:hidden/repo/agent/key#read", "k8s:cluster#view"],
+            "repos": ["acme/app", "Acme/lib"],
+            "harness": "agent", "box": "mac", "mode": "app-bot",
+            "idle_ttl_ms": 1000, "max_ttl_ms": 1000, "parent": null,
+        })).unwrap();
+        assert_eq!(
+            request.owners().into_iter().collect::<Vec<_>>(),
+            ["acme", "other"]
+        );
+        assert!(!request.covers("acme/ungranted"));
+    }
 }
