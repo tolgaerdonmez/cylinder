@@ -100,6 +100,9 @@ pub struct Request {
     /// Installations per owner, filled when issued.
     #[serde(default)]
     pub installations: BTreeMap<String, Installation>,
+    /// Secret keys `cy run` hands over as variables: name → `<owner>/<repo>/<file>/<key>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_env: BTreeMap<String, String>,
 }
 
 impl Request {
@@ -203,6 +206,7 @@ fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, String)> {
                 max_ttl_ms: 0,
                 parent: None,
                 installations: BTreeMap::new(),
+                secret_env: BTreeMap::new(),
             },
             verdict: serde_json::from_value(Value::String(verdict)).unwrap_or(Verdict::Deny),
             summary: r.get(7)?,
@@ -535,6 +539,13 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         verdict = verdict.stricter(d.verdict);
         canonical.push(d.capability.unwrap_or_else(|| c.clone()));
     }
+    if let Err(e) = crate::delivery::check_env(&profile.secret_env, &canonical) {
+        host.stop().await;
+        return Err(usage(
+            "grant.bad_secret_env",
+            format!("profile `{}`: {e}", new.profile),
+        ));
+    }
     let parsed: Vec<Capability> = canonical
         .iter()
         .filter_map(|c| Capability::parse(c).ok())
@@ -551,6 +562,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         max_ttl_ms: max_ttl,
         parent,
         installations: BTreeMap::new(),
+        secret_env: profile.secret_env.clone(),
     };
     let now = app.clock.now_ms();
     let id = format!("g_{}", fsutil::random_hex(8));
@@ -682,17 +694,20 @@ async fn issue(app: &App, host: &Host, grant: Grant) -> CyResult<Grant> {
 
 async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
     let cause = Cause::new(KERNEL);
-    let github = host.github()?;
     let spec = spec(app, grant)?;
-    // Coverage and allowlist, per repository (H-1).
+    // Coverage and allowlist, per repository (H-1). A grant without repositories (secrets
+    // only, say) needs no GitHub App.
     let mut installations = BTreeMap::new();
-    for repo in &grant.request.repos {
-        let (owner, name) = repo.split_once('/').unwrap_or_default();
-        let inst = github.installation_for(owner, name).await?;
-        installations.insert(owner.to_owned(), inst);
-    }
-    if grant.request.mode == Mode::User {
-        github.user_token(&cause).await?;
+    if !grant.request.repos.is_empty() {
+        let github = host.github()?;
+        for repo in &grant.request.repos {
+            let (owner, name) = repo.split_once('/').unwrap_or_default();
+            let inst = github.installation_for(owner, name).await?;
+            installations.insert(owner.to_owned(), inst);
+        }
+        if grant.request.mode == Mode::User {
+            github.user_token(&cause).await?;
+        }
     }
     let now = app.clock.now_ms();
     let max_expires = now + grant.request.max_ttl_ms;

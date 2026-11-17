@@ -2,7 +2,9 @@
 //!
 //! Runs only when `CYLINDER_TEST_KUBE_BIN` names a directory with `etcd`, `kube-apiserver` and
 //! `kube-controller-manager` (optionally `kubectl`; otherwise `kubectl` from `PATH`); `openssl`
-//! must be on `PATH`. Otherwise it reports itself skipped, so the nix sandbox build passes.
+//! must be on `PATH`. Otherwise it reports itself skipped, so the nix sandbox build passes. The
+//! named-role test needs no controller manager, so it also runs with the kubebuilder envtest
+//! binaries (`setup-envtest use -p path`), which exist for macOS.
 //! Every `kubectl` call uses an explicit kubeconfig and a private home: the owner's `~/.kube` is
 //! never touched.
 
@@ -106,7 +108,9 @@ impl Cluster {
         path
     }
 
-    fn start(bin: &Path) -> Self {
+    /// Starts a cluster; with `aggregate` also the controller manager that fills in aggregated
+    /// cluster roles such as `view`.
+    fn start(bin: &Path, aggregate: bool) -> Self {
         let dir = tempfile::tempdir().unwrap().keep();
         let kubectl = if bin.join("kubectl").exists() {
             bin.join("kubectl")
@@ -132,6 +136,9 @@ impl Cluster {
         cluster.wait(deadline, &["get", "--raw", "/readyz"], |out| {
             out.trim() == "ok"
         });
+        if !aggregate {
+            return cluster;
+        }
         // `view` is an aggregated cluster role: only the controller manager fills in its rules.
         let manager = Command::new(bin.join("kube-controller-manager"))
             .arg(format!("--kubeconfig={}", cluster.admin.display()))
@@ -425,7 +432,7 @@ fn minter_against_a_real_api_server() {
         );
         return;
     };
-    let cluster = Cluster::start(&bin);
+    let cluster = Cluster::start(&bin, true);
     let home = Home::new();
     home.configure(
         &format!(
@@ -442,6 +449,181 @@ fn minter_against_a_real_api_server() {
     for out in &outputs {
         assert!(!out.contains(&minter_token), "minter token in output");
         assert!(!out.contains(&view_token), "view token in output");
+    }
+    let dir = cluster.dir.clone();
+    drop(cluster);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const ROLE: &str = r#"
+[plugins.k8s.config.roles.operator]
+namespace = "work"
+rules = [
+  { api_groups = [""], resources = ["pods"], verbs = ["get", "list", "watch", "create", "delete"] },
+  { api_groups = [""], resources = ["pods/log"], verbs = ["get"] },
+  { api_groups = [""], resources = ["pods/portforward"], verbs = ["create"] },
+  { api_groups = ["batch"], resources = ["jobs"], verbs = ["get", "list", "create", "delete"] },
+]
+"#;
+
+/// The applied minter can mint exactly the viewer and the role's account.
+fn assert_minter_mints_viewer_and_role(cluster: &Cluster, minter: &Path) {
+    let (ok, table) = cluster.kubectl(minter, &["auth", "can-i", "--list", "-n", "cylinder"], None);
+    assert!(ok, "{table}");
+    // The API server reports one rule per resource name.
+    let mut beyond: Vec<_> = can_i_rows(&table)
+        .into_iter()
+        .filter(|(r, _, _)| !BASELINE.contains(&r.as_str()))
+        .collect();
+    beyond.sort();
+    let row = |name: &str| {
+        (
+            "serviceaccounts/token".to_owned(),
+            format!("[{name}]"),
+            "[create]".to_owned(),
+        )
+    };
+    assert_eq!(
+        beyond,
+        [row("agent-operator"), row("agent-viewer")],
+        "{table}"
+    );
+}
+
+/// The role kubeconfig can run pods, read logs, port-forward and run jobs in `work`, and nothing
+/// else.
+fn assert_role_reach(cluster: &Cluster, file: &Path) {
+    let can = |args: &[&str]| {
+        let mut all = vec!["auth", "can-i"];
+        all.extend_from_slice(args);
+        let (_, out) = cluster.kubectl(file, &all, None);
+        out.trim().to_owned()
+    };
+    for yes in [
+        &["create", "pods", "-n", "work"][..],
+        &["delete", "pods", "-n", "work"][..],
+        &["get", "pods", "--subresource=log", "-n", "work"][..],
+        &["create", "pods", "--subresource=portforward", "-n", "work"][..],
+        &["create", "jobs.batch", "-n", "work"][..],
+    ] {
+        assert_eq!(can(yes), "yes", "{yes:?}");
+    }
+    for no in [
+        &["get", "secrets", "-n", "work"][..],
+        &["create", "pods", "--subresource=exec", "-n", "work"][..],
+        &["create", "deployments.apps", "-n", "work"][..],
+        &["create", "pods", "-n", "default"][..],
+        &["get", "pods", "-n", "kube-system"][..],
+    ] {
+        assert_eq!(can(no), "no", "{no:?}");
+    }
+}
+
+/// Binds the role's account to more than it declares, behind cylinder's back.
+fn widen_role(cluster: &Cluster) {
+    for args in [
+        &[
+            "-n",
+            "work",
+            "create",
+            "role",
+            "widen",
+            "--verb=get",
+            "--resource=configmaps",
+        ][..],
+        &[
+            "-n",
+            "work",
+            "create",
+            "rolebinding",
+            "widen",
+            "--role=widen",
+            "--serviceaccount=cylinder:agent-operator",
+        ][..],
+    ] {
+        let (ok, out) = cluster.kubectl(&cluster.admin, args, None);
+        assert!(ok, "{out}");
+    }
+}
+
+/// k8s-roles: a declared role is applied from the manifest, verified by the real authorizer at
+/// import and at every mint, and refused once its binding is widened.
+#[test]
+fn roles_against_a_real_api_server() {
+    let Some(bin) = std::env::var_os("CYLINDER_TEST_KUBE_BIN").map(PathBuf::from) else {
+        eprintln!(
+            "skipped: set CYLINDER_TEST_KUBE_BIN to a directory with etcd and kube-apiserver"
+        );
+        return;
+    };
+    let cluster = Cluster::start(&bin, false);
+    let home = Home::new();
+    home.configure(
+        &format!(
+            "[plugins.k8s.config]\nkubectl = \"{}\"\n{ROLE}",
+            cluster.kubectl.display()
+        ),
+        "[[rule]]\ncapability = \"k8s:*#operator\"\nverdict = \"auto\"\n",
+    );
+    let (ok, out) = cluster.kubectl(&cluster.admin, &["create", "namespace", "work"], None);
+    assert!(ok, "{out}");
+    let (manifest, minter_token, minter) = set_up(&cluster, &home);
+    assert_minter_mints_viewer_and_role(&cluster, &minter);
+    let (code, imported, err) = run(home
+        .cy()
+        .args(["k8s", "import", "test", "--namespace", "cylinder"])
+        .write_stdin(std::fs::read_to_string(&minter).unwrap()));
+    assert_eq!(code, 0, "{imported}{err}");
+    assert!(
+        imported.contains("role operator (namespace work): verified"),
+        "{imported}"
+    );
+    eprintln!("import with a role:\n{imported}");
+    let file = home.dir.path().join("operator.json");
+    let (code, wrote, err) = run(home.cy().args([
+        "k8s",
+        "kubeconfig",
+        "test",
+        "--role",
+        "operator",
+        "--out",
+        file.to_str().unwrap(),
+        "--duration-secs",
+        "600",
+    ]));
+    assert_eq!(code, 0, "{wrote}{err}");
+    eprintln!("{}", wrote.trim());
+    assert_role_reach(&cluster, &file);
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let role_token = config["users"][0]["user"]["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(config["contexts"][0]["context"]["namespace"], "work");
+    // Widened behind cylinder's back: check and the next mint refuse.
+    widen_role(&cluster);
+    let (code, checked, _) = run(home.cy().args(["k8s", "check", "test"]));
+    assert_eq!(code, 1, "{checked}");
+    assert!(checked.contains("MORE THAN DECLARED"), "{checked}");
+    assert!(checked.contains("configmaps"), "{checked}");
+    eprintln!("after widening the role, cy k8s check:\n{checked}");
+    let refused = home.dir.path().join("refused.json");
+    let (code, out, err) = run(home.cy().args([
+        "k8s",
+        "kubeconfig",
+        "test",
+        "--role",
+        "operator",
+        "--out",
+        refused.to_str().unwrap(),
+    ]));
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("broader than declared"), "{err}");
+    assert!(!refused.exists());
+    for text in [&manifest, &imported, &wrote, &checked, &out, &err] {
+        assert!(!text.contains(&minter_token), "minter token in output");
+        assert!(!text.contains(&role_token), "role token in output");
     }
     let dir = cluster.dir.clone();
     drop(cluster);

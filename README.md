@@ -3,7 +3,7 @@
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
 Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V7 (`k8s-ssh`) V8 (`plugin-protocol`) and V9 (`plugin-sources`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only cluster access minted from a credential verified to do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
+The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only and owner-declared role access minted from a credential the cluster verifies can do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
 Linux privilege separation comes in a later phase.
 
 ## Plugins
@@ -104,6 +104,44 @@ A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read o
 
 Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the owner's and each box's age recipient, and which boxes each secret file is encrypted to), a generated `.sops.yaml`, sops files in `secrets/` and a manifest signed with the owner's passphrase-sealed key (`cy secret owner-key init`; its public key goes into `[plugins.secrets-sops.config] owner_key` on every box).
 `cy` reads a secret only from the default branch and only when the signed manifest covers its exact ciphertext; a job gets just the keys its `secret:<owner>/<repo>/<file>/<key>#read` capabilities name.
+
+`cy run` hands a grant's keys to its command: each as a `0400` file `$CYLINDER_SECRETS_DIR/<owner>/<repo>/<file>/<key>`, or as the variable the profile names in `secret_env`.
+The directory is in the grant's workspace (on Linux it must be on `tmpfs`, as the default `$XDG_RUNTIME_DIR/cylinder` is), is created fresh for each run and removed when the command exits, and goes with the workspace when the grant ends.
+Values never appear in argv, the workspace `env` file, audit or `cy` output; audit records which keys went where (`grant.secrets.delivered`).
+Files under `agent/` are `auto` for the orchestrator (`secret:*/*/agent/*#read`); other secrets need the owner's word.
+
+```toml
+[profiles.deploy]
+capabilities = ["secret:acme/ops/agent/age-key#read", "secret:acme/ops/agent/openai#read"]
+secret_env = { OPENAI_API_KEY = "acme/ops/agent/openai" }   # the rest are files
+```
+
+```sh
+cy grant deploy-1 --profile deploy          # no repository: no GitHub App needed
+cy run --grant g_… --end-on-exit -- ./deploy.sh
+```
+
+## Kubernetes
+
+`cy k8s manifest <cluster>` prints the RBAC objects the owner applies once; `cy k8s import <cluster>` stores a minter token only after the cluster's own rules review shows it can mint the declared tokens and nothing else; `cy k8s kubeconfig <cluster> --out <file>` writes a short-lived view kubeconfig (`k8s:<cluster>#view`).
+Run control needs more than `view`, so the owner can declare named roles, each one namespace with explicit rules:
+
+```toml
+[plugins.k8s.config.roles.dagster-operator]
+namespace = "dagster"
+rules = [
+  { api_groups = [""], resources = ["pods"], verbs = ["get", "list", "watch", "create", "delete"] },
+  { api_groups = [""], resources = ["pods/log"], verbs = ["get"] },
+  { api_groups = [""], resources = ["pods/portforward"], verbs = ["create"] },
+  { api_groups = [""], resources = ["services"], verbs = ["get"] },
+  { api_groups = ["batch"], resources = ["jobs"], verbs = ["get", "list", "watch", "create", "delete"] },
+]
+```
+
+The manifest then adds an `agent-dagster-operator` service account and a `Role` with exactly those rules; import and `cy k8s check` mint a short token for every role and refuse anything the cluster says it can do beyond its declaration.
+`cy k8s kubeconfig <cluster> --role dagster-operator --out <file>` is decided as `k8s:<cluster>#dagster-operator` (`strong` until an owner rule says otherwise), re-checks the freshly minted token the same way before writing the file, and records `k8s.role.mint` in audit.
+Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`/`bind`/`impersonate` or `kube-system`.
+A role that can create pods can still start a pod that mounts any Secret or runs as any service account of its namespace, so give such a role a namespace that holds nothing else it should not reach.
 
 ## Development
 

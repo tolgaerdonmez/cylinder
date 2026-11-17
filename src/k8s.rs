@@ -7,10 +7,17 @@
 //!   the cluster's own authorizer (`SelfSubjectRulesReview`) what it may do and stores it as root
 //!   material only when that is nothing beyond minting (K-6). Cluster-admin is never stored.
 //! - [`Kube::mint_view`] mints a short `agent-viewer` token and writes a view-only kubeconfig.
+//! - Named roles (k8s-roles): the owner declares [`Role`]s in the plugin config; the manifest adds
+//!   an `agent-<role>` service account and a namespaced `Role` per declaration, the minter may
+//!   then also mint those accounts' tokens, and every import, check and [`Kube::mint_role`] asks
+//!   the cluster's rules review with a freshly minted role token whether it can do more than
+//!   declared. A role kubeconfig is written only when it cannot.
 //!
 //! Every `kubectl` call is hermetic: explicit kubeconfig, private cache and home, `kuberc` off and
 //! an environment cleared except `PATH`, so the owner's `~/.kube/config` is never read.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -18,7 +25,8 @@ use std::process::{Command, Stdio};
 use cylinder_core::store::now_ms;
 use cylinder_core::{Cause, Service, Store};
 use rusqlite::params;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The service account view tokens are minted for.
@@ -110,6 +118,12 @@ impl Cluster {
     pub fn view_capability(&self) -> String {
         format!("k8s:{}#view", self.0)
     }
+
+    /// The capability of a named role, `k8s:<cluster>#<role>`.
+    #[must_use]
+    pub fn role_capability(&self, role: &str) -> String {
+        format!("k8s:{}#{role}", self.0)
+    }
 }
 
 fn namespace(s: &str) -> Result<&str, K8sError> {
@@ -123,14 +137,220 @@ fn namespace(s: &str) -> Result<&str, K8sError> {
     }
 }
 
-/// The RBAC objects the owner applies once. Contains no credential.
+/// The role name of view kubeconfigs (`k8s:<cluster>#view`, minted for [`VIEWER`]).
+pub const VIEW: &str = "view";
+/// Names a declared role may not take.
+pub const RESERVED_ROLES: [&str; 3] = [VIEW, "viewer", "cluster-admin"];
+/// The longest role name (its service account `agent-<role>` must be a DNS label).
+pub const MAX_ROLE_NAME: usize = 57;
+/// Resources no role may name, in any API group.
+pub const FORBIDDEN_RESOURCES: [&str; 6] = [
+    "secrets",
+    "serviceaccounts/token",
+    "roles",
+    "rolebindings",
+    "clusterroles",
+    "clusterrolebindings",
+];
+/// Verbs no role may use.
+pub const FORBIDDEN_VERBS: [&str; 3] = ["escalate", "bind", "impersonate"];
+
+/// One rule of a named role, as in a Kubernetes `Role`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RoleRule {
+    /// API groups (`""` is the core group).
+    pub api_groups: Vec<String>,
+    /// Resources, optionally with a subresource (`pods/log`).
+    pub resources: Vec<String>,
+    /// Verbs.
+    pub verbs: Vec<String>,
+    /// Resource names the rule is limited to; empty means every name.
+    #[serde(default)]
+    pub resource_names: Vec<String>,
+}
+
+/// A named role the owner declares under `[plugins.k8s.config.roles.<name>]`: explicit rules in
+/// one namespace, minted as the service account `agent-<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Role {
+    /// The namespace the role's rules apply in.
+    pub namespace: String,
+    /// The rules.
+    pub rules: Vec<RoleRule>,
+}
+
+/// The service account a role's tokens are minted for.
+#[must_use]
+pub fn role_account(role: &str) -> String {
+    format!("agent-{role}")
+}
+
+fn chars_ok(s: &str, extra: &[u8]) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || extra.contains(&b))
+}
+
+/// Checks a role declaration: a DNS-label name of at most 57 characters that is not reserved, a
+/// DNS-label namespace other than `kube-system`, and explicit rules that name no Secrets, token
+/// requests or RBAC objects, use no escalating verb and no `*`.
 ///
 /// # Errors
 ///
-/// [`K8sError::Usage`] for an invalid namespace.
-pub fn manifest(ns: &str) -> Result<String, K8sError> {
+/// What is wrong, naming the role.
+pub fn check_role(name: &str, role: &Role) -> Result<(), String> {
+    let shown = |s: &str| s.chars().take(80).collect::<String>();
+    let bad = |why: String| Err(format!("k8s role `{}`: {why}", shown(name)));
+    if !dns_label(name) || name.len() > MAX_ROLE_NAME {
+        return bad(format!(
+            "the name must be 1 to {MAX_ROLE_NAME} of [a-z0-9-], not starting or ending with `-`"
+        ));
+    }
+    if RESERVED_ROLES.contains(&name) {
+        return bad("the name is reserved".to_owned());
+    }
+    if !dns_label(&role.namespace) || role.namespace == "kube-system" {
+        return bad(format!(
+            "namespace `{}` must be a DNS label other than `kube-system`",
+            shown(&role.namespace)
+        ));
+    }
+    if role.rules.is_empty() {
+        return bad("it has no rules".to_owned());
+    }
+    for (i, rule) in role.rules.iter().enumerate() {
+        let at = |why: &str| bad(format!("rule {}: {why}", i + 1));
+        if rule.api_groups.is_empty() || rule.resources.is_empty() || rule.verbs.is_empty() {
+            return at("api_groups, resources and verbs must each list something");
+        }
+        if !rule.api_groups.iter().all(|g| chars_ok(g, b".-")) {
+            return at("API groups must be [a-z0-9.-] (\"\" is the core group); no `*`");
+        }
+        for r in &rule.resources {
+            let (base, sub) = r
+                .split_once('/')
+                .map_or((r.as_str(), None), |(b, s)| (b, Some(s)));
+            let shaped = !base.is_empty()
+                && chars_ok(base, b".-")
+                && sub.is_none_or(|s| !s.is_empty() && chars_ok(s, b".-"));
+            if !shaped {
+                return at("resources must be [a-z0-9.-] with an optional `/subresource`; no `*`");
+            }
+            if FORBIDDEN_RESOURCES.contains(&r.as_str()) || base == "secrets" {
+                return at(&format!("`{r}` is never allowed in a role"));
+            }
+        }
+        for v in &rule.verbs {
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_lowercase()) {
+                return at("verbs must be [a-z]+; no `*`");
+            }
+            if FORBIDDEN_VERBS.contains(&v.as_str()) {
+                return at(&format!("the verb `{v}` is never allowed in a role"));
+            }
+        }
+        if !rule
+            .resource_names
+            .iter()
+            .all(|n| !n.is_empty() && chars_ok(n, b".-"))
+        {
+            return at("resource names must be [a-z0-9.-]");
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a role whose namespace is the minter namespace `ns`: pods it starts there could run as
+/// the minter.
+fn apart_from_minter(name: &str, role: &Role, ns: &str) -> Result<(), K8sError> {
+    if role.namespace == ns {
+        Err(K8sError::Usage(format!(
+            "k8s role `{name}` uses the minter namespace `{ns}`; give it its own namespace"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+fn yaml_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items.iter().map(|i| format!("\"{i}\"")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+/// The RBAC objects for the declared `roles`, to append to the minter manifest for namespace
+/// `ns`. Every string was validated by [`check_role`], so nothing needs escaping.
+fn role_manifest(ns: &str, roles: &BTreeMap<String, Role>) -> String {
+    let mut out = String::new();
+    for (name, role) in roles {
+        let account = role_account(name);
+        let rns = &role.namespace;
+        let _ = write!(
+            out,
+            "---
+# Role `{name}`: `k8s:<cluster>#{name}`, minted as `{account}`.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {account}
+  namespace: {ns}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cylinder-{name}
+  namespace: {rns}
+rules:
+"
+        );
+        for rule in &role.rules {
+            let _ = writeln!(out, "  - apiGroups: {}", yaml_list(&rule.api_groups));
+            let _ = writeln!(out, "    resources: {}", yaml_list(&rule.resources));
+            if !rule.resource_names.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "    resourceNames: {}",
+                    yaml_list(&rule.resource_names)
+                );
+            }
+            let _ = writeln!(out, "    verbs: {}", yaml_list(&rule.verbs));
+        }
+        let _ = write!(
+            out,
+            "---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cylinder-{name}
+  namespace: {rns}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cylinder-{name}
+subjects:
+  - kind: ServiceAccount
+    name: {account}
+    namespace: {ns}
+"
+        );
+    }
+    out
+}
+
+/// The RBAC objects the owner applies once, with one service account, `Role` and `RoleBinding`
+/// per declared role. Contains no credential.
+///
+/// # Errors
+///
+/// [`K8sError::Usage`] for an invalid namespace or a role in the minter namespace.
+pub fn manifest(ns: &str, roles: &BTreeMap<String, Role>) -> Result<String, K8sError> {
     let ns = namespace(ns)?;
-    Ok(format!(
+    for (name, role) in roles {
+        apart_from_minter(name, role, ns)?;
+    }
+    let mut accounts = vec![VIEWER.to_owned()];
+    accounts.extend(roles.keys().map(|r| role_account(r)));
+    let names = yaml_list(&accounts);
+    let mut text = format!(
         "# cylinder k8s setup for namespace `{ns}`. Apply once with your own admin access:
 #   kubectl apply -f <this file>
 # Then create the minter's token and import it on the box (the token never needs a file):
@@ -174,7 +394,7 @@ metadata:
 rules:
   - apiGroups: [\"\"]
     resources: [\"serviceaccounts/token\"]
-    resourceNames: [\"{VIEWER}\"]
+    resourceNames: {names}
     verbs: [\"create\"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -191,7 +411,9 @@ subjects:
     name: {MINTER}
     namespace: {ns}
 "
-    ))
+    );
+    text.push_str(&role_manifest(ns, roles));
+    Ok(text)
 }
 
 /// The `(group, resource, verbs)` every authenticated identity has.
@@ -244,11 +466,42 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn is_minting_rule(rule: &Value) -> bool {
-    strings(rule, "apiGroups") == [""]
+/// The service accounts a token-minting rule allows, when it is one and every name is in
+/// `accounts`.
+fn minting_names(rule: &Value, accounts: &[String]) -> Option<Vec<String>> {
+    let names = strings(rule, "resourceNames");
+    (strings(rule, "apiGroups") == [""]
         && strings(rule, "resources") == ["serviceaccounts/token"]
-        && strings(rule, "resourceNames") == [VIEWER]
         && strings(rule, "verbs") == ["create"]
+        && !names.is_empty()
+        && names.iter().all(|n| accounts.contains(n)))
+    .then_some(names)
+}
+
+/// Whether every (group, resource, verb) of a reviewed rule is covered by one declared rule
+/// whose resource names, if it has any, include every name the reviewed rule is limited to.
+fn covered(reviewed: &Value, role: &Role) -> bool {
+    let groups = strings(reviewed, "apiGroups");
+    let resources = strings(reviewed, "resources");
+    let verbs = strings(reviewed, "verbs");
+    let names = strings(reviewed, "resourceNames");
+    !groups.is_empty()
+        && !resources.is_empty()
+        && !verbs.is_empty()
+        && groups.iter().all(|g| {
+            resources.iter().all(|r| {
+                verbs.iter().all(|v| {
+                    role.rules.iter().any(|d| {
+                        d.api_groups.contains(g)
+                            && d.resources.contains(r)
+                            && d.verbs.contains(v)
+                            && (d.resource_names.is_empty()
+                                || (!names.is_empty()
+                                    && names.iter().all(|n| d.resource_names.contains(n))))
+                    })
+                })
+            })
+        })
 }
 
 fn is_baseline_rule(rule: &Value) -> bool {
@@ -300,21 +553,60 @@ fn describe(rule: &Value, urls: bool) -> String {
 pub struct NamespaceReview {
     /// The namespace reviewed.
     pub namespace: String,
-    /// Whether the minting rule is present.
+    /// Whether the minting rule is present (for `agent-viewer`).
     pub can_mint: bool,
+    /// The service accounts this credential may mint tokens for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mintable: Vec<String>,
     /// Every rule beyond the allowlist, described.
     pub extra: Vec<String>,
     /// Whether the cluster said the review is incomplete.
     pub incomplete: bool,
 }
 
-/// Judges a `SelfSubjectRulesReview` result against the allowlist.
+/// Judges a `SelfSubjectRulesReview` result against the minter allowlist with no named roles.
 #[must_use]
 pub fn judge(namespace: &str, review: &Value) -> NamespaceReview {
+    judge_with(namespace, review, &[VIEWER.to_owned()])
+}
+
+/// Judges a minter's `SelfSubjectRulesReview` result: besides the baseline it may only create
+/// tokens for `accounts` (`agent-viewer` and the declared roles' accounts).
+#[must_use]
+pub fn judge_with(namespace: &str, review: &Value, accounts: &[String]) -> NamespaceReview {
+    let mut mintable = BTreeSet::new();
+    let mut out = judge_rules(namespace, review, |rule| {
+        minting_names(rule, accounts).is_some_and(|names| {
+            mintable.extend(names);
+            true
+        })
+    });
+    out.mintable = mintable.into_iter().collect();
+    out.can_mint = out.mintable.iter().any(|n| n == VIEWER);
+    out
+}
+
+/// Judges a role token's `SelfSubjectRulesReview` result: besides the baseline it may only do
+/// what `role` declares, and only in the role's namespace.
+#[must_use]
+pub fn judge_role(namespace: &str, review: &Value, role: &Role) -> NamespaceReview {
+    judge_rules(namespace, review, |rule| {
+        namespace == role.namespace && covered(rule, role)
+    })
+}
+
+/// Judges a review: resource rules pass when baseline or `allowed`; non-resource rules only for
+/// `get` on the public discovery and health URLs.
+fn judge_rules(
+    namespace: &str,
+    review: &Value,
+    mut allowed: impl FnMut(&Value) -> bool,
+) -> NamespaceReview {
     let status = review.get("status").cloned().unwrap_or(Value::Null);
     let mut out = NamespaceReview {
         namespace: namespace.to_owned(),
         can_mint: false,
+        mintable: Vec::new(),
         extra: Vec::new(),
         incomplete: status
             .get("incomplete")
@@ -327,9 +619,7 @@ pub fn judge(namespace: &str, review: &Value) -> NamespaceReview {
         .into_iter()
         .flatten()
     {
-        if is_minting_rule(rule) {
-            out.can_mint = true;
-        } else if !is_baseline_rule(rule) {
+        if !is_baseline_rule(rule) && !allowed(rule) {
             out.extra.push(describe(rule, false));
         }
     }
@@ -358,35 +648,90 @@ pub struct Review {
     pub namespace: String,
     /// One entry per namespace checked, the minter namespace first.
     pub namespaces: Vec<NamespaceReview>,
+    /// One entry per declared role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<RoleReview>,
+}
+
+fn namespace_problems(prefix: &str, namespaces: &[NamespaceReview], out: &mut Vec<String>) {
+    for n in namespaces {
+        if n.incomplete {
+            out.push(format!(
+                "{prefix}the cluster's rules review for `{}` is incomplete",
+                n.namespace
+            ));
+        }
+        for e in &n.extra {
+            out.push(format!("{prefix}can {e} in `{}`", n.namespace));
+        }
+    }
 }
 
 impl Review {
-    /// Why the credential is not an acceptable minter, if it is not.
+    /// Why the credential is not an acceptable minter, if it is not: the minter itself, or a
+    /// role it can mint that is broader than declared.
     #[must_use]
     pub fn problem(&self) -> Option<String> {
         let mut problems = Vec::new();
-        for n in &self.namespaces {
-            if n.incomplete {
-                problems.push(format!(
-                    "the cluster's rules review for `{}` is incomplete",
-                    n.namespace
-                ));
-            }
-            for e in &n.extra {
-                problems.push(format!("can {e} in `{}`", n.namespace));
-            }
-        }
+        namespace_problems("", &self.namespaces, &mut problems);
         if !self.namespaces.first().is_some_and(|n| n.can_mint) {
             problems.push(format!(
                 "cannot create `{VIEWER}` tokens in `{}`",
                 self.namespace
             ));
         }
+        for r in &self.roles {
+            namespace_problems(
+                &format!("role `{}`: ", r.role),
+                &r.namespaces,
+                &mut problems,
+            );
+        }
         if problems.is_empty() {
             None
         } else {
             Some(problems.join("; "))
         }
+    }
+}
+
+/// The verdict on one declared role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RoleReview {
+    /// The role.
+    pub role: String,
+    /// The role's namespace.
+    pub namespace: String,
+    /// `verified`, `broader-than-declared` or `not-set-up` (the minter cannot mint it).
+    pub status: String,
+    /// One entry per namespace checked, the role namespace first; empty when not set up.
+    pub namespaces: Vec<NamespaceReview>,
+}
+
+impl RoleReview {
+    fn new(role: &str, spec: &Role, namespaces: Vec<NamespaceReview>, set_up: bool) -> Self {
+        let narrow = namespaces
+            .iter()
+            .all(|n| !n.incomplete && n.extra.is_empty());
+        Self {
+            role: role.to_owned(),
+            namespace: spec.namespace.clone(),
+            status: match (set_up, narrow) {
+                (false, _) => "not-set-up",
+                (true, true) => "verified",
+                (true, false) => "broader-than-declared",
+            }
+            .to_owned(),
+            namespaces,
+        }
+    }
+
+    /// Why the role is broader than declared, if it is.
+    #[must_use]
+    pub fn problem(&self) -> Option<String> {
+        let mut problems = Vec::new();
+        namespace_problems("", &self.namespaces, &mut problems);
+        (!problems.is_empty()).then(|| problems.join("; "))
     }
 }
 
@@ -410,6 +755,8 @@ pub struct Imported {
 pub struct Minted {
     /// The cluster name.
     pub cluster: String,
+    /// The role: `view` or a declared role.
+    pub role: String,
     /// The namespace in the kubeconfig.
     pub namespace: String,
     /// The file written.
@@ -452,6 +799,32 @@ pub trait Kube: Send + Sync {
         duration_secs: Option<u32>,
         out: &Path,
     ) -> Result<Minted, K8sError>;
+
+    /// The declared named roles.
+    fn roles(&self) -> BTreeMap<String, Role> {
+        BTreeMap::new()
+    }
+
+    /// Mints a token for a declared role and writes its kubeconfig to `out` (mode 0600) only
+    /// when the cluster's rules review shows the token can do no more than declared.
+    ///
+    /// # Errors
+    ///
+    /// [`K8sError::Usage`] for an undeclared role or a duration out of range;
+    /// [`K8sError::Refused`] when the token is broader than declared; otherwise no minter or a
+    /// cluster error.
+    fn mint_role(
+        &self,
+        cluster: &Cluster,
+        role: &str,
+        duration_secs: Option<u32>,
+        out: &Path,
+    ) -> Result<Minted, K8sError> {
+        let _ = (cluster, duration_secs, out);
+        Err(K8sError::Usage(format!(
+            "no k8s role `{role}`: this k8s provider has no named roles"
+        )))
+    }
 }
 
 impl Service for dyn Kube {
@@ -511,33 +884,102 @@ impl Kubectl<'_> {
             .map_err(|e| failed(format!("kubectl printed something that is not JSON: {e}")))
     }
 
-    fn review(&self, kubeconfig: &Path, ns: &str) -> Result<NamespaceReview, K8sError> {
+    fn rules_review(&self, kubeconfig: &Path, ns: &str) -> Result<Value, K8sError> {
         let request = json!({
             "apiVersion": "authorization.k8s.io/v1",
             "kind": "SelfSubjectRulesReview",
             "spec": { "namespace": ns },
         });
         let body = serde_json::to_vec(&request).map_err(failed)?;
-        let answer = self.run(
+        self.run(
             kubeconfig,
             &["create", "--validate=false", "-f", "-", "-o", "json"],
             Some(&body),
-        )?;
-        Ok(judge(ns, &answer))
+        )
     }
 
-    fn review_all(&self, kubeconfig: &Path, ns: &str) -> Result<Review, K8sError> {
-        let mut namespaces = vec![self.review(kubeconfig, ns)?];
-        for other in CHECKED_NAMESPACES {
-            if other != ns {
-                namespaces.push(self.review(kubeconfig, other)?);
-            }
+    /// Reviews a minter that may mint tokens for `accounts`.
+    fn review_all(
+        &self,
+        kubeconfig: &Path,
+        ns: &str,
+        accounts: &[String],
+    ) -> Result<Review, K8sError> {
+        let mut namespaces = Vec::new();
+        for other in checked(&[ns]) {
+            let answer = self.rules_review(kubeconfig, &other)?;
+            namespaces.push(judge_with(&other, &answer, accounts));
         }
         Ok(Review {
             namespace: ns.to_owned(),
             namespaces,
+            roles: Vec::new(),
         })
     }
+
+    /// Reviews a role token: the role namespace, the minter namespace `ns` and the other checked
+    /// namespaces.
+    fn review_role(
+        &self,
+        kubeconfig: &Path,
+        ns: &str,
+        role: &Role,
+    ) -> Result<Vec<NamespaceReview>, K8sError> {
+        let mut namespaces = Vec::new();
+        for other in checked(&[&role.namespace, ns]) {
+            let answer = self.rules_review(kubeconfig, &other)?;
+            namespaces.push(judge_role(&other, &answer, role));
+        }
+        Ok(namespaces)
+    }
+
+    /// Mints a token for `account` with the minter at `minter` (namespace `ns`).
+    fn create_token(
+        &self,
+        minter: &Path,
+        ns: &str,
+        account: &str,
+        secs: u32,
+    ) -> Result<(Token, String), K8sError> {
+        let answer = self.run(
+            minter,
+            &[
+                &format!("--namespace={ns}"),
+                "create",
+                "token",
+                account,
+                &format!("--duration={secs}s"),
+                "-o",
+                "json",
+            ],
+            None,
+        )?;
+        let token = Token(
+            answer
+                .pointer("/status/token")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| failed("the cluster returned no token"))?
+                .to_owned(),
+        );
+        let expires = answer
+            .pointer("/status/expirationTimestamp")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        Ok((token, expires))
+    }
+}
+
+/// `first` followed by [`CHECKED_NAMESPACES`], without repeats.
+fn checked(first: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for ns in first.iter().copied().chain(CHECKED_NAMESPACES) {
+        if !out.iter().any(|o| o == ns) {
+            out.push(ns.to_owned());
+        }
+    }
+    out
 }
 
 fn create_private_dir(dir: &Path) -> Result<(), K8sError> {
@@ -712,17 +1154,25 @@ pub struct KubectlProvider {
     program: String,
     root: PathBuf,
     max_duration_secs: u32,
+    roles: BTreeMap<String, Role>,
 }
 
 impl KubectlProvider {
     /// A provider running `program`, keeping root files and its cache under `root`, minting
-    /// tokens of at most `max_duration_secs` (capped at [`MAX_DURATION_SECS`]).
+    /// tokens of at most `max_duration_secs` (capped at [`MAX_DURATION_SECS`]) for `agent-viewer`
+    /// and the declared `roles` (already checked with [`check_role`]).
     #[must_use]
-    pub fn new(program: String, root: PathBuf, max_duration_secs: u32) -> Self {
+    pub fn new(
+        program: String,
+        root: PathBuf,
+        max_duration_secs: u32,
+        roles: BTreeMap<String, Role>,
+    ) -> Self {
         Self {
             program,
             root,
             max_duration_secs: max_duration_secs.min(MAX_DURATION_SECS),
+            roles,
         }
     }
 
@@ -731,6 +1181,13 @@ impl KubectlProvider {
             program: &self.program,
             root: &self.root,
         }
+    }
+
+    /// `agent-viewer` and every declared role's service account.
+    fn accounts(&self) -> Vec<String> {
+        std::iter::once(VIEWER.to_owned())
+            .chain(self.roles.keys().map(|r| role_account(r)))
+            .collect()
     }
 
     /// The root file of `cluster`.
@@ -750,6 +1207,69 @@ impl KubectlProvider {
         }
         let (minter, ns) = Minter::load(&path)?;
         Ok((minter, ns, path))
+    }
+
+    fn duration(&self, duration_secs: Option<u32>) -> Result<u32, K8sError> {
+        let duration = duration_secs.unwrap_or(self.max_duration_secs);
+        if duration > self.max_duration_secs || duration < MIN_DURATION_SECS {
+            return Err(K8sError::Usage(format!(
+                "duration must be {MIN_DURATION_SECS} to {} seconds",
+                self.max_duration_secs
+            )));
+        }
+        Ok(duration)
+    }
+
+    /// Reviews every declared role the minter (at `path`, namespace `ns`, review `minter`) can
+    /// mint, each with a fresh shortest-lived token that never leaves a scratch file.
+    fn review_roles(
+        &self,
+        path: &Path,
+        minter: &Minter,
+        ns: &str,
+        review: &Review,
+    ) -> Result<Vec<RoleReview>, K8sError> {
+        let kubectl = self.kubectl();
+        let mintable = review
+            .namespaces
+            .first()
+            .map(|n| n.mintable.clone())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for (name, role) in &self.roles {
+            let account = role_account(name);
+            if !mintable.contains(&account) {
+                out.push(RoleReview::new(name, role, Vec::new(), false));
+                continue;
+            }
+            let (token, _) = kubectl.create_token(path, ns, &account, MIN_DURATION_SECS)?;
+            let config = minter.kubeconfig("cylinder", &account, &role.namespace, &token);
+            let staged = scratch(&self.root, "role");
+            write_private(
+                &staged.0,
+                &serde_json::to_vec_pretty(&config).map_err(failed)?,
+            )?;
+            let namespaces = kubectl.review_role(&staged.0, ns, role)?;
+            out.push(RoleReview::new(name, role, namespaces, true));
+        }
+        Ok(out)
+    }
+
+    /// Writes `config` to a 0600 scratch file next to `out`, lets `verify` look at it, and moves
+    /// it to `out` only when `verify` passes.
+    fn write_kubeconfig(
+        out: &Path,
+        config: &Value,
+        verify: impl FnOnce(&Path) -> Result<(), K8sError>,
+    ) -> Result<(), K8sError> {
+        let dir = match out.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let tmp = scratch(&dir, "cy-kubeconfig");
+        write_private(&tmp.0, &serde_json::to_vec_pretty(config).map_err(failed)?)?;
+        verify(&tmp.0)?;
+        std::fs::rename(&tmp.0, out).map_err(|e| failed(format!("{}: {e}", out.display())))
     }
 }
 
@@ -785,6 +1305,9 @@ impl Kube for KubectlProvider {
         kubeconfig: &[u8],
     ) -> Result<Imported, K8sError> {
         let ns = namespace(ns)?;
+        for (name, role) in &self.roles {
+            apart_from_minter(name, role, ns)?;
+        }
         create_private_dir(&self.root)?;
         let kubectl = self.kubectl();
         let input = scratch(&self.root, "import");
@@ -798,7 +1321,11 @@ impl Kube for KubectlProvider {
             &staged.0,
             &serde_json::to_vec_pretty(&normalized).map_err(failed)?,
         )?;
-        let review = kubectl.review_all(&staged.0, ns)?;
+        let mut review = kubectl.review_all(&staged.0, ns, &self.accounts())?;
+        // A broad minter is refused before it mints anything; then every role it can mint.
+        if review.problem().is_none() {
+            review.roles = self.review_roles(&staged.0, &minter, ns, &review)?;
+        }
         if let Some(problem) = review.problem() {
             return Err(refuse(format!(
                 "refusing `{}`: not a narrow minter: {problem}",
@@ -831,8 +1358,13 @@ impl Kube for KubectlProvider {
     }
 
     fn check(&self, cluster: &Cluster) -> Result<Review, K8sError> {
-        let (_, ns, path) = self.stored(cluster)?;
-        self.kubectl().review_all(&path, &ns)
+        let (minter, ns, path) = self.stored(cluster)?;
+        for (name, role) in &self.roles {
+            apart_from_minter(name, role, &ns)?;
+        }
+        let mut review = self.kubectl().review_all(&path, &ns, &self.accounts())?;
+        review.roles = self.review_roles(&path, &minter, &ns, &review)?;
+        Ok(review)
     }
 
     fn mint_view(
@@ -841,51 +1373,59 @@ impl Kube for KubectlProvider {
         duration_secs: Option<u32>,
         out: &Path,
     ) -> Result<Minted, K8sError> {
-        let duration = duration_secs.unwrap_or(self.max_duration_secs);
-        if duration > self.max_duration_secs || duration < MIN_DURATION_SECS {
-            return Err(K8sError::Usage(format!(
-                "duration must be {MIN_DURATION_SECS} to {} seconds",
-                self.max_duration_secs
-            )));
-        }
+        let duration = self.duration(duration_secs)?;
         let (minter, ns, path) = self.stored(cluster)?;
-        let answer = self.kubectl().run(
-            &path,
-            &[
-                &format!("--namespace={ns}"),
-                "create",
-                "token",
-                VIEWER,
-                &format!("--duration={duration}s"),
-                "-o",
-                "json",
-            ],
-            None,
-        )?;
-        let token = Token(
-            answer
-                .pointer("/status/token")
-                .and_then(Value::as_str)
-                .filter(|t| !t.is_empty())
-                .ok_or_else(|| failed("the cluster returned no token"))?
-                .to_owned(),
-        );
-        let expires = answer
-            .pointer("/status/expirationTimestamp")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_owned();
+        let (token, expires) = self.kubectl().create_token(&path, &ns, VIEWER, duration)?;
         let config = minter.kubeconfig(cluster.as_str(), VIEWER, &ns, &token);
-        let dir = match out.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-            _ => PathBuf::from("."),
-        };
-        let tmp = scratch(&dir, "cy-kubeconfig");
-        write_private(&tmp.0, &serde_json::to_vec_pretty(&config).map_err(failed)?)?;
-        std::fs::rename(&tmp.0, out).map_err(|e| failed(format!("{}: {e}", out.display())))?;
+        Self::write_kubeconfig(out, &config, |_| Ok(()))?;
         Ok(Minted {
             cluster: cluster.as_str().to_owned(),
+            role: VIEW.to_owned(),
             namespace: ns,
+            path: out.to_path_buf(),
+            expires,
+        })
+    }
+
+    fn roles(&self) -> BTreeMap<String, Role> {
+        self.roles.clone()
+    }
+
+    fn mint_role(
+        &self,
+        cluster: &Cluster,
+        name: &str,
+        duration_secs: Option<u32>,
+        out: &Path,
+    ) -> Result<Minted, K8sError> {
+        let role = self.roles.get(name).ok_or_else(|| {
+            K8sError::Usage(format!(
+                "no k8s role `{}` is declared under [plugins.k8s.config.roles]",
+                name.chars().take(80).collect::<String>()
+            ))
+        })?;
+        let duration = self.duration(duration_secs)?;
+        let (minter, ns, path) = self.stored(cluster)?;
+        apart_from_minter(name, role, &ns)?;
+        let kubectl = self.kubectl();
+        let account = role_account(name);
+        let (token, expires) = kubectl.create_token(&path, &ns, &account, duration)?;
+        let config = minter.kubeconfig(cluster.as_str(), &account, &role.namespace, &token);
+        Self::write_kubeconfig(out, &config, |staged| {
+            let review = RoleReview::new(name, role, kubectl.review_role(staged, &ns, role)?, true);
+            match review.problem() {
+                None => Ok(()),
+                Some(problem) => Err(refuse(format!(
+                    "refusing to write a `{name}` kubeconfig for `{}`: the minted token is broader \
+                     than declared: {problem}",
+                    cluster.as_str()
+                ))),
+            }
+        })?;
+        Ok(Minted {
+            cluster: cluster.as_str().to_owned(),
+            role: name.to_owned(),
+            namespace: role.namespace.clone(),
             path: out.to_path_buf(),
             expires,
         })
@@ -992,6 +1532,7 @@ mod tests {
         let r = Review {
             namespace: "cylinder".into(),
             namespaces: vec![judge("cylinder", &review(&baseline(), &discovery(), true))],
+            roles: Vec::new(),
         };
         let problem = r.problem().unwrap();
         assert!(problem.contains("incomplete"), "{problem}");
@@ -1001,14 +1542,192 @@ mod tests {
 
     #[test]
     fn manifest_has_one_narrow_minter_rule() {
-        let m = manifest("ops").unwrap();
+        let m = manifest("ops", &BTreeMap::new()).unwrap();
         let role = m.split("---").find(|d| d.contains("kind: Role\n")).unwrap();
         assert!(role.contains("namespace: ops"));
         assert_eq!(role.matches("- apiGroups").count(), 1);
         assert!(role.contains("resources: [\"serviceaccounts/token\"]"));
         assert!(role.contains("resourceNames: [\"agent-viewer\"]"));
         assert!(role.contains("verbs: [\"create\"]"));
-        assert!(manifest("../x").is_err());
+        assert!(manifest("../x", &BTreeMap::new()).is_err());
+    }
+
+    fn operator() -> Role {
+        let r = |groups: &[&str], resources: &[&str], verbs: &[&str]| RoleRule {
+            api_groups: groups.iter().map(|s| (*s).to_owned()).collect(),
+            resources: resources.iter().map(|s| (*s).to_owned()).collect(),
+            verbs: verbs.iter().map(|s| (*s).to_owned()).collect(),
+            resource_names: Vec::new(),
+        };
+        Role {
+            namespace: "dagster".to_owned(),
+            rules: vec![
+                r(&[""], &["pods"], &["get", "list", "create", "delete"]),
+                r(&[""], &["pods/log"], &["get"]),
+                r(&[""], &["pods/portforward"], &["create"]),
+                r(&["batch"], &["jobs"], &["get", "create", "delete"]),
+            ],
+        }
+    }
+
+    #[test]
+    fn role_declarations_are_narrow() {
+        assert_eq!(check_role("dagster-operator", &operator()), Ok(()));
+        let with = |f: &dyn Fn(&mut Role)| {
+            let mut role = operator();
+            f(&mut role);
+            role
+        };
+        let long = "x".repeat(58);
+        let cases: Vec<(&str, Role)> = vec![
+            ("view", operator()),
+            ("viewer", operator()),
+            ("cluster-admin", operator()),
+            ("Bad", operator()),
+            (&long, operator()),
+            ("ops", with(&|r| r.namespace = "kube-system".into())),
+            ("ops", with(&|r| r.namespace = "Dagster".into())),
+            ("ops", with(&|r| r.rules.clear())),
+            ("ops", with(&|r| r.rules[0].resources = vec!["*".into()])),
+            ("ops", with(&|r| r.rules[0].verbs = vec!["*".into()])),
+            ("ops", with(&|r| r.rules[0].api_groups = vec!["*".into()])),
+            (
+                "ops",
+                with(&|r| r.rules[0].resources = vec!["secrets".into()]),
+            ),
+            (
+                "ops",
+                with(&|r| r.rules[0].resources = vec!["secrets/x".into()]),
+            ),
+            (
+                "ops",
+                with(&|r| r.rules[0].resources = vec!["serviceaccounts/token".into()]),
+            ),
+            (
+                "ops",
+                with(&|r| r.rules[0].resources = vec!["rolebindings".into()]),
+            ),
+            (
+                "ops",
+                with(&|r| r.rules[0].resources = vec!["clusterroles".into()]),
+            ),
+            ("ops", with(&|r| r.rules[0].verbs = vec!["escalate".into()])),
+            ("ops", with(&|r| r.rules[0].verbs = vec!["bind".into()])),
+            (
+                "ops",
+                with(&|r| r.rules[0].verbs = vec!["impersonate".into()]),
+            ),
+            ("ops", with(&|r| r.rules[0].verbs.clear())),
+            (
+                "ops",
+                with(&|r| r.rules[0].resources = vec!["pods\"\n- x".into()]),
+            ),
+            (
+                "ops",
+                with(&|r| r.rules[0].resource_names = vec!["a b".into()]),
+            ),
+        ];
+        for (name, role) in cases {
+            assert!(check_role(name, &role).is_err(), "{name}: {role:?}");
+        }
+    }
+
+    #[test]
+    fn role_reviews_allow_only_the_declaration() {
+        let role = operator();
+        let mut rules = baseline();
+        rules.push(rule(&[""], &["pods"], &[], &["get", "create"]));
+        rules.push(rule(&[""], &["pods/log"], &[], &["get"]));
+        rules.push(rule(&["batch"], &["jobs"], &[], &["delete"]));
+        let r = judge_role("dagster", &review(&rules, &discovery(), false), &role);
+        assert!(r.extra.is_empty(), "{:?}", r.extra);
+        for extra in [
+            rule(&[""], &["configmaps"], &[], &["get"]),
+            rule(&[""], &["pods"], &[], &["get", "patch"]),
+            rule(&[""], &["pods/exec"], &[], &["create"]),
+            rule(&["apps"], &["jobs"], &[], &["get"]),
+            rule(&["*"], &["*"], &[], &["*"]),
+            rule(&[""], &["secrets"], &[], &["get"]),
+        ] {
+            let mut rules = baseline();
+            rules.push(extra.clone());
+            let r = judge_role("dagster", &review(&rules, &discovery(), false), &role);
+            assert_eq!(r.extra.len(), 1, "{extra}");
+        }
+        // The declared rules hold only in the role's namespace.
+        let mut rules = baseline();
+        rules.push(rule(&[""], &["pods"], &[], &["get"]));
+        assert_eq!(
+            judge_role("default", &review(&rules, &discovery(), false), &role)
+                .extra
+                .len(),
+            1
+        );
+        // Resource names: a declared name list only covers rules limited to those names.
+        let mut named = operator();
+        named.rules[0].resource_names = vec!["web".into()];
+        let ok = rule(&[""], &["pods"], &["web"], &["get"]);
+        let other = rule(&[""], &["pods"], &["db"], &["get"]);
+        let any = rule(&[""], &["pods"], &[], &["get"]);
+        for (r, extras) in [(ok, 0), (other, 1), (any, 1)] {
+            let mut rules = baseline();
+            rules.push(r.clone());
+            let j = judge_role("dagster", &review(&rules, &discovery(), false), &named);
+            assert_eq!(j.extra.len(), extras, "{r}");
+        }
+    }
+
+    #[test]
+    fn minter_may_mint_declared_accounts_only() {
+        let accounts = vec![VIEWER.to_owned(), role_account("dagster-operator")];
+        let both = rule(
+            &[""],
+            &["serviceaccounts/token"],
+            &[VIEWER, "agent-dagster-operator"],
+            &["create"],
+        );
+        let mut rules = baseline();
+        rules.push(both.clone());
+        let r = judge_with("cylinder", &review(&rules, &discovery(), false), &accounts);
+        assert!(r.extra.is_empty() && r.can_mint, "{r:?}");
+        assert_eq!(r.mintable, ["agent-dagster-operator", VIEWER]);
+        // Without the declaration the same minter is broader than allowed.
+        let r = judge("cylinder", &review(&rules, &discovery(), false));
+        assert_eq!(r.extra.len(), 1);
+    }
+
+    #[test]
+    fn manifest_with_a_role() {
+        let roles = BTreeMap::from([("dagster-operator".to_owned(), operator())]);
+        let m = manifest("cylinder", &roles).unwrap();
+        let minter = m
+            .split("---")
+            .find(|d| d.contains("name: cylinder-minter\n  namespace: cylinder\nrules"))
+            .unwrap();
+        assert!(
+            minter.contains("resourceNames: [\"agent-viewer\", \"agent-dagster-operator\"]"),
+            "{minter}"
+        );
+        let role = m
+            .split("---")
+            .find(|d| d.contains("kind: Role\n") && d.contains("cylinder-dagster-operator"))
+            .unwrap();
+        assert!(role.contains("namespace: dagster"), "{role}");
+        assert_eq!(role.matches("- apiGroups").count(), 4, "{role}");
+        assert!(role.contains("resources: [\"pods/portforward\"]"), "{role}");
+        assert!(!role.contains("secrets"), "{role}");
+        let binding = m
+            .split("---")
+            .find(|d| d.contains("kind: RoleBinding") && d.contains("cylinder-dagster-operator"))
+            .unwrap();
+        assert!(binding.contains("name: agent-dagster-operator\n    namespace: cylinder"));
+        let mut same = operator();
+        same.namespace = "cylinder".into();
+        let roles = BTreeMap::from([("ops".to_owned(), same)]);
+        assert!(matches!(
+            manifest("cylinder", &roles),
+            Err(K8sError::Usage(_))
+        ));
     }
 
     #[test]

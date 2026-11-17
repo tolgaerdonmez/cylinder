@@ -17,6 +17,10 @@
 //! capabilities = ["github:{repo}#contents=write", "github:{repo}#pull-requests=write"]
 //! harness = "claude"
 //!
+//! [profiles.deploy]                   # secret keys reach `cy run` as files, or as variables:
+//! capabilities = ["secret:acme/ops/agent/age-key#read", "secret:acme/ops/agent/openai#read"]
+//! secret_env = { OPENAI_API_KEY = "acme/ops/agent/openai" }
+//!
 //! [plugins.github-app.config]          # see `github::GithubConfig`
 //! accounts = { ada = 1234 }
 //! ```
@@ -87,6 +91,10 @@ pub struct Profile {
     pub idle_ttl: Option<String>,
     /// Overrides `[grants] max_ttl`.
     pub max_ttl: Option<String>,
+    /// Granted secret keys `cy run` hands over as environment variables instead of files:
+    /// variable name → `<owner>/<repo>/<file>/<key>` (see [`crate::delivery`]).
+    #[serde(default)]
+    pub secret_env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
