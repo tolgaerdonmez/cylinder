@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance"]
-default-members = [".", "crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance"]
+members = ["crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance", "crates/cylinder-sys"]
+default-members = [".", "crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance", "crates/cylinder-sys"]
 resolver = "3"
 
 [workspace.package]
@@ -28,6 +28,7 @@ name = "cy"
 path = "src/main.rs"
 
 [dependencies]
+aes-gcm = "0.10"
 argon2 = "0.5"
 base64 = "0.22"
 bech32 = "0.11"
@@ -40,6 +41,7 @@ ed25519-dalek = "2"
 flate2 = "1"
 futures = "0.3"
 getrandom = "0.3"
+hmac = "0.13"
 jiff = "0.2"
 jsonwebtoken = { version = "11", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
@@ -60,6 +62,9 @@ toml_edit = "0.25.17"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 zeroize = "1"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cylinder-sys = { path = "crates/cylinder-sys" }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"

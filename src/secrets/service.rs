@@ -3,8 +3,9 @@
 //! A secret key is the capability `secret:<owner>/<repo>/<file>/<key>#read`. The default
 //! provider, [`SopsSecrets`], resolves the project's default-branch commit through
 //! `project-source`, verifies the owner-signed manifest with the pinned owner key, checks each
-//! needed file's ciphertext hash against it and asks sops for each granted key alone, so other
-//! keys of the same file never enter the process. It never runs `op`.
+//! needed file's ciphertext hash against it and decrypts the granted keys inside `cy` (the
+//! whole file's MAC is checked; sops runs only for the SSH host key). Keys a program binding
+//! holds are refused here: only `cy exec` delivers them. It never runs `op`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -154,6 +155,33 @@ impl SopsSecrets {
 }
 
 impl Inner {
+    /// The Keychain root and its owner key, when the box has one: they are the authority then
+    /// (the owner config is writable by any program of the same user).
+    fn root(&self) -> Result<(Option<super::root::Root>, Option<VerifyingKey>)> {
+        let root = match super::root::load(&self.state_dir)? {
+            super::root::State::File => None,
+            super::root::State::Ready(root) => Some(root),
+            _ => Some(super::root::require(&self.state_dir)?),
+        };
+        let key = root
+            .as_ref()
+            .map(super::root::Root::owner_verifying_key)
+            .transpose()?;
+        Ok((root, key))
+    }
+
+    /// One key of a covered file. The age identity decrypts inside `cy`; only the SSH host key
+    /// (root, Linux) goes through sops.
+    fn decrypt(&self, key: &BoxKey, ciphertext: &str, r: &SecretRef) -> Result<Value> {
+        match key {
+            BoxKey::Age(id) => super::sopsfile::extract(ciphertext, &r.key, id),
+            BoxKey::SshHostKey(_) => {
+                self.sops
+                    .extract(ciphertext, &relative_path(&r.file), &r.key, key_of(key))
+            }
+        }
+    }
+
     async fn file(
         source: &dyn ProjectSource,
         project: &ProjectId,
@@ -188,13 +216,17 @@ impl Inner {
                 values: BTreeMap::new(),
             });
         }
-        let owner_key = self.owner_key.as_ref().ok_or_else(|| {
-            Error::Failed(format!(
-                "no owner key is configured (`owner_key` under [plugins.{}.config]), so no \
+        let (root, root_key) = self.root()?;
+        let owner_key = root_key
+            .as_ref()
+            .or(self.owner_key.as_ref())
+            .ok_or_else(|| {
+                Error::Failed(format!(
+                    "no owner key is configured (`owner_key` under [plugins.{}.config]), so no \
                  secret file can be verified",
-                super::PLUGIN
-            ))
-        })?;
+                    super::PLUGIN
+                ))
+            })?;
         let source = &*self.source;
         let text = Self::file(source, project, &commit, MANIFEST_FILE)
             .await?
@@ -216,7 +248,11 @@ impl Inner {
                 signed.project
             )));
         }
-        let key = identity::box_key(&self.state_dir, self.mode)?;
+        refuse_bound(project, &wanted, &signed, root.as_ref())?;
+        let key = match root {
+            Some(root) => BoxKey::Age(root.identity),
+            None => identity::box_key(&self.state_dir, self.mode)?,
+        };
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         let mut values = BTreeMap::new();
         for r in &wanted {
@@ -246,8 +282,7 @@ impl Inner {
             }
             let ciphertext = &files[&r.file];
             let value = self
-                .sops
-                .extract(ciphertext, &relative_path(&r.file), &r.key, key_of(&key))
+                .decrypt(&key, ciphertext, r)
                 .map_err(|e| Error::Failed(format!("{project}: `{}`: {e}", r.name())))?;
             values.insert(r.name(), value);
         }
@@ -257,6 +292,28 @@ impl Inner {
             values,
         })
     }
+}
+
+/// Refuses keys a program binding holds, by the signed manifest or this box's Keychain pins
+/// (pins survive an older manifest pushed back onto the default branch).
+fn refuse_bound(
+    project: &ProjectId,
+    wanted: &BTreeSet<SecretRef>,
+    signed: &manifest::Manifest,
+    root: Option<&super::root::Root>,
+) -> Result<()> {
+    for r in wanted {
+        let pinned = root.and_then(|root| root.bound_by(project.as_str(), &r.name()));
+        let bound = signed.bound_by(&r.file, &r.key).map(|b| b.name.as_str());
+        if let Some(binding) = bound.or(pinned) {
+            return Err(Error::Failed(format!(
+                "{project}: `{}` is bound to the program of binding `{binding}`; only \
+                 `cy exec {project} {binding}` delivers it",
+                r.name()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// One file of [`verify`].

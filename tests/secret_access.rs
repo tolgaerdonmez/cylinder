@@ -85,17 +85,14 @@ fn a_job_gets_only_its_granted_key_from_a_shared_file() {
         Some("bedesten-value-1".to_owned())
     );
     assert!(set.get("agent", "hetzner-read").is_none());
+    // The file is decrypted inside cy (its MAC covers every value); the box identity never
+    // reaches sops, so sops is not asked to decrypt at all.
     let decrypts: Vec<Vec<String>> = env
         .sops_calls()
         .into_iter()
         .filter(|c| c.iter().any(|a| a == "decrypt"))
         .collect();
-    assert_eq!(decrypts.len(), 1, "{decrypts:?}");
-    assert!(decrypts[0].iter().any(|a| a == "[\"bedesten\"]"));
-    assert!(
-        !decrypts[0].iter().any(|a| a.contains("hetzner")),
-        "the other key is never extracted"
-    );
+    assert!(decrypts.is_empty(), "{decrypts:?}");
     let both = env.read(&[BEDESTEN, HETZNER]).unwrap();
     assert_eq!(both.names(), ["agent/bedesten", "agent/hetzner-read"]);
 }

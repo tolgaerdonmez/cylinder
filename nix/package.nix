@@ -2,7 +2,9 @@
 # rust-toolchain.toml (see flake.nix); nixpkgs' default rustc may be older than `rust-version`.
 {
   lib,
+  stdenv,
   rustPlatform,
+  rcodesign,
   bun,
   cacert,
   git,
@@ -26,6 +28,7 @@ rustPlatform.buildRustPackage {
       ../clippy.toml
       ../rustfmt.toml
       ../crates
+      ../examples
       ../plugins
       ../sdk
       ../src
@@ -54,6 +57,44 @@ rustPlatform.buildRustPackage {
   ];
   SSL_CERT_FILE = "${cacert}/etc/ssl/certs/ca-bundle.crt";
   __darwinAllowLocalNetworking = true;
+  # The codehash-exec tests create throwaway keychains and sign test programs with
+  # /usr/bin/security and /usr/bin/codesign; the build user has no keychain, so they run in the
+  # developer's `cargo test` instead.
+  CYLINDER_SKIP_MACOS_SECURITY_TESTS = "1";
+
+  # macOS: `cy` runs with the hardened runtime, so no DYLD_* variable or debugger can reach the
+  # process that holds the Keychain root and decrypts bound secrets. Library validation then
+  # refuses any non-system dylib from the nix store (they carry no Team ID), so `cy` must link
+  # only system libraries: libiconv is the one Rust's std pulls in, and the system copy has the
+  # same compatibility version. Any other nix-store dylib fails the build here rather than at
+  # run time. The ad-hoc signature (cdhash only, no Apple Developer identity) is what the
+  # Keychain item's ACL trusts.
+  nativeBuildInputs = lib.optionals stdenv.hostPlatform.isDarwin [ rcodesign ];
+  postFixup = lib.optionalString stdenv.hostPlatform.isDarwin ''
+    cy=$out/bin/cy
+    for dylib in $(otool -L "$cy" | tail -n +2 | awk '{print $1}' | grep '^/nix/store/' || true); do
+      case "$(basename "$dylib")" in
+        libiconv.2.dylib) install_name_tool -change "$dylib" /usr/lib/libiconv.2.dylib "$cy" ;;
+        *)
+          echo "cy links $dylib, which library validation refuses under the hardened runtime" >&2
+          exit 1
+          ;;
+      esac
+    done
+    if otool -L "$cy" | tail -n +2 | grep -q '/nix/store/'; then
+      echo "cy still links a nix-store dylib" >&2
+      exit 1
+    fi
+    rcodesign sign --code-signature-flags runtime "$cy"
+  '';
+  doInstallCheck = stdenv.hostPlatform.isDarwin;
+  # The signed binary must start (library validation passes) and carry the runtime flag.
+  installCheckPhase = ''
+    runHook preInstallCheck
+    $out/bin/cy --version
+    rcodesign print-signature-info $out/bin/cy | grep -q 'runtime'
+    runHook postInstallCheck
+  '';
 
   meta = {
     inherit (manifest.package) description;
