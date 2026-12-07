@@ -139,7 +139,9 @@ cy keychain trust                         # after each cy update: one Keychain p
 
 A bound program reads one JSON object from the descriptor in `CYLINDER_SECRETS_FD` (3, or 0 with `--stdin`); its environment is only `PATH`, `HOME` and that variable.
 A changed program is killed before it runs: `program changed: cdhash X, approved Y` (exit 4); approve the new build with `cy bind add` again.
-What the program prints belongs to whoever ran `cy exec`. Same-user programs can still delete the Keychain item (denial of service), and Linux has no equivalent yet.
+What the program prints belongs to whoever ran `cy exec`.
+Any same-user program can still delete the Keychain item or replace it with its own. The replacement cannot hold the box's identity, so the box stops decrypting (denial of service) and nothing is revealed; but `cy` cannot tell a replaced item from its own, so never register a box whose recipient changed for a reason you do not know.
+Debugger attach is left to macOS (both programs are hardened without `get-task-allow`, and `cy exec` refuses a debugged process); attaching was not tested. Linux has no equivalent yet.
 
 ## Kubernetes
 

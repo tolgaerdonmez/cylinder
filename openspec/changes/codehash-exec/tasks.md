@@ -27,3 +27,10 @@
 ## 6. Integration checks
 
 - [x] 6.1 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, the relevant test suites and `openspec validate codehash-exec --strict`; verify all pass
+
+## 7. Open-source review of the Keychain limits
+
+- [x] 7.1 Write the root only by creating items (pins included) and remove the in-place data write from `cylinder-sys`; verify `a_swapped_item_never_receives_the_root` passes
+- [x] 7.2 Make `cy keychain migrate` refuse an existing item without `root/age.key` or the marker and rewrite a kept one; verify `migrate_never_adopts_a_planted_item` passes
+- [x] 7.3 Check that `cy bind add` refuses a hardened program with `get-task-allow`; verify `a_changed_or_unhardened_program_is_refused` passes
+- [x] 7.4 Align README, design, specs, code comments and the runbook with what was measured (replacement, debugger attach, the trust prompt); verify `openspec validate codehash-exec --strict` passes

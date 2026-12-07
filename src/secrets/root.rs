@@ -7,11 +7,21 @@
 //! without the marker the box uses the plain file as before.
 //!
 //! Measured limits (see the `codehash-exec` change): the ACL keeps the item's data secret, but
-//! any program of the same user can delete or overwrite the item. Everything lives in one item,
-//! so a forged payload never carries the real identity: tampering denies service but cannot
-//! reveal or redirect a secret. A `cy` with another cdhash (an update, or an old build) cannot
-//! read the item until the owner approves it once at a Keychain prompt with
-//! `cy keychain trust`, which then rewrites the item so only that `cy` is trusted.
+//! any program of the same user can delete the item or replace it with one of its own (its own
+//! identity, owner key and ACL). So:
+//!
+//! - the root is only ever written by creating a fresh item with this `cy`'s ACL (`rewrite`),
+//!   never into the item found under its name, and `migrate` never adopts an item it cannot
+//!   show this box made;
+//! - a replacement cannot carry the real identity (only this `cy` can read it), so it leaves
+//!   `cy` with an identity that decrypts none of the box's files: the box stops working, and
+//!   nothing already encrypted is revealed. `cy` cannot tell a replaced item from its own; the
+//!   sign is the box's recipient changing, and the owner must not register a changed recipient
+//!   without knowing why it changed.
+//!
+//! A `cy` with another cdhash (an update, or an old build) cannot read the item until the
+//! owner approves it once at a Keychain prompt with `cy keychain trust`, which then rewrites
+//! the item so only that `cy` is trusted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -158,13 +168,15 @@ impl Root {
             .map(|(b, _)| b.as_str())
     }
 
-    /// Writes the root back to its item (pins changed).
+    /// Writes the root back (pins changed) into a fresh item this `cy` creates, never into the
+    /// item that is there: a same-user program may have swapped that one for an item anyone can
+    /// read since the root was loaded, and writing into it would hand over the identity.
     ///
     /// # Errors
     ///
-    /// The Keychain write fails.
+    /// A Keychain step fails.
     pub fn save(&self) -> Result<()> {
-        platform::replace(&self.location, &self.location.account, &self.encode()?)
+        rewrite(&self.location, &self.encode()?)
     }
 }
 
@@ -321,8 +333,9 @@ pub fn migrate(state_dir: &Path, keychain: Option<PathBuf>, owner_key: &str) -> 
         service: SERVICE.to_owned(),
         account,
     };
-    if let Some(existing) = self::location(state_dir)?
-        && existing != location
+    let marked = self::location(state_dir)?;
+    if let Some(existing) = &marked
+        && *existing != location
     {
         return Err(Error::Failed(format!(
             "this box already uses the Keychain root in {}; run `cy keychain status`",
@@ -353,21 +366,7 @@ pub fn migrate(state_dir: &Path, keychain: Option<PathBuf>, owner_key: &str) -> 
             root.identity.recipient().to_owned()
         }
         Read::Found(bytes) => {
-            // A re-run after an interrupted migration: adopt the item if it agrees.
-            let existing = Root::decode(&bytes, location.clone())?;
-            if plain.is_some() && existing.identity.recipient() != root.identity.recipient() {
-                return Err(Error::Failed(
-                    "the Keychain already holds a different cylinder identity for this state \
-                     directory; nothing was changed"
-                        .to_owned(),
-                ));
-            }
-            if existing.owner_key != root.owner_key {
-                return Err(Error::Failed(
-                    "the Keychain root holds another owner key; nothing was changed".to_owned(),
-                ));
-            }
-            existing.identity.recipient().to_owned()
+            keep_existing(&bytes, &location, &root, plain.is_some(), marked.is_some())?
         }
         Read::Denied(why) => return Err(untrusted(&why)),
     };
@@ -401,6 +400,52 @@ pub fn migrate(state_dir: &Path, keychain: Option<PathBuf>, owner_key: &str) -> 
         new_identity,
         removed,
     })
+}
+
+/// `migrate` found an item under the root's name: keep it only when this box can show it made
+/// it (`root/age.key` holds the same identity, or the marker exists), and then rewrite it with
+/// this `cy`'s ACL. Returns the recipient it holds.
+fn keep_existing(
+    bytes: &[u8],
+    location: &Location,
+    root: &Root,
+    from_plain: bool,
+    marked: bool,
+) -> Result<String> {
+    // A re-run after an interrupted or finished migration. Without the plain file and
+    // without the marker nothing shows this box ever made the item: any same-user
+    // program can create one under this name, with its own identity and an ACL it
+    // chose, so adopting it would make its recipient this box's.
+    let existing = Root::decode(bytes, location.clone())?;
+    if !from_plain && !marked {
+        return Err(Error::Failed(format!(
+            "{} already has a cylinder item for this state directory, but this box \
+             never migrated to it, so cy cannot tell who created it; nothing was \
+             changed. If you did not create it, treat the box as tampered with. To \
+             start over with a new identity, delete it (`security \
+             delete-generic-password -s {} -a '{}'`) and run `cy keychain migrate` \
+             again",
+            platform::keychain_path(location),
+            location.service,
+            location.account
+        )));
+    }
+    if from_plain && existing.identity.recipient() != root.identity.recipient() {
+        return Err(Error::Failed(
+            "the Keychain already holds a different cylinder identity for this state \
+             directory; nothing was changed"
+                .to_owned(),
+        ));
+    }
+    if existing.owner_key != root.owner_key {
+        return Err(Error::Failed(
+            "the Keychain root holds another owner key; nothing was changed".to_owned(),
+        ));
+    }
+    // Whoever created the item chose its ACL: write a fresh one only this cy can read.
+    let keep = if from_plain { root } else { &existing };
+    rewrite(location, &keep.encode()?)?;
+    Ok(existing.identity.recipient().to_owned())
 }
 
 fn write_marker(state_dir: &Path, location: &Location) -> Result<()> {
@@ -451,28 +496,37 @@ pub fn trust(state_dir: &Path) -> Result<Trusted> {
         State::File => unreachable!("a marker exists"),
     };
     platform::allow_interaction(false);
-    let bytes = root.encode()?;
+    rewrite(&location, &root.encode()?)?;
+    Ok(Trusted {
+        keychain: platform::keychain_path(&location),
+        trusted_cdhash: self_cdhash().unwrap_or_default(),
+    })
+}
+
+/// Writes `bytes` as the root in items this `cy` creates (so their ACL trusts only it): a
+/// staging item first, then the main item, each read back before the next step. Data is only
+/// ever written by creating an item, never into an existing one, whose ACL may not be `cy`'s.
+/// A same-user program that re-creates the main item in between makes the create fail; the
+/// root then stays in the staging item, which only this `cy` can read.
+fn rewrite(location: &Location, bytes: &[u8]) -> Result<()> {
     let staging = format!("{}{STAGING}", location.account);
     let readable = |account: &str| -> Result<()> {
-        match platform::read(&location, account, false)? {
-            Read::Found(b) if b.as_slice() == bytes.as_slice() => Ok(()),
+        match platform::read(location, account, false)? {
+            Read::Found(b) if b.as_slice() == bytes => Ok(()),
             _ => Err(Error::Failed(format!(
                 "the rewritten Keychain item {account} does not read back; run \
                  `cy keychain trust` again"
             ))),
         }
     };
-    platform::delete(&location, &staging)?;
-    platform::create(&location, &staging, &bytes)?;
+    platform::delete(location, &staging)?;
+    platform::create(location, &staging, bytes)?;
     readable(&staging)?;
-    platform::delete(&location, &location.account)?;
-    platform::create(&location, &location.account, &bytes)?;
+    platform::delete(location, &location.account)?;
+    platform::create(location, &location.account, bytes)?;
     readable(&location.account)?;
-    platform::delete(&location, &staging)?;
-    Ok(Trusted {
-        keychain: platform::keychain_path(&location),
-        trusted_cdhash: self_cdhash().unwrap_or_default(),
-    })
+    platform::delete(location, &staging)?;
+    Ok(())
 }
 
 /// `cy keychain status` and the doctor line.
@@ -628,12 +682,6 @@ mod platform {
             .map_err(|e| Error::Failed(e.to_string()))
     }
 
-    pub fn replace(l: &Location, account: &str, data: &[u8]) -> Result<()> {
-        open(l)?
-            .replace(&l.service, account, data)
-            .map_err(|e| Error::Failed(e.to_string()))
-    }
-
     pub fn delete(l: &Location, account: &str) -> Result<()> {
         open(l)?
             .delete(&l.service, account)
@@ -673,10 +721,6 @@ mod platform {
     }
 
     pub fn create(_: &Location, _: &str, _: &[u8]) -> Result<()> {
-        Err(unsupported())
-    }
-
-    pub fn replace(_: &Location, _: &str, _: &[u8]) -> Result<()> {
         Err(unsupported())
     }
 

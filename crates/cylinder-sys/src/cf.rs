@@ -109,12 +109,6 @@ unsafe extern "C" {
         data: *mut c_void,
     ) -> OSStatus;
     pub fn SecKeychainItemDelete(item: SecKeychainItemRef) -> OSStatus;
-    pub fn SecKeychainItemModifyAttributesAndData(
-        item: SecKeychainItemRef,
-        attr_list: *const SecKeychainAttributeList,
-        length: u32,
-        data: *const c_void,
-    ) -> OSStatus;
     pub fn SecKeychainItemCreateFromContent(
         item_class: u32,
         attr_list: *mut SecKeychainAttributeList,

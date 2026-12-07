@@ -10,7 +10,9 @@
 //!   changing the ACL always needs the keychain password at a prompt.
 //!
 //! So the item keeps its data secret but does not keep it intact; callers must treat a payload
-//! they cannot recognize as an error. Every call here runs with user interaction off unless
+//! they cannot recognize as an error. There is deliberately no call that writes data into an
+//! existing item: the item found under a name may have been swapped for one whose ACL trusts
+//! any program, so new data only ever goes into an item created here, with this program's ACL. Every call here runs with user interaction off unless
 //! [`allow_interaction`] turned it on, so nothing raises a dialog by accident.
 
 use std::ffi::{CString, c_void};
@@ -296,34 +298,6 @@ impl Keychain {
                 "the keychain already has an item for {service} / {account}"
             ))),
             other => Err(fail("cannot create the keychain item", other)),
-        }
-    }
-
-    /// Replaces the item's data (allowed for any program of the same user; the ACL is kept).
-    ///
-    /// # Errors
-    ///
-    /// The item is missing or the call fails.
-    pub fn replace(&self, service: &str, account: &str, data: &[u8]) -> Result<(), Error> {
-        let (status, item, _) = self.find(service, account, false)?;
-        let item = match (status, item) {
-            (0, Some(item)) => item,
-            (other, _) => return Err(fail("cannot find the keychain item", other)),
-        };
-        let n = u32::try_from(data.len()).map_err(|_| Error("the data is too large".to_owned()))?;
-        // SAFETY: `item` is live; `data` holds `n` bytes.
-        let status = unsafe {
-            cf::SecKeychainItemModifyAttributesAndData(
-                item.as_CFTypeRef().cast_mut(),
-                std::ptr::null(),
-                n,
-                data.as_ptr().cast(),
-            )
-        };
-        if status == 0 {
-            Ok(())
-        } else {
-            Err(fail("cannot update the keychain item", status))
         }
     }
 

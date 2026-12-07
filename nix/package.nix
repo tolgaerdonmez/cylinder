@@ -62,8 +62,10 @@ rustPlatform.buildRustPackage {
   # developer's `cargo test` instead.
   CYLINDER_SKIP_MACOS_SECURITY_TESTS = "1";
 
-  # macOS: `cy` runs with the hardened runtime, so no DYLD_* variable or debugger can reach the
-  # process that holds the Keychain root and decrypts bound secrets. Library validation then
+  # macOS: `cy` runs with the hardened runtime and without get-task-allow, so DYLD_* variables
+  # cannot inject code into the process that holds the Keychain root and decrypts bound secrets
+  # (measured). That a debugger cannot attach either is Apple's rule for such processes while
+  # SIP is on; it was not measured here. Library validation then
   # refuses any non-system dylib from the nix store (they carry no Team ID), so `cy` must link
   # only system libraries: libiconv is the one Rust's std pulls in, and the system copy has the
   # same compatibility version. Any other nix-store dylib fails the build here rather than at

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Keeps the box's age identity and the owner's public key where only the current `cy` can read them, so that no other program of the same user can decrypt the project's secrets or swap the key that verifies bindings.
+Keeps the box's age identity and the owner's public key where only the current `cy` can read them, so that no other program of the same user can decrypt the project's secrets. Such a program can still delete the item or replace it with its own; that stops the box from decrypting but reveals nothing.
 
 ## ADDED Requirements
 
@@ -33,6 +33,24 @@ With the marker present, every use of the box identity and of the owner key (gra
 #### Scenario: Updated cy
 - **WHEN** a rebuilt `cy` (another cdhash) runs `cy exec` or `cy keychain status`
 - **THEN** it reports the root as untrusted and tells the owner to run `cy keychain trust`, without any dialog
+
+### Requirement: Writes only create items
+Every write of the root (pins from `cy bind add`/`remove`, `cy keychain trust`, a `cy keychain migrate` that keeps an existing item) SHALL create new items with the running `cy`'s ACL - a staging item, then the main item, each read back - and SHALL never write data into an existing item.
+
+#### Scenario: Swapped item
+- **WHEN** another program replaces the item with one any program may read after `cy` loaded the root and before it saves it
+- **THEN** the save deletes that item and creates one whose ACL lists only this `cy`, and the replaced item never receives the identity
+
+### Requirement: Migration never adopts an unknown item
+When an item for the state directory already exists, `cy keychain migrate` SHALL change nothing and exit 1 unless `root/age.key` holds the same identity or the marker shows the box migrated before. An item it keeps SHALL be rewritten so the running `cy` is its only trusted application.
+
+#### Scenario: Planted item on a fresh box
+- **WHEN** an item exists for a state directory that has neither `root/age.key` nor the marker
+- **THEN** `cy keychain migrate` exits 1 and writes no marker
+
+#### Scenario: Planted copy of the plain identity
+- **WHEN** an item any program may read holds the same identity as `root/age.key`
+- **THEN** `cy keychain migrate` replaces it with an item whose ACL lists only this `cy` before removing `root/age.key`
 
 ### Requirement: Re-approving after an update
 `cy keychain trust` SHALL read the item, allowing the Keychain's password prompt only when stdin is a terminal and `CYLINDER_NO_TTY` is unset; without a terminal it SHALL exit 3. After reading, it SHALL rewrite the item so the running `cy` is its only trusted application: a staging item first, then the main item, each read back before the next step; an interrupted rewrite SHALL be finished from the staging item.

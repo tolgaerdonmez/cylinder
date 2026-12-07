@@ -438,6 +438,48 @@ fn a_changed_or_unhardened_program_is_refused() {
     );
     assert_eq!(code, 1);
     assert!(err.contains("hardened runtime"), "{err}");
+    // Nor is a hardened program a debugger may attach to (get-task-allow).
+    let debuggable = b.bin.path().join("debuggable");
+    let plist = b.bin.path().join("get-task-allow.plist");
+    std::fs::write(
+        &plist,
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \
+         \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\"><dict><key>com.apple.security.get-task-allow</key><true/>\
+         </dict></plist>\n",
+    )
+    .unwrap();
+    std::fs::copy(probe(), &debuggable).unwrap();
+    let (ok, out) = run(
+        "/usr/bin/codesign",
+        &[
+            "-f",
+            "-s",
+            "-",
+            "-o",
+            "runtime",
+            "--entitlements",
+            plist.to_str().unwrap(),
+            debuggable.to_str().unwrap(),
+        ],
+    );
+    assert!(ok, "{out}");
+    let (code, _, err) = b.cy(
+        None,
+        &[
+            "bind",
+            "add",
+            "login",
+            "--program",
+            debuggable.to_str().unwrap(),
+            "--secret",
+            "agent/password",
+            "--passphrase-file",
+            pass.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 1);
+    assert!(err.contains("get-task-allow"), "{err}");
 
     b.bind(&b.helper());
     b.env.publish("bind login");
@@ -559,4 +601,178 @@ fn an_updated_cy_waits_for_the_owner() {
     assert!(acl.contains(&cy_hash), "{acl}");
     let (code, out, err) = b.exec(&[]);
     assert_eq!(code, 0, "{out}\n{err}");
+}
+
+/// A same-user program swaps the root item for one any program can read, between `cy` loading
+/// the root and saving it (as `cy bind add` does when it pins). The save must not write the
+/// identity into the swapped item: it creates a fresh item trusted only by this program.
+#[test]
+fn a_swapped_item_never_receives_the_root() {
+    use cylinder::secrets::root::{self, Pin, State};
+    if skip() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let keychain = Keychain::new(tmp.path());
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    // The ed25519 base point: a valid public key, nothing signs with it here.
+    let owner = "5866666666666666666666666666666666666666666666666666666666666666";
+    let done = root::migrate(&state, Some(keychain.path.clone()), owner).unwrap();
+    let State::Ready(mut loaded) = root::load(&state).unwrap() else {
+        panic!("the migrated root does not load");
+    };
+    let kc = keychain.path.to_str().unwrap();
+    let account = done.account.clone();
+
+    // The swap: delete cy's item, create one with the same name that any program may read.
+    assert!(
+        cylinder_sys::keychain::Keychain::open(&keychain.path)
+            .unwrap()
+            .delete(root::SERVICE, &account)
+            .unwrap()
+    );
+    let (ok, out) = run(
+        "/usr/bin/security",
+        &[
+            "add-generic-password",
+            "-s",
+            root::SERVICE,
+            "-a",
+            &account,
+            "-l",
+            "planted",
+            "-w",
+            "planted",
+            "-A",
+            kc,
+        ],
+    );
+    assert!(ok, "{out}");
+
+    loaded
+        .bound
+        .entry("acme/app".to_owned())
+        .or_default()
+        .insert(
+            "login".to_owned(),
+            Pin {
+                cdhash: "00".repeat(20),
+                secrets: std::iter::once("portal-login/password".to_owned()).collect(),
+            },
+        );
+    loaded.save().unwrap();
+
+    // Attributes only (never -w or -g): the planted item is gone, cy's own item replaced it.
+    let (ok, attrs) = run(
+        "/usr/bin/security",
+        &[
+            "find-generic-password",
+            "-s",
+            root::SERVICE,
+            "-a",
+            &account,
+            kc,
+        ],
+    );
+    assert!(ok, "{attrs}");
+    assert!(!attrs.contains("planted"), "{attrs}");
+    assert!(attrs.contains("cylinder root ("), "{attrs}");
+    let acl = keychain.acl();
+    assert_eq!(acl.matches("cdhash H\"").count(), 1, "{acl}");
+    let State::Ready(again) = root::load(&state).unwrap() else {
+        panic!("the saved root does not load");
+    };
+    assert_eq!(again.identity.recipient(), done.recipient);
+    assert!(again.pin("acme/app", "login").is_some());
+}
+
+/// `cy keychain migrate` never adopts an item it cannot show it made: without the plain file
+/// and the marker it refuses, and an item that matches the plain file is rewritten so only
+/// this program can read it, whatever ACL it was planted with.
+#[test]
+fn migrate_never_adopts_a_planted_item() {
+    use cylinder::secrets::identity::Identity;
+    use cylinder::secrets::root::{self, State};
+    use std::os::unix::fs::PermissionsExt as _;
+    if skip() {
+        return;
+    }
+    let owner = "5866666666666666666666666666666666666666666666666666666666666666";
+    let tmp = tempfile::tempdir().unwrap();
+    let keychain = Keychain::new(tmp.path());
+    let kc = keychain.path.to_str().unwrap();
+    let plant = |state: &Path, identity: &Identity| {
+        let account = std::path::absolute(state).unwrap().display().to_string();
+        let payload = serde_json::json!({
+            "version": 1,
+            "kind": "cylinder-root",
+            "identity": identity.expose(),
+            "owner_key": owner,
+            "bound": {},
+        })
+        .to_string();
+        let (ok, out) = run(
+            "/usr/bin/security",
+            &[
+                "add-generic-password",
+                "-s",
+                root::SERVICE,
+                "-a",
+                &account,
+                "-l",
+                "planted",
+                "-w",
+                &payload,
+                "-A",
+                kc,
+            ],
+        );
+        assert!(ok, "{out}");
+        account
+    };
+
+    // A fresh box: a planted item with someone else's identity is refused, not adopted.
+    let fresh = tmp.path().join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    plant(&fresh, &Identity::generate());
+    let err = root::migrate(&fresh, Some(keychain.path.clone()), owner)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("never migrated"), "{err}");
+    assert!(!fresh.join(root::MARKER_FILE).exists());
+
+    // A box with root/age.key: an item planted with that identity (readable by anyone) is
+    // rewritten as this program's own item before the plain file goes.
+    let state = tmp.path().join("state");
+    std::fs::create_dir_all(state.join("root")).unwrap();
+    std::fs::set_permissions(state.join("root"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let identity = Identity::generate();
+    let key = state.join("root/age.key");
+    std::fs::write(&key, identity.to_file().as_bytes()).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let account = plant(&state, &identity);
+    let done = root::migrate(&state, Some(keychain.path.clone()), owner).unwrap();
+    assert_eq!(done.recipient, identity.recipient());
+    assert!(!key.exists());
+    let (ok, attrs) = run(
+        "/usr/bin/security",
+        &[
+            "find-generic-password",
+            "-s",
+            root::SERVICE,
+            "-a",
+            &account,
+            kc,
+        ],
+    );
+    assert!(ok, "{attrs}");
+    assert!(!attrs.contains("planted"), "{attrs}");
+    let State::Ready(_) = root::load(&state).unwrap() else {
+        panic!("the migrated root does not load");
+    };
+    // Exactly one trusted program in the whole keychain: this test's own item for `state`
+    // (the planted `fresh` item lists no application at all).
+    let acl = keychain.acl();
+    assert_eq!(acl.matches("cdhash H\"").count(), 1, "{acl}");
 }

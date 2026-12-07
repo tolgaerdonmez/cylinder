@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Makes the `cy` that holds the Keychain root a process no other program of the same user can inject code into or attach to.
+Makes the `cy` that holds the Keychain root a hardened-runtime process without `get-task-allow`, so no other program of the same user can inject code into it through the dynamic loader. Debugger attach is left to macOS and is not claimed beyond that.
 
 ## ADDED Requirements
 
