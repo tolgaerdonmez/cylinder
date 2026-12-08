@@ -98,11 +98,16 @@ rustPlatform.buildRustPackage {
     rcodesign sign --code-signature-flags runtime "$cy"
   '';
   doInstallCheck = stdenv.hostPlatform.isDarwin;
-  # The signed binary must start (library validation passes) and carry the runtime flag.
+  # The signed binary must start (library validation passes), carry the runtime flag and pass
+  # its own hardening check.
   installCheckPhase = ''
     runHook preInstallCheck
     $out/bin/cy --version
     rcodesign print-signature-info $out/bin/cy | grep -q 'runtime'
+    # `cy` sees itself hardened, so its Keychain, bind and exec commands do not refuse.
+    report=$(CYLINDER_STATE_DIR=$TMPDIR/cy-state CYLINDER_CONFIG_DIR=$TMPDIR/cy-config \
+      $out/bin/cy doctor --offline 2>&1 || true)
+    grep -q '^cy: hardened ' <<<"$report" || { echo "$report" >&2; exit 1; }
     runHook postInstallCheck
   '';
 

@@ -19,6 +19,7 @@ pub mod exec;
 pub mod fsutil;
 pub mod github;
 pub mod grant;
+pub mod hardening;
 pub mod host;
 pub mod k8s;
 pub mod kernel;

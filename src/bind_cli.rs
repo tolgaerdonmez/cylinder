@@ -1,5 +1,7 @@
 //! `cy bind …`, `cy exec` and `cy keychain …`: programs bound to secrets by cdhash, and the
-//! Keychain root they rely on (the `codehash-exec` change).
+//! Keychain root they rely on (the `codehash-exec` change). On macOS the commands that make the
+//! Keychain trust this `cy` or hand it bound secrets refuse on a `cy` that is not hardened
+//! ([`crate::hardening`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -8,6 +10,7 @@ use clap::Subcommand;
 
 use crate::app::App;
 use crate::exec::{self, Ran};
+use crate::hardening;
 use crate::host::Host;
 use crate::project::ProjectId;
 use crate::secret_cli::{OwnerArgs, audit, config, exit, print, print_report, tools};
@@ -104,6 +107,7 @@ pub fn run_bind(app: &App, command: BindCommand, json: bool) -> u8 {
             json,
         ),
         BindCommand::Remove { name, owner } => (|| {
+            hardening::require("cy bind remove")?;
             let tools = tools(app, owner.passphrase_file)?;
             let report = Checkout::new(owner.repo_dir).bind_remove(&tools, &name)?;
             let unpinned = pin(dir, &report.project, &name, None)?;
@@ -170,6 +174,7 @@ fn bind_add(
     owner: OwnerArgs,
     json: bool,
 ) -> Result<(), Error> {
+    hardening::require("cy bind add")?;
     secrets::check_box(name)
         .map_err(|_| Error::Usage(format!("invalid binding name `{name}`: expected [a-z0-9-]")))?;
     for s in &secrets {
@@ -345,6 +350,7 @@ async fn default_branch(
 
 async fn exec_inner(app: &App, project: &str, name: &str) -> Result<u8, (u8, String)> {
     let dir = app.state_dir.as_path();
+    hardening::require("cy exec").map_err(|e| err(&Error::Failed(e)))?;
     let id = ProjectId::parse(project).map_err(|e| err(&Error::Usage(e)))?;
     secrets::check_box(name)
         .map_err(|_| err(&Error::Usage(format!("invalid binding name `{name}`"))))?;
@@ -437,6 +443,7 @@ pub fn run_keychain(app: &App, command: KeychainCommand, json: bool) -> u8 {
     let dir = app.state_dir.as_path();
     exit(match command {
         KeychainCommand::Migrate { keychain } => (|| {
+            hardening::require("cy keychain migrate")?;
             let cfg = config(&app.config.owner)?;
             let owner_key = cfg.owner_key.clone().ok_or_else(|| {
                 Error::Failed(format!(
@@ -476,6 +483,7 @@ pub fn run_keychain(app: &App, command: KeychainCommand, json: bool) -> u8 {
             })
         })(),
         KeychainCommand::Trust => (|| {
+            hardening::require("cy keychain trust")?;
             let done = root::trust(dir)?;
             audit(
                 dir,

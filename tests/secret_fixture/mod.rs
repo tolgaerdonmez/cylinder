@@ -151,6 +151,8 @@ impl Env {
             .env("GH_TOKEN", PLANTED)
             .env("CYLINDER_NO_TTY", "1")
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            // `cy` as cargo links it is not hardened; debug builds may still run `cy bind`.
+            .env("CYLINDER_TEST_ALLOW_UNHARDENED", "1")
             .current_dir(self.work());
         cmd
     }

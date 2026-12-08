@@ -54,7 +54,6 @@ pub struct Seen {
 ///
 /// The first reason the process may not receive the secrets.
 pub fn check_guest(seen: &Seen, approved: &str) -> Result<(), String> {
-    use flags::{CS_DEBUGGED, CS_GET_TASK_ALLOW, CS_HARD, CS_KILL, CS_RUNTIME, CS_VALID};
     let cdhash = seen.cdhash.as_deref().unwrap_or("none");
     if cdhash != approved {
         return Err(format!(
@@ -66,6 +65,21 @@ pub fn check_guest(seen: &Seen, approved: &str) -> Result<(), String> {
             "the program's code signature is not valid (cdhash {cdhash})"
         ));
     }
+    check_hardened(seen, "the running program")
+}
+
+/// Checks that a running process (`who`, for the message) is hardened: valid, the hardened
+/// runtime with `CS_HARD`/`CS_KILL`, no `get-task-allow`, not debugged and no entitlement that
+/// re-opens injection. `cy` checks itself the same way ([`crate::hardening`]).
+///
+/// # Errors
+///
+/// The first reason the process is not hardened.
+pub fn check_hardened(seen: &Seen, who: &str) -> Result<(), String> {
+    use flags::{CS_DEBUGGED, CS_GET_TASK_ALLOW, CS_HARD, CS_KILL, CS_RUNTIME, CS_VALID};
+    if !seen.valid {
+        return Err(format!("{who}'s code signature is not valid"));
+    }
     let status = seen.status.unwrap_or_default();
     for (bit, name) in [
         (CS_VALID, "CS_VALID"),
@@ -74,9 +88,7 @@ pub fn check_guest(seen: &Seen, approved: &str) -> Result<(), String> {
         (CS_KILL, "CS_KILL"),
     ] {
         if status & bit == 0 {
-            return Err(format!(
-                "the running program lacks {name} (status {status:#x})"
-            ));
+            return Err(format!("{who} lacks {name} (status {status:#x})"));
         }
     }
     for (bit, name) in [
@@ -84,9 +96,7 @@ pub fn check_guest(seen: &Seen, approved: &str) -> Result<(), String> {
         (CS_DEBUGGED, "CS_DEBUGGED (it is or was debugged)"),
     ] {
         if status & bit != 0 {
-            return Err(format!(
-                "the running program has {name} (status {status:#x})"
-            ));
+            return Err(format!("{who} has {name} (status {status:#x})"));
         }
     }
     if let Some(e) = seen
@@ -94,7 +104,7 @@ pub fn check_guest(seen: &Seen, approved: &str) -> Result<(), String> {
         .iter()
         .find(|e| FORBIDDEN_ENTITLEMENTS.contains(&e.as_str()))
     {
-        return Err(format!("the program has the entitlement {e}"));
+        return Err(format!("{who} has the entitlement {e}"));
     }
     Ok(())
 }
@@ -496,6 +506,32 @@ mod tests {
             ..good()
         };
         assert!(check_guest(&unsigned, &approved).is_err());
+    }
+
+    #[test]
+    fn hardened_checks_ignore_the_cdhash() {
+        let any = Seen {
+            cdhash: None,
+            ..good()
+        };
+        assert_eq!(check_hardened(&any, "this cy"), Ok(()));
+        // What a plain `cargo build` gives: valid, linker-signed ad hoc, no hardened runtime.
+        let linker_signed = Seen {
+            status: Some(CS_VALID | 0x0002_0002),
+            ..good()
+        };
+        assert_eq!(
+            check_hardened(&linker_signed, "this cy").unwrap_err(),
+            "this cy lacks the hardened runtime (CS_RUNTIME) (status 0x20003)"
+        );
+        let debuggable = Seen {
+            entitlements: vec!["com.apple.security.get-task-allow".to_owned()],
+            ..good()
+        };
+        assert_eq!(
+            check_hardened(&debuggable, "this cy").unwrap_err(),
+            "this cy has the entitlement com.apple.security.get-task-allow"
+        );
     }
 
     #[test]

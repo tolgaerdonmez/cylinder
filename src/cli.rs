@@ -1015,7 +1015,12 @@ fn doctor_report(
     github: Option<&serde_json::Value>,
     extra: &commands::policy::Extra,
 ) -> Report {
-    let healthy = report.healthy() && extra.healthy();
+    let keychain = crate::secrets::root::status(&app.state_dir);
+    let me = crate::hardening::check();
+    // An unhardened cy is a problem on every Mac; the box is unhealthy once it relies on it (a
+    // Keychain root exists).
+    let exposed = me.hardened == Some(false) && keychain.root != "file";
+    let healthy = report.healthy() && extra.healthy() && !exposed;
     let mut warnings: Vec<String> = grant::separation_warning()
         .map(str::to_owned)
         .into_iter()
@@ -1036,7 +1041,6 @@ fn doctor_report(
             g["clock_skew_ms"].as_i64().unwrap_or_default()
         ));
     }
-    let keychain = crate::secrets::root::status(&app.state_dir);
     let separation = if app.is_privileged() {
         "cylinder-user"
     } else {
@@ -1051,6 +1055,14 @@ fn doctor_report(
     if let Some(p) = &keychain.problem {
         warnings.push(format!("keychain root: {p}"));
     }
+    if me.hardened == Some(false) {
+        warnings.push(format!(
+            "this cy is not hardened ({}): `cy keychain migrate|trust`, `cy bind add|remove` \
+             and `cy exec` refuse to run; use a cy built with nix or sign this one with `{}`",
+            me.problem.as_deref().unwrap_or("unknown reason"),
+            crate::hardening::SIGN_SCRIPT
+        ));
+    }
     let app_info = app.rootstore().app().ok().flatten();
     let mut json = json!({
         "state_dir": app.state_dir,
@@ -1058,6 +1070,7 @@ fn doctor_report(
         "journal": report,
         "separation": separation,
         "keychain": keychain,
+        "cy": me,
         "github": { "app": app_info, "online": github },
         "warnings": warnings,
     });
@@ -1114,6 +1127,23 @@ fn doctor_report(
     refs("refused", &report.refused, &mut text);
     refs("failed", &report.failed, &mut text);
     let _ = writeln!(text, "separation: {separation}");
+    match me.hardened {
+        Some(true) => {
+            let _ = writeln!(
+                text,
+                "cy: hardened (cdhash {})",
+                me.cdhash.as_deref().unwrap_or("unknown")
+            );
+        }
+        Some(false) => {
+            let _ = writeln!(
+                text,
+                "cy: not hardened ({})",
+                me.problem.as_deref().unwrap_or("unknown reason")
+            );
+        }
+        None => {}
+    }
     if let Some(j) = &jobs {
         match &j.worker {
             Some(w) => {

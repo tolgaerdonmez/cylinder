@@ -68,7 +68,15 @@ cargo build
 cargo run -- --help
 ```
 
-With nix, `nix build` builds `cy` with the same pinned toolchain and runs the test suite.
+With nix, `nix build` builds `cy` with the same pinned toolchain and runs the test suite; on macOS it also signs `cy` with the hardened runtime.
+
+On macOS without nix, build and sign `cy` with the script, which runs `cargo build --release`, signs `target/release/cy` ad hoc with the hardened runtime as the nix build does, checks the signature and that `cy` links only system libraries, and prints where the signed `cy` is (pass a path to sign an existing `cy` instead):
+
+```sh
+scripts/sign-macos.sh
+```
+
+A `cy` that is not hardened refuses `cy keychain migrate|trust`, `cy bind add|remove` and `cy exec` with a message pointing at the script, and `cy doctor` reports `cy: not hardened`; the other commands work as before.
 `cy` keeps its state in `$CYLINDER_STATE_DIR`, else `$XDG_STATE_HOME/cylinder`, else `~/.local/state/cylinder`, and reads its config from `$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`: `cylinder.toml` (`box`, `[identity]`, `[grants]`, `[profiles.*]`, `[kernel]`, `[plugins.*]`, `[projects."owner/repo"] url`, `[[label]]`) and `policy.toml` (`[[rule]]`).
 
 ## Set up a box
@@ -204,7 +212,9 @@ cy run --grant g_… --end-on-exit -- ./deploy.sh
 ## Programs bound to secrets
 
 On macOS some keys can be given to exactly one program, by the hash of its code (cdhash): a changed build or any other program gets nothing, and the grant path refuses those keys.
-This rests on three things together: the box's age identity and the owner key live in a Keychain item only the current `cy` can read (`cy keychain migrate`), `cy` starts the program itself and checks the running process before handing secrets over a pipe (`cy exec`), and both programs are signed with the hardened runtime (the nix build signs `cy`).
+This rests on three things together: the box's age identity and the owner key live in a Keychain item only the current `cy` can read (`cy keychain migrate`), `cy` starts the program itself and checks the running process before handing secrets over a pipe (`cy exec`), and both programs are signed with the hardened runtime (the nix build signs `cy`; a cargo build needs `scripts/sign-macos.sh`, see [Build](#build)).
+On a `cy` that is not hardened, `cy keychain migrate|trust`, `cy bind add|remove` and `cy exec` refuse to run, and `cy doctor` reports it as a problem once the box has a Keychain root.
+The refusal stops the owner from trusting or relying on a `cy` that can be injected; what stops the injection itself is the signature.
 
 ```sh
 cy keychain migrate                       # once per box, on a terminal (owner)
