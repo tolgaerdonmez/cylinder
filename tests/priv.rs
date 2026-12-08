@@ -10,7 +10,7 @@ mod support;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use priv_support::{BoxSetup, PrivBox, enabled, show};
+use priv_support::{BoxSetup, PrivBox, enabled, show, uid};
 use serde_json::{Value, json};
 
 fn setup(url: &str) -> BoxSetup<'_> {
@@ -489,4 +489,232 @@ fn unrouted_commands_are_refused_on_a_privileged_box() {
     assert!(v["recipient"].as_str().unwrap().starts_with("age1"));
     assert!(b.state().join("root/age.key").exists(), "made by cy-priv");
     assert!(!b.root.join("home/.local").exists());
+}
+
+/// A fake worker command: records its arguments and environment, then runs the command.
+fn fake_worker(b: &PrivBox) -> std::path::PathBuf {
+    let path = b.root.join("fake-sudo");
+    script(
+        &path,
+        &format!(
+            "printf '%s\\n' \"$@\" > '{log}/worker-argv'\nenv > '{log}/worker-env'\nexec \"$@\"",
+            log = b.root.display()
+        ),
+    );
+    path
+}
+
+/// The box's `[priv]` lines for the worker `agentw` started through [`fake_worker`].
+fn worker_lines(b: &PrivBox) -> String {
+    format!(
+        "worker = \"agentw\"\nworker_path = \"{}\"\nworker_command = [\"{}\"]",
+        std::env::var("PATH").unwrap_or_default(),
+        fake_worker(b).display()
+    )
+}
+
+const WORKER_UID: u32 = 4_000_001;
+
+#[test]
+fn an_orchestrator_starts_the_job_as_the_worker() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    b.write_passwd(&[("orch", uid()), ("agentw", WORKER_UID)]);
+    b.set_priv(&worker_lines(&b));
+    let g = grant(&b, "w1");
+    let before = last_used(&b, &g);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let out = b
+        .cy()
+        .env("GH_TOKEN", "ghp_orchestrator")
+        .env("ORCH_ONLY", "1")
+        .env("TERM", "xterm-test")
+        .args([
+            "run",
+            "--grant",
+            &g,
+            "--end-on-exit",
+            "--",
+            "sh",
+            "-c",
+            "test -z \"$GH_TOKEN$ORCH_ONLY\" && command -v gh",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains(&format!("{g}/bin/gh")),
+        "the workspace bin/ comes first: {}",
+        show(&out)
+    );
+    assert_ne!(last_used(&b, &g), before, "starting the job slid the grant");
+    let argv = std::fs::read_to_string(b.root.join("worker-argv")).expect("started as the worker");
+    assert!(argv.starts_with("sh\n-c\n"), "{argv}");
+    let job_env = std::fs::read_to_string(b.root.join("worker-env")).unwrap();
+    let names: Vec<&str> = job_env
+        .lines()
+        .filter_map(|l| l.split_once('=').map(|(k, _)| k))
+        .collect();
+    assert!(
+        job_env.contains(&format!("CYLINDER_GRANT={g}")),
+        "{job_env}"
+    );
+    assert!(job_env.contains("TERM=xterm-test"), "{job_env}");
+    assert!(
+        job_env.contains(&format!(
+            "PATH={}",
+            b.workspaces().join(&g).join("bin").display()
+        )),
+        "{job_env}"
+    );
+    for gone in [
+        "GH_TOKEN",
+        "ORCH_ONLY",
+        "HOME",
+        "CYLINDER_NO_TTY",
+        "GIT_CONFIG_NOSYSTEM",
+    ] {
+        assert!(!names.contains(&gone), "{gone} reached the job: {job_env}");
+    }
+    let (code, v) = b.call(&json!({ "op": "show", "grant": g }));
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["state"], "ended", "--end-on-exit: {v}");
+}
+
+#[test]
+fn the_worker_runs_its_job_directly() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let g = grant(&b, "w1");
+    b.write_passwd(&[("agentw", uid())]);
+    b.set_priv(&worker_lines(&b));
+    let out = b
+        .cy()
+        .args(["run", "--grant", &g, "--", "sh", "-c", "command -v gh"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    assert!(String::from_utf8_lossy(&out.stdout).contains(&format!("{g}/bin/gh")));
+    assert!(
+        !b.root.join("worker-argv").exists(),
+        "the worker's own job starts directly"
+    );
+}
+
+#[test]
+fn other_users_cannot_start_jobs() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let g = grant(&b, "w1");
+    b.write_config(&BoxSetup {
+        orchestrators: Some(vec!["orch".to_owned()]),
+        ..setup(&env.fake.url)
+    });
+    b.write_passwd(&[
+        ("eve", uid()),
+        ("orch", WORKER_UID + 1),
+        ("agentw", WORKER_UID),
+    ]);
+    b.set_priv(&worker_lines(&b));
+    let before = last_used(&b, &g);
+    let (code, v, out) = b.json(&["run", "--grant", &g, "--", "true"]);
+    assert_eq!(code, Some(1), "{}", show(&out));
+    assert_eq!(v["error"]["code"], "run.worker", "{v}");
+    assert!(!b.root.join("worker-argv").exists(), "nothing started");
+    assert!(
+        !b.run_root().join(&g).exists(),
+        "the grant's run lock was never made"
+    );
+    assert_eq!(last_used(&b, &g), before, "the grant was not slid");
+}
+
+/// When a grant was last slid (`grants.last_used_at`).
+fn last_used(b: &PrivBox, grant: &str) -> Option<i64> {
+    let journal = cylinder::state::open_with(&b.state(), &b.workspaces()).unwrap();
+    journal
+        .store()
+        .read(|conn| {
+            Ok(conn.query_row(
+                "SELECT last_used_at FROM grants WHERE id = ?1",
+                [grant],
+                |r| r.get::<_, Option<i64>>(0),
+            )?)
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_worker_is_refused_orchestrator_operations() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let g = grant(&b, "w1");
+    let l = lease(&b, &g);
+    b.write_config(&BoxSetup {
+        orchestrators: Some(vec!["agentw".to_owned(), format!("uid:{}", uid())]),
+        ..setup(&env.fake.url)
+    });
+    b.write_passwd(&[("agentw", uid())]);
+    b.set_priv("worker = \"agentw\"");
+    for request in [
+        json!({ "op": "grant", "subject": "w2", "repos": ["acme/app"] }),
+        json!({ "op": "list" }),
+        json!({ "op": "resume", "grant": g }),
+        json!({ "op": "approve", "grant": g, "quote": "yes ABCDEF" }),
+        json!({ "op": "end", "grant": g }),
+    ] {
+        let (code, v) = b.call(&request);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (1, Some("priv.role")),
+            "{request}: {v}"
+        );
+    }
+    // Its own grant, through its lease, still works.
+    let (code, v) = b.call(&json!({ "op": "mint", "grant": g, "lease": l, "owner": "acme" }));
+    assert_eq!(code, 0, "{v}");
+    let (_, v, _) = b.json(&["doctor", "--offline"]);
+    assert_eq!(v["jobs"], "shared-user", "{v}");
+    assert!(
+        v["warnings"]
+            .to_string()
+            .contains("listed in [priv] orchestrators"),
+        "{v}"
+    );
+}
+
+#[test]
+fn doctor_reports_the_job_split() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    b.write_passwd(&[("orch", uid()), ("agentw", WORKER_UID)]);
+    let (code, v, out) = b.json(&["doctor", "--offline"]);
+    assert!(matches!(code, Some(0 | 1)), "{}", show(&out));
+    assert_eq!(v["jobs"], "shared-user", "{v}");
+    assert!(v["warnings"].to_string().contains("share a user"), "{v}");
+    b.set_priv("worker = \"agentw\"");
+    let (_, v, _) = b.json(&["doctor", "--offline"]);
+    assert_eq!(v["jobs"], "worker-user", "{v}");
+    assert_eq!(v["worker"], "agentw", "{v}");
+    assert!(!v["warnings"].to_string().contains("share a user"), "{v}");
+    let out = b.cy().args(["doctor", "--offline"]).output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("jobs: worker-user (worker agentw)"),
+        "{}",
+        show(&out)
+    );
 }

@@ -30,7 +30,8 @@ pub fn cy_priv_bin() -> PathBuf {
     assert_cmd::cargo::cargo_bin("cy-priv")
 }
 
-fn uid() -> u32 {
+/// This test user's id.
+pub fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
@@ -145,6 +146,26 @@ other = 2002
             extra = setup.extra,
         );
         std::fs::write(self.config().join("cylinder.toml"), text).unwrap();
+    }
+
+    /// Adds `lines` to the `[priv]` section of the box's config.
+    pub fn set_priv(&self, lines: &str) {
+        let file = self.config().join("cylinder.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replacen("[priv]\n", &format!("[priv]\n{lines}\n"), 1);
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// Writes the box's user database (`etc/passwd` under the test root): `(name, uid)`.
+    pub fn write_passwd(&self, users: &[(&str, u32)]) {
+        let dir = self.root.join("etc");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = users
+            .iter()
+            .map(|(name, id)| format!("{name}:x:{id}:{id}::/home/{name}:/bin/sh"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(dir.join("passwd"), text).unwrap();
     }
 
     /// `cy-priv` with only the test root (and a PATH that has git) in its environment.

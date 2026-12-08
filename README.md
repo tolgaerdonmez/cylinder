@@ -141,8 +141,9 @@ imports = [ cylinder.nixosModules.cylinder ];
 services.cylinder = {
   enable = true;
   box = "devbox";                    # its own GitHub App is <owner>-devbox
-  users = [ "ada" ];                 # may run cy-priv through sudo (orchestrator, agents, your SSH user)
-  orchestrators = [ "ada" ];         # may grant, end, run and approve with a quote
+  orchestrators = [ "ada" ];         # may grant, end, run, approve with a quote, and start jobs as the worker
+  users = [ ];                       # more users who may run cy-priv through sudo (your SSH user)
+  # worker = "cylinder-worker";      # the user agent jobs run as (the default; created by the module)
   ownerKey = "<64 hex>";             # from `cy secret owner-key init` on your machine
   settings = {
     identity = { name = "Ada Lovelace"; email = "ada@example.com"; };
@@ -151,10 +152,15 @@ services.cylinder = {
 };
 ```
 
-The module creates the `cylinder` user (state and root material in `/var/lib/cylinder`, `0700`), `/etc/cylinder/cylinder.toml` from the options, workspaces under `/run/cylinder` readable by the `cylinder-agents` group, one sudo rule that lets the listed users run `/run/current-system/sw/bin/cy-priv` without arguments and nothing else, and a `gc` at boot.
+The module creates the `cylinder` user (state and root material in `/var/lib/cylinder`, `0700`), the worker user agent jobs run as (`cylinder-worker`, home `/var/lib/cylinder-worker`), `/etc/cylinder/cylinder.toml` from the options, workspaces under `/run/cylinder` readable by the `cylinder-agents` group, and a `gc` at boot.
+It adds two sudo rules: the orchestrators, the worker and the listed users may run `/run/current-system/sw/bin/cy-priv` without arguments as `cylinder` and nothing else; the orchestrators may run commands as the worker.
+The worker is never an orchestrator: the module refuses to evaluate if `orchestrators` names it, and `cy-priv` refuses it orchestrator operations even if a hand-edited config lists it.
 `cy-priv` reads one JSON request from stdin, ignores the caller's environment (except the `SUDO_UID` sudo sets) and working directory, and checks the caller per operation: orchestrators by user, jobs by their grant's lease, the owner by the passphrase at a terminal or a request signed with the owner key.
 On such a box `cy grant`, `cy run`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`).
-Jobs and an orchestrator that share one Unix user are kept out of root material and the database, but not from each other's operations.
+When an orchestrator runs `cy run --grant g_… -- <agent>`, the agent starts as the worker (`sudo -n -u cylinder-worker`) with only the workspace environment, a `PATH` with the workspace `bin/` first, and the terminal and locale variables; nothing else of the orchestrator's environment, so give the worker its own agent login in its home. Start jobs from a directory the worker can read, such as a checkout shared through a group.
+The job reaches its grant's credentials through its lease, and `cy grant`, `cy approve` and `cy grant end` of other grants are refused (`priv.role`). The worker's own `cy run` starts directly; any other user's is refused (`run.worker`).
+`cy doctor` says `jobs: worker-user (worker cylinder-worker)`, or `jobs: shared-user` with a warning when jobs could run as the orchestrator.
+All jobs share the one worker user, so a job can still read another grant's lease and act under it; separating jobs from each other is the next step (issue #19).
 
 From the owner's machine, over SSH (`[plugins.boxes-ssh.config] ssh`, `remote`):
 

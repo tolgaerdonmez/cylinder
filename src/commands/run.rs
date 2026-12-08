@@ -9,6 +9,9 @@
 //! grant as soon as the command exits, however it exits. If the wrapper itself is killed, the
 //! kernel drops the lock with it and the next non-hot `cy` call (or the boot-time `cy gc`) ends
 //! the grant, which removes its workspace and any secrets left in it.
+//!
+//! On a privileged box with a worker user (`[priv] worker`), an orchestrator's `cy run` starts
+//! the command as the worker with a rebuilt environment (see [`crate::privileged::worker`]).
 
 use std::collections::BTreeMap;
 use std::os::unix::process::ExitStatusExt as _;
@@ -25,6 +28,7 @@ use crate::kernel::Capability;
 use crate::output::{self, CyError, CyResult};
 use crate::privileged::client::Client;
 use crate::privileged::request::Op;
+use crate::privileged::worker::{self, Launch};
 use crate::project::ProjectId;
 use crate::secrets::SecretSet;
 use crate::workspace;
@@ -47,7 +51,15 @@ pub fn child_env(app: &App, grant: &Grant) -> CyResult<Vec<(String, String)>> {
 ///
 /// A `PATH` entry that cannot be joined.
 pub fn with_bin(bin: &std::path::Path) -> CyResult<String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    with_bin_on(bin, &std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// `path` with a workspace's `bin/` first.
+///
+/// # Errors
+///
+/// A `PATH` entry that cannot be joined.
+pub fn with_bin_on(bin: &std::path::Path, path: &std::ffi::OsStr) -> CyResult<String> {
     let joined = std::env::join_paths(
         std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path)),
     )
@@ -111,8 +123,14 @@ fn busy(grant_id: &str) -> CyError {
 /// The same through `cy-priv`: it checks the grant, creates the run lock and hands out the
 /// environment; the wrapper takes the lock (a read-only open is enough) before `--end-on-exit`
 /// is recorded, so the backstop never sees an unheld lock for a live wrapper. `cy-priv` refuses a
-/// grant that carries `secret:` keys: secret delivery does not go through it yet.
-fn start_privileged(client: &Client, grant_id: &str, end_on_exit: bool) -> CyResult<Started> {
+/// grant that carries `secret:` keys: secret delivery does not go through it yet. `PATH` is the
+/// workspace `bin/` before `launch`'s base path.
+fn start_privileged(
+    client: &Client,
+    grant_id: &str,
+    end_on_exit: bool,
+    launch: &Launch,
+) -> CyResult<Started> {
     let lease = client.lease(grant_id)?;
     let run = |end_on_exit: bool| {
         client.report(&Op::Run {
@@ -144,7 +162,8 @@ fn start_privileged(client: &Client, grant_id: &str, end_on_exit: bool) -> CyRes
         .as_str()
         .map(std::path::PathBuf::from)
         .ok_or_else(|| CyError::new("priv.bad_response", "cy-priv named no workspace"))?;
-    env.push(("PATH".to_owned(), with_bin(&bin)?));
+    let base = launch.base_path().unwrap_or_default();
+    env.push(("PATH".to_owned(), with_bin_on(&bin, &base)?));
     Ok((env, lock, Delivered::default()))
 }
 
@@ -269,15 +288,17 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
     let (program, rest) = argv
         .split_first()
         .ok_or_else(|| CyError::new("run.no_command", "nothing to run").exit(output::EXIT_USAGE))?;
+    // On a box with a worker user, who may start the job and as whom is settled before the
+    // grant is touched.
+    let launch = match app.client() {
+        Some(client) => worker::launch(&app.config.privileged, &client.roots)?,
+        None => Launch::Direct,
+    };
     let (env, lock, mut delivered) = match app.client() {
-        Some(client) => start_privileged(client, grant_id, end_on_exit)?,
+        Some(client) => start_privileged(client, grant_id, end_on_exit, &launch)?,
         None => start_local(app, grant_id, end_on_exit).await?,
     };
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(rest)
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
-        .envs(env);
+    let mut cmd = launch.command(program, rest, &env);
     delivered.apply(&mut cmd);
     let mut child = cmd
         .spawn()

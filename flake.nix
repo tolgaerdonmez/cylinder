@@ -58,6 +58,10 @@
         in
         {
           linux-priv = pkgs.testers.runNixOSTest (import ./nix/tests/linux-priv.nix self);
+          # The module refuses a worker that is also an orchestrator (evaluation only).
+          worker-not-orchestrator = import ./nix/tests/worker-not-orchestrator.nix {
+            inherit self nixpkgs pkgs;
+          };
         }
       );
     };

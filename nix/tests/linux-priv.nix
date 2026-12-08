@@ -1,6 +1,9 @@
-# NixOS VM test for K-3 and K-3a: with cylinder's module, an agent user cannot read the App key
-# or write cylinder's state, sudo runs `cy-priv` only without arguments, the agent cannot grant,
-# and the orchestrator's grant lets the agent's credential helper mint a token through sudo.
+# NixOS VM test for K-3, K-3a and the worker user: with cylinder's module, the worker cannot read
+# the App key or write cylinder's state, sudo runs `cy-priv` only without arguments, the worker
+# cannot grant, and the orchestrator's grant lets the worker's credential helper mint a token
+# through sudo. A job the orchestrator starts with `cy run` runs as the worker, keeps none of
+# the orchestrator's environment, cannot call orchestrator operations and still mints through its
+# lease; only orchestrators may run commands as the worker.
 #
 #   nix build .#checks.x86_64-linux.linux-priv     (needs a Linux builder)
 self:
@@ -53,6 +56,33 @@ let
 
     HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
   '';
+
+  # A job: says who it runs as and tries the orchestrator operations on another grant.
+  job = pkgs.writeShellScript "cylinder-job" ''
+    other=$1
+    echo "user=$(id -un)"
+    echo "home=$HOME"
+    echo "gh=$(command -v gh)"
+    try() {
+      name=$1
+      shift
+      if out=$("$@" 2>&1); then verdict=allowed; else verdict=refused; fi
+      echo "$name=$verdict $(printf '%s' "$out" | tr '\n' ' ')"
+    }
+    try grant cy --json grant w9 --repo acme/app
+    try list cy --json grant list
+    try resume cy --json grant resume "$other"
+    try approve cy --json approve "$other" --quote "yes ABCDEF"
+    try end-other cy --json grant end "$other"
+    if printf 'protocol=http\nhost=127.0.0.1:8080\npath=acme/app.git\n' \
+      | cy git-credential get --grant "$CYLINDER_GRANT" | grep -q '^password=ghs_vmtest'; then
+      echo mint=ok
+    else
+      echo mint=failed
+    fi
+    if ls /home/orch >/dev/null 2>&1; then echo orch-home=readable; else echo orch-home=closed; fi
+    echo "leak=''${ORCH_SECRET:-none}"
+  '';
 in
 {
   name = "cylinder-linux-priv";
@@ -66,10 +96,9 @@ in
       services.cylinder = {
         enable = true;
         box = "devbox";
-        users = [
-          "orch"
-          "agent"
-        ];
+        # `orch` reaches cy-priv as an orchestrator, `cylinder-worker` (the default worker) as
+        # the user jobs run as; `agent` may run cy-priv but is neither.
+        users = [ "agent" ];
         orchestrators = [ "orch" ];
         settings = {
           identity = {
@@ -116,34 +145,76 @@ in
     box.succeed("chmod 0600 /var/lib/cylinder/root/app.json")
     box.succeed("rm /root/app.pem")
 
-    with subtest("the agent cannot read root material or the state"):
-        box.fail("su agent -c 'cat /var/lib/cylinder/root/app.json'")
-        box.fail("su agent -c 'ls /var/lib/cylinder'")
+    worker = "su cylinder-worker -c"
+
+    with subtest("the worker user exists and joins cylinder-agents"):
+        box.succeed("id -nG cylinder-worker | grep -qw cylinder-agents")
+        box.succeed("test \"$(stat -c %U:%a /var/lib/cylinder-worker)\" = cylinder-worker:700")
+        box.succeed("grep -qx 'worker = \"cylinder-worker\"' /etc/cylinder/cylinder.toml")
+
+    with subtest("the worker cannot read root material or the state"):
+        box.fail(f"{worker} 'cat /var/lib/cylinder/root/app.json'")
+        box.fail(f"{worker} 'ls /var/lib/cylinder'")
 
     with subtest("sudo runs cy-priv only without arguments"):
-        box.fail("su agent -c 'sudo -n -u cylinder /run/current-system/sw/bin/cy-priv --state-dir /tmp/x'")
-        box.fail("su agent -c 'sudo -n -u cylinder /run/current-system/sw/bin/cy gc'")
-        box.fail("su agent -c 'sudo -n -u cylinder /bin/sh -c id'")
+        box.fail(f"{worker} 'sudo -n -u cylinder /run/current-system/sw/bin/cy-priv --state-dir /tmp/x'")
+        box.fail(f"{worker} 'sudo -n -u cylinder /run/current-system/sw/bin/cy gc'")
+        box.fail(f"{worker} 'sudo -n -u cylinder /bin/sh -c id'")
         box.succeed("test ! -e /tmp/x")
 
-    with subtest("the agent is no orchestrator"):
-        out = box.fail("su agent -c 'cy --json grant w0 --repo acme/app'")
+    with subtest("the worker is no orchestrator"):
+        out = box.fail(f"{worker} 'cy --json grant w0 --repo acme/app'")
         assert "priv.role" in out, out
 
-    with subtest("the orchestrator grants and the agent re-mints through sudo"):
+    with subtest("only orchestrators may become the worker"):
+        box.fail("su agent -c 'sudo -n -u cylinder-worker id'")
+        box.fail(f"{worker} 'sudo -n -u orch id'")
+        out = box.succeed("su orch -c 'sudo -n -u cylinder-worker id -un'")
+        assert out.strip() == "cylinder-worker", out
+
+    with subtest("the orchestrator grants and the worker re-mints through sudo"):
         grant = json.loads(box.succeed("su orch -c 'cy --json grant w1 --repo acme/app'"))
         assert grant["state"] == "active", grant
         g = grant["grant"]
-        box.succeed(f"su agent -c 'test -r /run/cylinder/workspaces/{g}/lease'")
-        box.fail(f"su agent -c 'touch /run/cylinder/workspaces/{g}/bin/x'")
-        box.fail(f"su agent -c 'touch /run/cylinder/workspaces/{g}/env'")
+        box.succeed(f"{worker} 'test -r /run/cylinder/workspaces/{g}/lease'")
+        box.fail(f"{worker} 'touch /run/cylinder/workspaces/{g}/bin/x'")
+        box.fail(f"{worker} 'touch /run/cylinder/workspaces/{g}/env'")
         cred = box.succeed(
-            f"su agent -c 'printf \"protocol=http\\nhost=127.0.0.1:8080\\npath=acme/app.git\\n\" "
+            f"{worker} 'printf \"protocol=http\\nhost=127.0.0.1:8080\\npath=acme/app.git\\n\" "
             f"| cy git-credential get --grant {g}'"
         )
         assert "password=ghs_vmtest" in cred, cred
-        box.fail("su agent -c 'sqlite3 /var/lib/cylinder/cylinder.db \"select 1\"'")
-        box.fail("su agent -c 'cat /var/lib/cylinder/tokens/*/acme.json'")
+        box.fail(f"{worker} 'sqlite3 /var/lib/cylinder/cylinder.db \"select 1\"'")
+        box.fail(f"{worker} 'cat /var/lib/cylinder/tokens/*/acme.json'")
+
+    with subtest("a job the orchestrator starts runs as the worker and cannot orchestrate"):
+        other = json.loads(box.succeed("su orch -c 'cy --json grant w3 --repo acme/app'"))["grant"]
+        g2 = json.loads(box.succeed("su orch -c 'cy --json grant w2 --repo acme/app'"))["grant"]
+        out = box.succeed(
+            f"su orch -c 'cd /tmp && ORCH_SECRET=s3cret cy run --grant {g2} --end-on-exit -- ${job} {other}'"
+        )
+        seen = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        assert seen.get("user") == "cylinder-worker", out
+        assert seen.get("home") == "/var/lib/cylinder-worker", out
+        assert seen.get("gh") == f"/run/cylinder/workspaces/{g2}/bin/gh", out
+        for op in ["grant", "list", "resume", "approve", "end-other"]:
+            assert seen.get(op, "").startswith("refused"), (op, out)
+            assert "priv.role" in seen[op], (op, out)
+        assert seen.get("mint") == "ok", out
+        assert seen.get("orch-home") == "closed", out
+        assert seen.get("leak") == "none", out
+        box.succeed(f"test ! -e /run/cylinder/workspaces/{g2}")
+        shown = json.loads(box.succeed(f"su orch -c 'cy --json grant show {other}'"))
+        assert shown["state"] == "active", shown
+        out = box.fail(f"su agent -c 'cd /tmp && cy --json run --grant {other} -- true'")
+        assert "run.worker" in out, out
+
+    with subtest("doctor reports that jobs run as the worker"):
+        _, out = box.execute("su orch -c 'cy --json doctor --offline'")
+        doctor = json.loads(out)
+        assert doctor["jobs"] == "worker-user", doctor
+        assert doctor["worker"] == "cylinder-worker", doctor
+        assert doctor["separation"] == "cylinder-user", doctor
 
     with subtest("ending the grant wipes the workspace"):
         box.succeed(f"su orch -c 'cy grant end {g}'")

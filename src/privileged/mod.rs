@@ -17,6 +17,7 @@ pub mod client;
 pub mod request;
 pub mod server;
 pub mod signed;
+pub mod worker;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -165,7 +166,10 @@ pub fn default_command() -> Vec<String> {
 /// [priv]
 /// orchestrators = ["ada"]          # may grant, run, end, approve with a quote and panic
 /// path = "/run/current-system/sw/bin" # PATH of sops and git under cy-priv
+/// worker = "cylinder-worker"       # jobs run as this user; never an orchestrator
+/// worker_path = "/run/wrappers/bin:/run/current-system/sw/bin" # PATH of jobs, after bin/
 /// # command = ["sudo", "-n", "-u", "cylinder", "/run/current-system/sw/bin/cy-priv"]
+/// # worker_command = ["sudo", "-n", "-u", "cylinder-worker", "--preserve-env=…", "--"]
 /// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -177,6 +181,15 @@ pub struct PrivConfig {
     pub orchestrators: Vec<String>,
     /// The `PATH` of child programs under `cy-priv` (default [`DEFAULT_PATH`]).
     pub path: Option<String>,
+    /// The user agent jobs run as: `cy run` by an orchestrator starts the job as this user,
+    /// and this user is never an orchestrator.
+    pub worker: Option<String>,
+    /// The `PATH` of a job started as the worker, after the workspace `bin/` (default: the
+    /// caller's).
+    pub worker_path: Option<String>,
+    /// How `cy run` starts a job as the worker; the command follows it (default
+    /// [`worker::default_command`]).
+    pub worker_command: Option<Vec<String>>,
 }
 
 impl PrivConfig {
@@ -189,9 +202,25 @@ impl PrivConfig {
             .unwrap_or_else(default_command)
     }
 
-    /// Whether `uid` (named `name` in the user database, if known) is an orchestrator.
+    /// The worker user, when one is configured.
+    #[must_use]
+    pub fn worker(&self) -> Option<&str> {
+        self.worker.as_deref().filter(|w| !w.is_empty())
+    }
+
+    /// Whether the user named `name` is the worker.
+    #[must_use]
+    pub fn is_worker(&self, name: Option<&str>) -> bool {
+        matches!((self.worker(), name), (Some(w), Some(n)) if w == n)
+    }
+
+    /// Whether `uid` (named `name` in the user database, if known) is an orchestrator. The
+    /// worker never is, even when listed.
     #[must_use]
     pub fn is_orchestrator(&self, uid: u32, name: Option<&str>) -> bool {
+        if self.is_worker(name) {
+            return false;
+        }
         self.orchestrators
             .iter()
             .any(|entry| match entry.strip_prefix("uid:") {
@@ -212,17 +241,93 @@ pub fn caller_uid() -> u32 {
         .unwrap_or_else(|| rustix::process::getuid().as_raw())
 }
 
+/// The `(name, uid)` entries of the user database at `passwd`.
+fn passwd_entries(passwd: &Path) -> Vec<(String, u32)> {
+    let Ok(text) = std::fs::read_to_string(passwd) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split(':');
+            let name = fields.next()?;
+            let _password = fields.next()?;
+            let id: u32 = fields.next()?.parse().ok()?;
+            Some((name.to_owned(), id))
+        })
+        .collect()
+}
+
 /// The name of `uid` in the user database at `passwd`.
 #[must_use]
 pub fn user_name(passwd: &Path, uid: u32) -> Option<String> {
-    let text = std::fs::read_to_string(passwd).ok()?;
-    text.lines().find_map(|line| {
-        let mut fields = line.split(':');
-        let name = fields.next()?;
-        let _password = fields.next()?;
-        let id: u32 = fields.next()?.parse().ok()?;
-        (id == uid).then(|| name.to_owned())
-    })
+    passwd_entries(passwd)
+        .into_iter()
+        .find_map(|(name, id)| (id == uid).then_some(name))
+}
+
+/// The id of the user `name` in the user database at `passwd`.
+#[must_use]
+pub fn user_id(passwd: &Path, name: &str) -> Option<u32> {
+    passwd_entries(passwd)
+        .into_iter()
+        .find_map(|(n, id)| (n == name).then_some(id))
+}
+
+/// Whether jobs run as a user of their own, for `cy doctor`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Jobs {
+    /// `worker-user` or `shared-user`.
+    pub kind: &'static str,
+    /// The configured worker.
+    pub worker: Option<String>,
+    /// Why jobs and the orchestrator share a user.
+    pub warning: Option<String>,
+}
+
+/// How jobs are separated from the orchestrators under `cfg`, with the user database at
+/// `passwd`: `worker-user` when the worker exists and is not listed as an orchestrator.
+#[must_use]
+pub fn jobs(cfg: &PrivConfig, passwd: &Path) -> Jobs {
+    let shared = |worker: Option<&str>, warning: String| Jobs {
+        kind: "shared-user",
+        worker: worker.map(str::to_owned),
+        warning: Some(warning),
+    };
+    let Some(worker) = cfg.worker() else {
+        return shared(
+            None,
+            "jobs and the orchestrator share a user: a job can call orchestrator operations \
+             (set [priv] worker; the NixOS module's services.cylinder.worker)"
+                .to_owned(),
+        );
+    };
+    let Some(uid) = user_id(passwd, worker) else {
+        return shared(
+            Some(worker),
+            format!("the worker user `{worker}` does not exist: no job can be started as it"),
+        );
+    };
+    let listed = cfg
+        .orchestrators
+        .iter()
+        .any(|entry| match entry.strip_prefix("uid:") {
+            Some(n) => n.parse::<u32>().is_ok_and(|n| n == uid),
+            None => entry == worker,
+        });
+    if listed {
+        return shared(
+            Some(worker),
+            format!(
+                "the worker `{worker}` is listed in [priv] orchestrators: cy-priv refuses it \
+                 orchestrator operations, but take it off the list"
+            ),
+        );
+    }
+    Jobs {
+        kind: "worker-user",
+        worker: Some(worker.to_owned()),
+        warning: None,
+    }
 }
 
 #[cfg(test)]
@@ -252,6 +357,54 @@ mod tests {
         .unwrap();
         assert_eq!(user_name(&passwd, 1001).as_deref(), Some("agent"));
         assert_eq!(user_name(&passwd, 7), None);
+    }
+
+    #[test]
+    fn the_worker_is_never_an_orchestrator() {
+        let cfg = PrivConfig {
+            orchestrators: vec!["ada".to_owned(), "w".to_owned(), "uid:1002".to_owned()],
+            worker: Some("w".to_owned()),
+            ..PrivConfig::default()
+        };
+        assert!(cfg.is_orchestrator(1000, Some("ada")));
+        assert!(!cfg.is_orchestrator(1001, Some("w")), "listed by name");
+        assert!(!cfg.is_orchestrator(1002, Some("w")), "listed by uid");
+        assert!(cfg.is_orchestrator(1002, None));
+        assert!(cfg.is_worker(Some("w")));
+        assert!(!cfg.is_worker(Some("ada")));
+        assert!(!PrivConfig::default().is_worker(Some("w")));
+    }
+
+    #[test]
+    fn jobs_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let passwd = dir.path().join("passwd");
+        std::fs::write(
+            &passwd,
+            "orch:x:1000:100::/home/orch:/bin/sh\nw:x:1001:1001::/var/lib/w:/bin/sh\n",
+        )
+        .unwrap();
+        let cfg = |worker: Option<&str>, orchestrators: &[&str]| PrivConfig {
+            orchestrators: orchestrators.iter().map(|s| (*s).to_owned()).collect(),
+            worker: worker.map(str::to_owned),
+            ..PrivConfig::default()
+        };
+        let ok = jobs(&cfg(Some("w"), &["orch"]), &passwd);
+        assert_eq!((ok.kind, ok.worker.as_deref()), ("worker-user", Some("w")));
+        assert_eq!(ok.warning, None);
+        let none = jobs(&cfg(None, &["orch"]), &passwd);
+        assert_eq!(none.kind, "shared-user");
+        assert!(none.warning.unwrap().contains("share a user"));
+        let missing = jobs(&cfg(Some("ghost"), &["orch"]), &passwd);
+        assert_eq!(missing.kind, "shared-user");
+        assert!(missing.warning.unwrap().contains("does not exist"));
+        for listed in [&["orch", "w"][..], &["uid:1001"][..]] {
+            let j = jobs(&cfg(Some("w"), listed), &passwd);
+            assert_eq!(j.kind, "shared-user", "{listed:?}");
+            assert!(j.warning.unwrap().contains("orchestrators"), "{listed:?}");
+        }
+        assert_eq!(user_id(&passwd, "w"), Some(1001));
+        assert_eq!(user_id(&passwd, "nobody"), None);
     }
 
     #[test]

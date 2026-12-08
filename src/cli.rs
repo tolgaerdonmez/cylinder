@@ -1042,6 +1042,12 @@ fn doctor_report(
     } else {
         keychain.separation()
     };
+    // Whether jobs run as a user of their own, separate from the orchestrators.
+    let jobs =
+        privileged::active().map(|roots| privileged::jobs(&app.config.privileged, &roots.passwd));
+    if let Some(w) = jobs.as_ref().and_then(|j| j.warning.clone()) {
+        warnings.push(w);
+    }
     if let Some(p) = &keychain.problem {
         warnings.push(format!("keychain root: {p}"));
     }
@@ -1055,6 +1061,10 @@ fn doctor_report(
         "github": { "app": app_info, "online": github },
         "warnings": warnings,
     });
+    if let Some(j) = &jobs {
+        json["jobs"] = json!(j.kind);
+        json["worker"] = json!(j.worker);
+    }
     if let (Some(json), serde_json::Value::Object(more)) = (json.as_object_mut(), extra.json()) {
         json.extend(more);
     }
@@ -1104,6 +1114,16 @@ fn doctor_report(
     refs("refused", &report.refused, &mut text);
     refs("failed", &report.failed, &mut text);
     let _ = writeln!(text, "separation: {separation}");
+    if let Some(j) = &jobs {
+        match &j.worker {
+            Some(w) => {
+                let _ = writeln!(text, "jobs: {} (worker {w})", j.kind);
+            }
+            None => {
+                let _ = writeln!(text, "jobs: {}", j.kind);
+            }
+        }
+    }
     match &app_info {
         Some(a) => {
             let _ = writeln!(
