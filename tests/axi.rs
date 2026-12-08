@@ -1,6 +1,8 @@
-//! `cy axi` (C-4): the axi plugin in `plugins/axi`, installed with `cy plugin add` and run through
-//! the real `cy` binary - TOON output, the home view, counts and empty states, grant requests,
-//! structured errors and exit codes, help, secret names only, the session hook and the skill.
+//! `cy axi` (C-4): the axi plugin in `plugins/axi` (a Rust binary), bundled with `cy-axi bundle`,
+//! installed with `cy plugin add` and run through the real `cy` binary - TOON output, the home view,
+//! counts and empty states, grant requests, structured errors and exit codes, help, secret names
+//! only, the session hooks (Claude Code, Codex, `OpenCode`) and the skill. The TOON encoder's
+//! reference vectors are checked in the plugin crate (`plugins/axi/tests/toon.rs`).
 
 mod secret_fixture;
 mod support;
@@ -9,6 +11,7 @@ use std::fmt::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 use support::{Env, show};
@@ -20,8 +23,48 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn plugin_dir() -> PathBuf {
+/// The plugin's source directory.
+fn plugin_src() -> PathBuf {
     repo().join("plugins/axi")
+}
+
+/// The installable plugin directory: `cy-axi bundle` of a fresh build of `plugins/axi`.
+///
+/// The plugin is its own workspace member, so its binary is built here, into a target directory of
+/// its own (the outer `cargo test` may hold the lock on the main one, as for trybuild).
+fn plugin_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let cy = assert_cmd::cargo::cargo_bin("cy");
+        let target = cy.parent().unwrap().parent().unwrap().join("axi-plugin");
+        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+        let out = std::process::Command::new(cargo)
+            .args(["build", "--locked", "--quiet", "--message-format=json"])
+            .args(["--package", "cylinder-axi", "--bin", "cy-axi"])
+            .env("CARGO_TARGET_DIR", &target)
+            .current_dir(repo())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "build cy-axi: {}", show(&out));
+        let exe = text(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find_map(|m| {
+                (m["target"]["name"] == "cy-axi")
+                    .then(|| m["executable"].as_str().map(PathBuf::from))
+                    .flatten()
+            })
+            .expect("cargo reported no cy-axi executable");
+        let dir = target.join(format!("bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = std::process::Command::new(exe)
+            .arg("bundle")
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "cy-axi bundle: {}", show(&out));
+        dir
+    })
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -177,7 +220,7 @@ fn missing_cy_is_a_structured_error() {
         &["grants"],
         &[("PATH".into(), env.bin.display().to_string())],
     );
-    // python3 must still be found: the plugin's interpreter is pinned by path at install.
+    // The plugin is a binary of its own: nothing else needs to be on PATH.
     let stdout = ok(&out, 1);
     assert!(
         stdout.starts_with("error: cannot find the `cy` executable\ncode: CY_NOT_FOUND\n"),
@@ -635,12 +678,13 @@ fn setup_hooks_keeps_other_hooks_and_is_idempotent() {
         "model = \"m\"\n\n[features]\nother = true\n\n[tools]\nx = 1\n",
     )
     .unwrap();
-    let out = ok(&axi(&env, &["setup", "hooks"]), 0);
+    let out = ok(&axi(&env, &["setup", "hooks", "--yes"]), 0);
     assert!(
-        out.starts_with("hooks[2]{agent,status,path}:\n  claude-code,installed,"),
+        out.starts_with("hooks[3]{agent,status,path}:\n  claude-code,installed,"),
         "{out}"
     );
     assert!(out.contains("\n  codex,installed,"), "{out}");
+    assert!(out.contains("\n  opencode,skipped,"), "{out}");
     assert!(out.contains("\ncommand: cy axi\n"), "{out}");
     let v = settings(&claude);
     assert_eq!(v["model"], "x");
@@ -660,7 +704,7 @@ fn setup_hooks_keeps_other_hooks_and_is_idempotent() {
     );
     // Again: nothing changes.
     let before = std::fs::read_to_string(&claude).unwrap();
-    let out = ok(&axi(&env, &["setup", "hooks"]), 0);
+    let out = ok(&axi(&env, &["setup", "hooks", "--yes"]), 0);
     assert!(
         out.contains("claude-code,unchanged,") && out.contains("codex,unchanged,"),
         "{out}"
@@ -706,9 +750,15 @@ fn setup_hooks_keeps_other_hooks_and_is_idempotent() {
 #[test]
 fn setup_hooks_skips_agents_that_are_not_there() {
     let env = axi_box();
-    let out = ok(&axi(&env, &["setup", "hooks"]), 0);
+    let out = ok(&axi(&env, &["setup", "hooks", "--yes"]), 0);
     assert!(
-        out.contains("  claude-code,skipped,") && out.contains("  codex,skipped,"),
+        out.contains("  claude-code,skipped,")
+            && out.contains("  codex,skipped,")
+            && out.contains("  opencode,skipped,"),
+        "{out}"
+    );
+    assert!(
+        out.contains("~/.config/opencode not found; run `cy axi setup hooks --agent opencode`"),
         "{out}"
     );
     assert!(
@@ -742,9 +792,13 @@ fn setup_skill_matches_shipped_skill() {
         out.starts_with("skill:\n  name: cy-axi\n  status: installed\n"),
         "{out}"
     );
-    let shipped = std::fs::read_to_string(plugin_dir().join("skills/cy-axi/SKILL.md")).unwrap();
+    let shipped = std::fs::read_to_string(plugin_src().join("skills/cy-axi/SKILL.md")).unwrap();
     assert_eq!(
         std::fs::read_to_string(dir.join("cy-axi/SKILL.md")).unwrap(),
+        shipped
+    );
+    assert_eq!(
+        std::fs::read_to_string(plugin_dir().join("skills/cy-axi/SKILL.md")).unwrap(),
         shipped
     );
     assert!(shipped.starts_with("---\nname: cy-axi\ndescription: "));
@@ -758,44 +812,154 @@ fn setup_skill_matches_shipped_skill() {
     assert!(env.home.join(".claude/skills/cy-axi/SKILL.md").exists());
 }
 
-#[test]
-fn toon_encoder_matches_reference_vectors() {
-    // Vectors produced with @toon-format/toon 2.3.1 (the encoder axi-sdk-js uses).
-    let script = "import json, sys\nsys.path.insert(0, sys.argv[1])\nimport toon\n\
-                  bad = [c for c in json.load(open(sys.argv[2])) if toon.encode(c['value']) != c['toon']]\n\
-                  print(json.dumps(bad))\nsys.exit(1 if bad else 0)\n";
-    let out = std::process::Command::new("python3")
-        .args(["-I", "-B", "-c", script])
-        .arg(plugin_dir())
-        .arg(repo().join("tests/axi/toon-vectors.json"))
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "mismatches: {}", show(&out));
+/// The `OpenCode` plugin file under the test home.
+fn opencode_file(env: &Env) -> PathBuf {
+    env.home.join(".config/opencode/plugins/cy-axi.js")
 }
 
 #[test]
-fn vendored_sdk_is_current() {
-    for file in ["cylinder_plugin.py", "cylinder_plugin_protocol.py"] {
-        assert_eq!(
-            std::fs::read_to_string(plugin_dir().join(file)).unwrap(),
-            std::fs::read_to_string(repo().join("sdk/python").join(file)).unwrap(),
-            "{file}: copy sdk/python/{file} into plugins/axi"
-        );
-    }
+fn setup_hooks_installs_the_opencode_plugin() {
+    let env = axi_box();
+    std::fs::create_dir_all(env.home.join(".config/opencode")).unwrap();
+    let file = opencode_file(&env);
+    let out = ok(&axi(&env, &["setup", "hooks", "--yes"]), 0);
+    assert!(
+        out.contains("\n  opencode,installed,~/.config/opencode/plugins/cy-axi.js\n"),
+        "{out}"
+    );
+    assert!(out.contains("  claude-code,skipped,"), "{out}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\nconst PROGRAM = \"cy\"\n"), "{text}");
+    assert!(text.contains("Written by `cy axi setup hooks`"), "{text}");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // Again: unchanged. A plugin of the user's own under that name is never overwritten.
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "opencode"]), 0);
+    assert!(out.contains("opencode,unchanged,"), "{out}");
+    std::fs::write(&file, "export default {}\n").unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "opencode"]), 0);
+    assert!(
+        out.contains("opencode,skipped,") && out.contains("was not written by cy axi"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "export default {}\n"
+    );
+    // An older copy of ours (another cy path) is repaired in place.
+    std::fs::write(&file, text.replace("\"cy\"", "\"/old/bin/cy\"")).unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "opencode"]), 0);
+    assert!(out.contains("opencode,updated,"), "{out}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    // A symlinked file is left alone.
+    let elsewhere = env.home.join("managed.js");
+    std::fs::write(&elsewhere, "// mine\n").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+    let out = ok(&axi(&env, &["setup", "hooks", "--agent", "opencode"]), 0);
+    assert!(
+        out.contains("opencode,skipped,")
+            && out.contains("is a symlink; add an OpenCode plugin running `cy axi`"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "// mine\n");
 }
 
 #[test]
-fn long_summaries_are_truncated_with_a_size_hint() {
-    let script = "import sys\nsys.path.insert(0, sys.argv[1])\nimport axi\n\
-                  g = {'grant': 'g_1', 'state': 'pending', 'summary': 'x' * 500}\n\
-                  short = axi.grant_view(g)['summary']\n\
-                  assert short.endswith('... (truncated, 500 chars total - use --full to see the complete summary)'), short\n\
-                  assert short.startswith('x' * 300) and not short.startswith('x' * 301), short\n\
-                  assert axi.grant_view(g, full=True)['summary'] == 'x' * 500\n";
-    let out = std::process::Command::new("python3")
-        .args(["-I", "-B", "-c", script])
-        .arg(plugin_dir())
+fn setup_hooks_follows_xdg_config_home_for_opencode() {
+    let env = axi_box();
+    let xdg = env.home.join("xdg");
+    let vars = [("XDG_CONFIG_HOME".to_owned(), xdg.display().to_string())];
+    let out = ok(
+        &axi_with(&env, &["setup", "hooks", "--agent", "opencode"], &vars),
+        0,
+    );
+    assert!(
+        out.starts_with(
+            "hooks[1]{agent,status,path}:\n  opencode,installed,~/xdg/opencode/plugins/cy-axi.js\n"
+        ),
+        "{out}"
+    );
+    assert!(xdg.join("opencode/plugins/cy-axi.js").is_file());
+    assert!(!env.home.join(".config").exists());
+}
+
+/// Loads the generated `OpenCode` plugin under Bun (`OpenCode`'s runtime) against a fake `cy` and
+/// drives both plugin APIs: v2's `context` hook and v1's `experimental.chat.system.transform`.
+#[test]
+fn the_opencode_plugin_adds_the_home_view_once_per_session() {
+    let env = axi_box();
+    ok(&axi(&env, &["setup", "hooks", "--agent", "opencode"]), 0);
+    let fake = env.home.join("fake-bin");
+    std::fs::create_dir_all(&fake).unwrap();
+    let log = env.home.join("calls.log");
+    let cy = fake.join("cy");
+    std::fs::write(
+        &cy,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nprintf 'bin: ~/cy\\nhelp[1]: x\\n'\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script = env.home.join("drive.mjs");
+    std::fs::write(
+        &script,
+        "const plugin = (await import(process.argv[2])).default\n\
+         let hook\n\
+         await plugin.setup({ session: { hook: async (name, cb) => { if (name === 'context') hook = cb } } })\n\
+         const first = { sessionID: 's1', system: [] }\n\
+         const again = { sessionID: 's1', system: [] }\n\
+         await hook(first)\n\
+         await hook(again)\n\
+         const v1 = await plugin.server()\n\
+         const output = { system: [] }\n\
+         await v1['experimental.chat.system.transform']({ sessionID: 's2' }, output)\n\
+         console.log(JSON.stringify({ id: plugin.id, first: first.system, again: again.system, v1: output.system }))\n",
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        fake.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = std::process::Command::new("bun")
+        .arg(&script)
+        .arg(opencode_file(&env))
+        .env("PATH", path)
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", show(&out));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let view = serde_json::json!({"type": "text", "text": "bin: ~/cy\nhelp[1]: x"});
+    assert_eq!(v["id"], "cy-axi");
+    assert_eq!(v["first"], serde_json::json!([view]));
+    assert_eq!(v["again"], serde_json::json!([view]));
+    assert_eq!(v["v1"], serde_json::json!(["bin: ~/cy\nhelp[1]: x"]));
+    // Once per session: s1 and s2.
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "axi\naxi\n");
+}
+
+#[test]
+fn the_bundle_is_an_installable_plugin_without_python() {
+    let dir = plugin_dir();
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        ["LICENSE-toon", "cy-axi", "cylinder-plugin.toml", "skills"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("cylinder-plugin.toml")).unwrap(),
+        std::fs::read_to_string(plugin_src().join("cylinder-plugin.toml")).unwrap()
+    );
+    assert!(
+        std::fs::read_to_string(dir.join("LICENSE-toon"))
+            .unwrap()
+            .contains("Copyright (c) 2025-PRESENT Johann Schopplich")
+    );
 }

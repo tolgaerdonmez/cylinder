@@ -7,7 +7,7 @@ Gives agents an axi-style interface to cylinder, `cy axi`: token-efficient TOON 
 ## ADDED Requirements
 
 ### Requirement: Delivered as a plugin
-`cy axi` SHALL be provided by a protocol plugin installed with `cy plugin add` and SHALL need no change to cylinder's core (the `cy` binary's sources, the core and plugin crates, the SDKs and the cargo manifests). It SHALL read cylinder's state only through `cy` commands' JSON output.
+`cy axi` SHALL be provided by a protocol plugin installed with `cy plugin add` and SHALL need no change to cylinder's core (the `cy` binary's sources, the core and plugin crates and the SDKs); the plugin MAY be its own workspace member. It SHALL read cylinder's state only through `cy` commands' JSON output.
 
 #### Scenario: Installed plugin adds the command
 - **WHEN** the axi plugin is installed with `cy plugin add` and `cy axi` runs
@@ -17,8 +17,19 @@ Gives agents an axi-style interface to cylinder, `cy axi`: token-efficient TOON 
 - **WHEN** `cy axi` runs without the plugin installed
 - **THEN** `cy` reports an unknown command and exits 2
 
+### Requirement: No interpreter to install
+The axi plugin SHALL be a native binary built from the workspace, and installing it SHALL need nothing beyond `cy` (no `python3` or other interpreter). Its binary SHALL write an installable plugin directory (the manifest, the binary, the skill and the TOON notice) for `cy plugin add`, and the nix package SHALL ship that directory.
+
+#### Scenario: Bundle installs
+- **WHEN** `cy-axi bundle <dir>` runs and `cy plugin add <dir>` installs the result
+- **THEN** `cy axi` works with no interpreter pinned for the plugin, and the directory holds exactly the manifest, the `cy-axi` binary, the skill and the TOON notice
+
 ### Requirement: TOON output
-Every `cy axi` result and error SHALL be printed on stdout in TOON (two-space indentation, comma delimiter, tabular arrays for uniform lists of objects, strings quoted only when TOON requires it). Lists SHALL show a small default set of fields per item.
+Every `cy axi` result and error SHALL be printed on stdout in TOON (two-space indentation, comma delimiter, tabular arrays for uniform lists of objects, strings quoted only when TOON requires it), as the reference encoder `@toon-format/toon` 2.3 prints it. Lists SHALL show a small default set of fields per item.
+
+#### Scenario: Reference vectors
+- **WHEN** the plugin's encoder encodes the values in its reference vectors
+- **THEN** every result equals the text `@toon-format/toon` 2.3.1 produced for that value
 
 #### Scenario: A list is tabular
 - **WHEN** `cy axi grants` lists grants
@@ -75,7 +86,7 @@ A pending or approved grant SHALL be a normal result (exit 0) with `help[]` line
 - **THEN** it prints `error:`, `code: denied` and exits 1
 
 ### Requirement: Structured errors and exit codes
-Errors SHALL be printed on stdout as `error:`, `code:` and, when there is a next step, `help[]`; stderr stays free of them. Exit codes SHALL be 0 for results (including pending approvals), 1 for errors and 2 for usage errors. An unknown command, an unknown flag, a missing flag value and a missing argument SHALL exit 2 with code `VALIDATION_ERROR`. Errors from `cy` SHALL keep `cy`'s stable code and hint. No `cy axi` command SHALL prompt or read from the terminal.
+Errors SHALL be printed on stdout as `error:`, `code:` and, when there is a next step, `help[]`; stderr stays free of them. Exit codes SHALL be 0 for results (including pending approvals), 1 for errors and 2 for usage errors: an unknown command or flag and a missing value or argument exit 2 with code `VALIDATION_ERROR`. Errors from `cy` SHALL keep `cy`'s code and hint. Only `setup hooks` at a terminal SHALL prompt.
 
 #### Scenario: Unknown flag
 - **WHEN** `cy axi grants --bogus` runs
@@ -100,15 +111,41 @@ Every result SHALL end with `help[]` lines suggesting concrete next commands, wi
 - **THEN** the key names are listed and the value appears in neither stdout nor stderr
 
 ### Requirement: Session hook
-`cy axi setup hooks` SHALL install or repair a `SessionStart` hook printing the home view in the user's Claude Code settings and Codex hooks file, and enable Codex's hooks feature; it SHALL keep every other setting and hook, update its own entry in place, change nothing when already installed, and refuse to write through a symlink (reporting the hook command to add by hand).
+`cy axi setup hooks` SHALL install a session-start hook that gives new sessions the home view: a `SessionStart` hook in Claude Code's settings and Codex's hooks file (enabling Codex's hooks feature), and an OpenCode plugin in OpenCode's global plugin directory that adds the `cy axi` output to each session's system context, running it once per session.
 
 #### Scenario: Install keeps other hooks
-- **WHEN** `cy axi setup hooks` runs where Claude Code settings already hold other hooks
+- **WHEN** `cy axi setup hooks --yes` runs where Claude Code settings already hold other hooks
 - **THEN** those hooks remain, one `cy axi` `SessionStart` hook is added, and a second run reports it unchanged
 
 #### Scenario: Managed file
-- **WHEN** the Claude Code settings file is a symlink
+- **WHEN** the Claude Code settings file or the OpenCode plugin file is a symlink
 - **THEN** it is left untouched and the result names the hook command to add
+
+#### Scenario: OpenCode session context
+- **WHEN** `cy axi setup hooks --agent opencode` has run and OpenCode starts two sessions
+- **THEN** each session's model calls carry the `cy axi` output in their system context, and `cy axi` ran once per session
+
+### Requirement: Hook files are kept safe
+`cy axi setup hooks` SHALL keep every other setting and hook, update its own entry in place and change nothing when it is current. It SHALL leave untouched a settings file it cannot parse, an OpenCode plugin file it did not write, and any file that is a symlink, reporting the hook command to add by hand.
+
+#### Scenario: Invalid settings
+- **WHEN** the Claude Code settings file is not valid JSON
+- **THEN** it is left byte for byte as it was and the result reports it skipped
+
+#### Scenario: A plugin of the user's own
+- **WHEN** `~/.config/opencode/plugins/cy-axi.js` exists without the `cy axi` marker
+- **THEN** it is left untouched and the result says it was not written by cy axi
+
+### Requirement: Choosing agents at setup
+Without `--agent`, `cy axi setup hooks` SHALL ask per agent (Claude Code, Codex, OpenCode) whether to install its hook when it runs in the foreground of a terminal, defaulting to yes where the agent's config directory exists. With `--yes` or `--agent`, without a foreground terminal, or with `CYLINDER_NO_TTY` or `CI` set, it SHALL ask nothing and take the named agents, else those whose directory exists.
+
+#### Scenario: Asked at a terminal
+- **WHEN** `cy axi setup hooks` runs in the foreground of a terminal where only Claude Code's and OpenCode's directories exist and the owner accepts the defaults
+- **THEN** it installs the Claude Code and OpenCode hooks and reports Codex as skipped, and questions left unanswered for 20 s keep their defaults
+
+#### Scenario: Scripts are never asked
+- **WHEN** `cy axi setup hooks --yes` runs, or `cy axi setup hooks` runs without a terminal
+- **THEN** nothing is asked, agents whose directory exists get the hook and the others are reported skipped with the `--agent` command to install anyway
 
 ### Requirement: Skill
 `cy axi setup skill [--dir <skills-dir>]` SHALL write a `cy-axi/SKILL.md` skill generated from the same guidance as the home view's next steps (default directory `~/.claude/skills`), and the plugin SHALL ship the same generated skill.

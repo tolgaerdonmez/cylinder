@@ -13,7 +13,7 @@
 ### D2: Argument parsing
 
 - **Options considered**:
-  - `argparse` - prints its own usage to stderr and exits itself, accepts abbreviated flags (`--sta` for `--state`).
+  - `clap` - prints its own usage to stderr and exits itself, and its errors are not TOON.
   - A small parser per command: a table of flags (with or without value, repeatable), `--flag value` and `--flag=value`, positional arity.
 - **Choice**: the small parser.
 - **Rationale**: errors must be TOON on stdout with exit 2 and unknown or abbreviated flags must fail (axi principle 6).
@@ -21,7 +21,7 @@
 ### D3: Calling `cy`
 
 - **Options considered**:
-  - `subprocess.run([cy, "--json", …], stdin=DEVNULL, capture_output=True, timeout=…)` with the inherited environment.
+  - `std::process::Command` with `--json`, stdin closed, stdout and stderr read on threads, and a deadline, with the inherited environment.
   - Through a shell.
 - **Choice**: direct exec with stdin closed and a 25 s timeout (the host's call timeout is 30 s).
 - **Rationale**: the plugin's stdin is the protocol stream and must never reach `cy`; closed stdin also guarantees `cy` cannot prompt. JSON stdout is parsed; non-JSON output (some `cy secret` errors are text) becomes an error with code `cy.failed` and the text as message.
@@ -50,15 +50,33 @@
 - **Choice**: generated; like `gh-axi`'s skill it points agents at the live CLI for current guidance.
 - **Rationale**: axi principle 7 ("generated from the same home-view guidance"); the test keeps the shipped copy current.
 
+### D7: Ordered JSON values
+
+- **Options considered**:
+  - `serde_json::Value` with the `preserve_order` feature.
+  - A small value type of the plugin's own whose objects are ordered lists of entries, with serde impls.
+- **Choice**: the plugin's own type (`node.rs`).
+- **Rationale**: output fields must print in the order each command builds them, and a rewritten `settings.json` keeps the owner's order; `preserve_order` would unify into `cy`'s build and change `cy`'s own JSON key order.
+
+### D8: The question at setup
+
+- **Options considered**:
+  - Read the answer from stdin (the protocol stream: impossible).
+  - Open `/dev/tty` and ask only in its foreground process group, reading on a thread with a deadline.
+- **Choice**: `/dev/tty` in the foreground, skipped for `CYLINDER_NO_TTY`, `CI`, `--yes` and `--agent`; answers within 20 s in all (the host's call timeout is 30 s).
+- **Rationale**: the owner is asked at setup, an agent or script never is; the default for each agent is whether its config directory exists, as without a terminal.
+
 ## File / Module Layout
 
-- `plugins/axi/cylinder-plugin.toml` (new) - manifest: command `axi`, config `cy = "string?"`, intents.
-- `plugins/axi/plugin.py` (new) - SDK wiring for the command.
-- `plugins/axi/axi.py` (new) - commands, parsing, `cy` calls, result shapes, help and skill texts, hook setup.
-- `plugins/axi/toon.py` (new) - TOON encoder.
-- `plugins/axi/cylinder_plugin.py`, `plugins/axi/cylinder_plugin_protocol.py` (new) - vendored copies of `sdk/python`.
+- `plugins/axi/Cargo.toml` (new) - the `cylinder-axi` package: binary `cy-axi`, depends on `cylinder-plugin-sdk`, `rustix`, `serde`, `serde_json`, `tempfile` (all already in the lock).
+- `plugins/axi/cylinder-plugin.toml` (new) - manifest: command `axi` run as `./cy-axi`, config `cy = "string?"`, intents.
+- `plugins/axi/src/main.rs` (new) - SDK wiring for the command; `cy-axi bundle <dir>`.
+- `plugins/axi/src/cli.rs` (new) - errors, parsing, dispatch; `src/commands.rs` - home, grants, grant, whoami, doctor, secrets; `src/setup.rs` - hooks (Claude Code, Codex, OpenCode), the question at a terminal, the skill; `src/text.rs` - help and skill texts; `src/cy.rs` - running `cy`; `src/time.rs` - `expires_in`; `src/node.rs` - ordered JSON values.
+- `plugins/axi/src/toon.rs` (new) - TOON encoder (port, MIT notice); `plugins/axi/LICENSE-toon` - the notice, shipped in the bundle.
+- `plugins/axi/tests/toon.rs`, `plugins/axi/tests/toon-vectors.json` (new) - the reference vectors.
 - `plugins/axi/skills/cy-axi/SKILL.md` (new) - generated skill.
-- `tests/axi.rs` (new) - the axi checklist against the real `cy` binary and the plugin.
+- `tests/axi.rs` (new) - the axi checklist against the real `cy` binary and the plugin's bundle.
+- `Cargo.toml` (modified: `plugins/axi` in the workspace members), `Cargo.lock` (its entry), `nix/package.nix` (build and ship the bundle).
 - `README.md` (modified) - a `cy axi` section.
 
 ## Data & Migrations
@@ -67,11 +85,11 @@ None - the plugin keeps no state; `setup hooks` and `setup skill` edit only agen
 
 ## Build Steps
 
-1. Write `toon.py` and check it against vectors produced with `@toon-format/toon` 2.3.1.
-2. Write `axi.py` and `plugin.py`: parser, `cy` runner, home view, `grants`, `grant`, `whoami`, `secrets`, `doctor`, help texts; manifest; vendored SDK.
-3. Add hook and skill setup; generate `skills/cy-axi/SKILL.md`.
-4. Write `tests/axi.rs`; run it.
-5. Update `README.md`; run fmt, clippy, the full test suite and `openspec validate cy-axi --strict`; confirm the diff touches no core path.
+1. Write `toon.rs` and check it against vectors produced with `@toon-format/toon` 2.3.1.
+2. Write `node.rs`, `cli.rs`, `cy.rs`, `commands.rs`, `text.rs` and `main.rs`: parser, `cy` runner, home view, `grants`, `grant`, `whoami`, `secrets`, `doctor`, help texts; manifest; `cy-axi bundle`.
+3. Add hook (Claude Code, Codex, OpenCode) and skill setup with the question at a terminal; generate `skills/cy-axi/SKILL.md`.
+4. Write `tests/axi.rs` against the bundle; run it.
+5. Update `README.md` and `nix/package.nix`; run fmt, clippy, the full test suite, `openspec validate cy-axi --strict` and the darwin `nix build`; confirm the diff touches no core path.
 
 ## Test Plan
 
@@ -85,15 +103,23 @@ Integration tests in `tests/axi.rs` (the plugin installed with `cy plugin add` a
 - `grant_requests_are_idempotent_and_pending_is_a_result` - Grant commands / Idempotent request; Grant outcomes / Pending is a normal result; approve, view and resume.
 - `denied_requests_are_errors_and_end_is_idempotent` - Grant outcomes / Denied; `grant end`.
 - `strong_requests_never_prompt` - Structured errors (no prompt); Grant outcomes for `strong`.
-- `long_summaries_are_truncated_with_a_size_hint` - Field selection and truncation.
 - `errors_are_structured_on_stdout` - Structured errors / Unknown flag, Not found; unknown command, missing value, missing argument; `cy`'s own codes.
 - `help_is_concise_per_command` - Next steps and help / Command help.
 - `whoami_and_doctor_aggregate` - Aggregates for `whoami` and `doctor`.
 - `secrets_lists_names_only` - Secret names only / Planted secret; Home view state (project counts).
-- `setup_hooks_keeps_other_hooks_and_is_idempotent`, `setup_hooks_skips_agents_that_are_not_there` - Session hook / Install keeps other hooks, Managed file (symlink); Codex hooks and feature flag; repair in place; invalid settings never overwritten.
+- `setup_hooks_keeps_other_hooks_and_is_idempotent`, `setup_hooks_skips_agents_that_are_not_there` - Session hook / Install keeps other hooks, Managed file (symlink); Choosing agents at setup / Scripts are never asked; Hook files are kept safe / Invalid settings; Codex hooks and feature flag; repair in place.
+- `setup_hooks_installs_the_opencode_plugin`, `setup_hooks_follows_xdg_config_home_for_opencode` - Session hook / Managed file for OpenCode; Hook files are kept safe / A plugin of the user's own; repair in place; `$XDG_CONFIG_HOME`.
+- `the_opencode_plugin_adds_the_home_view_once_per_session` - Session hook / OpenCode session context (the generated file under Bun with a fake `cy`, both plugin APIs).
+- `the_bundle_is_an_installable_plugin_without_python` - No interpreter to install / Bundle installs.
 - `setup_skill_matches_shipped_skill` - Skill / Shipped skill is current.
-- `toon_encoder_matches_reference_vectors` - TOON output (quoting, escaping, tabular, list and empty arrays, nested objects; vectors in `tests/axi/toon-vectors.json`).
-- `vendored_sdk_is_current` - the plugin's SDK copies equal `sdk/python`.
+
+Tests in the plugin crate (`cargo test -p cylinder-axi`):
+
+- `toon_encoder_matches_reference_vectors` (`plugins/axi/tests/toon.rs`) - TOON output / Reference vectors (quoting, escaping, numbers, tabular, list and empty arrays, nested and keyed objects; 26 vectors in `plugins/axi/tests/toon-vectors.json`).
+- `long_summaries_are_truncated_with_a_size_hint` - Field selection and truncation.
+- `the_prompt_defaults_to_the_agents_that_are_there`, `no_answer_keeps_the_defaults` - Choosing agents at setup / Asked at a terminal (a scripted terminal).
+- `hook_update_adds_repairs_and_refuses`, `managed_hooks_run_a_cy_with_axi`, `codex_feature_turns_hooks_on`, `the_opencode_plugin_names_the_program_as_json` - Session hook details.
+- `flags_are_strict`, `cy_errors_keep_their_code_and_hint`, `times_parse_strictly`, `durations_keep_two_units`, `numbers_print_as_javascript_does` - parser, `cy` errors, `expires_in`, TOON numbers.
 
 ## Verification
 
@@ -101,4 +127,5 @@ Integration tests in `tests/axi.rs` (the plugin installed with `cy plugin add` a
 - `cargo clippy --all-targets -- -D warnings` - clean.
 - `cargo test --workspace` - all pass, including `tests/axi.rs`.
 - `npx -y @fission-ai/openspec@1.14.3 validate cy-axi --strict` - valid.
-- `git diff --stat main... -- src crates sdk Cargo.toml Cargo.lock` - empty (no core file changed).
+- `nix build` (aarch64-darwin) - builds `cy` and the bundle and runs the workspace tests.
+- `git diff --stat main... -- src crates sdk` - empty (no core file changed); `Cargo.toml` changes only the member list.

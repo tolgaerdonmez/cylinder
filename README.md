@@ -28,23 +28,36 @@ On a new machine, copy the owner config and run `cy plugin sync`: every pin is f
 
 ## Agent interface: `cy axi`
 
-`plugins/axi` is a plugin that adds `cy axi`, an interface for agents that follows the [axi](https://axi.md) conventions: TOON output, a home view with live state, counts and explicit empty states, `help[]` next steps, structured errors on stdout (exit 1, or 2 for usage errors and unknown flags) and no prompts.
-It is installed like any other plugin and reads cylinder only through `cy --json`; it needs `python3`.
+`plugins/axi` is a plugin that adds `cy axi`, an interface for agents that follows the [axi](https://axi.md) conventions: TOON output, a home view with live state, counts and explicit empty states, `help[]` next steps and structured errors on stdout (exit 1, or 2 for usage errors and unknown flags).
+It is a Rust binary (the workspace member `cylinder-axi`, built on the plugin SDK), installed like any other plugin; it reads cylinder only through `cy --json` and needs no interpreter such as `python3`.
+
+Build it and install the bundle `cy-axi bundle` writes (the manifest, the `cy-axi` binary, the skill and the TOON notice):
 
 ```sh
-cy plugin add ./plugins/axi          # from a checkout; or github:<owner>/cylinder/plugins/axi@<tag>
+cargo build --release -p cylinder-axi
+target/release/cy-axi bundle ~/.local/share/cylinder/axi
+cy plugin add ~/.local/share/cylinder/axi
+```
+
+With nix, `nix build` puts the same bundle in `result/share/cylinder/plugins/axi`: `cy plugin add ./result/share/cylinder/plugins/axi` (install a copy outside the nix store if it should survive garbage collection; `cy plugin add` stores its own copy either way).
+`plugins/axi` itself is the source, not an installable directory: it has no binary.
+
+```sh
 cy axi                               # home view: grants, approvals waiting, health (or the current grant inside a workspace)
 cy axi grants --state all            # count, then id,state,subject,expires_in per grant
 cy axi grant w1 --repo acme/app      # idempotent: a live grant with the same subject, profile and repos is returned
 cy axi grant view|resume|end g_…
 cy axi whoami | secrets | doctor     # secrets lists names only
-cy axi setup hooks                   # SessionStart hook for Claude Code and Codex printing the home view
+cy axi setup hooks                   # session-start hook for Claude Code, Codex and OpenCode; asks which at a terminal
+cy axi setup hooks --yes             # no questions: every agent whose config directory exists (--agent <a> names them)
 cy axi setup skill                   # the cy-axi skill (also shipped in plugins/axi/skills)
 ```
 
 A pending approval is a normal result (exit 0) whose `help[]` lines say what the owner or orchestrator must do.
 The plugin runs the `cy` on `PATH`, or the one named by `cy = "/path/to/cy"` under `[plugins.axi.config]`.
-`cy axi setup hooks` writes `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.codex/config.toml` (only for agents whose directory exists, unless `--agent` names them), keeps every other hook, and never writes through a symlink: in a home-manager setup it prints the hook command to add there instead.
+`cy axi setup hooks` writes `~/.claude/settings.json`, `~/.codex/hooks.json` with `~/.codex/config.toml`, and the OpenCode plugin `~/.config/opencode/plugins/cy-axi.js` (under `$XDG_CONFIG_HOME` when set), which adds the home view to each OpenCode session's context.
+In the foreground of a terminal it asks which agents to set up (an agent whose directory exists defaults to yes); agents, scripts and `--yes` never get a question, and `--agent` names the agents outright.
+It keeps every other hook and setting, leaves a file it cannot parse (or an OpenCode plugin it did not write) untouched, and never writes through a symlink: in a home-manager setup it prints the hook command to add there instead.
 
 ## Build
 
