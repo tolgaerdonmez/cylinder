@@ -41,6 +41,7 @@ fn encrypt_to(recipient: &str, json: &str) -> String {
     .unwrap();
     let mut child = std::process::Command::new(real_sops())
         .env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("HOME", home.path())
         .args(["--config", config.to_str().unwrap()])
         .args([

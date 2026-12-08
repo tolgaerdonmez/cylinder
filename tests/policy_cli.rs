@@ -17,6 +17,7 @@ const PLANTED: &str = "ghs_PLANTEDfakeSECRET0123456789";
 fn cy(project: &Project) -> Command {
     let mut cmd = Command::cargo_bin("cy").unwrap();
     cmd.env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("CYLINDER_STATE_DIR", project.state())
         .env("CYLINDER_CONFIG_DIR", config_dir(project))
         .env("HOME", project.root.path())

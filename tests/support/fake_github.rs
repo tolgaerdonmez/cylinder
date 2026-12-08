@@ -723,6 +723,7 @@ fn git(
     let mut child = Command::new("git")
         .arg("http-backend")
         .env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("GIT_PROJECT_ROOT", &root)
         .env("GIT_HTTP_EXPORT_ALL", "1")

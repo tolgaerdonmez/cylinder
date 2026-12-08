@@ -230,6 +230,7 @@ other = 2002
     pub fn cy(&self) -> Command {
         let mut cmd = Command::cargo_bin("cy").unwrap();
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("CYLINDER_STATE_DIR", &self.state)
             .env("CYLINDER_CONFIG_DIR", &self.config)
             .env("CYLINDER_NO_TTY", "1")
@@ -245,6 +246,7 @@ other = 2002
     pub fn cy_process(&self) -> std::process::Command {
         let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("cy"));
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("CYLINDER_STATE_DIR", &self.state)
             .env("CYLINDER_CONFIG_DIR", &self.config)
             .env("CYLINDER_NO_TTY", "1")
@@ -269,6 +271,7 @@ other = 2002
     pub fn cmd(&self, program: &str) -> std::process::Command {
         let mut cmd = std::process::Command::new(program);
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("HOME", &self.home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("PATH", self.path())

@@ -303,6 +303,7 @@ fn killed_wrapper_is_reaped_by_the_next_call() {
     let g = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
     let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("cy"))
         .env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("CYLINDER_STATE_DIR", &env.state)
         .env("CYLINDER_CONFIG_DIR", &env.config)
         .env("HOME", &env.home)

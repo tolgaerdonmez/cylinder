@@ -51,6 +51,7 @@ impl Cluster {
         std::fs::create_dir_all(&home).unwrap();
         let mut cmd = Command::new(&self.kubectl);
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &home)
             .env("KUBERC", "off")

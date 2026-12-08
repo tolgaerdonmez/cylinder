@@ -151,6 +151,7 @@ other = 2002
     pub fn priv_cmd(&self) -> Command {
         let mut cmd = Command::new(cy_priv_bin());
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("CYLINDER_PRIV_TEST_ROOT", &self.root)
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .current_dir(&self.root);
@@ -196,6 +197,7 @@ other = 2002
     pub fn cy(&self) -> Command {
         let mut cmd = Command::new(cy_bin());
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("CYLINDER_PRIV_TEST_ROOT", &self.root)
             .env("CYLINDER_NO_TTY", "1")
             .env("HOME", self.root.join("home"))
@@ -242,6 +244,7 @@ other = 2002
     pub fn git_as(&self, grant: &str, args: &[&str], cwd: &Path) -> Output {
         Command::new("git")
             .env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .envs(self.workspace_env(grant))
             .env("CYLINDER_PRIV_TEST_ROOT", &self.root)
             .env("HOME", self.root.join("home"))
@@ -300,7 +303,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 root=$(cat '{hosts}'/"$host" 2>/dev/null) || {{ echo "ssh: Could not resolve hostname $host" >&2; exit 255; }}
-exec env -i CYLINDER_PRIV_TEST_ROOT="$root" PATH="$PATH" HOME="$root/home" "$@"
+exec env -i CYLINDER_PRIV_TEST_ROOT="$root" PATH="$PATH" HOME="$root/home" ${{SSL_CERT_FILE:+"SSL_CERT_FILE=$SSL_CERT_FILE"}} "$@"
 "#,
             log = path.join("argv.log").display(),
             envlog = path.join("env.log").display(),

@@ -46,6 +46,7 @@ impl Home {
     pub fn cy(&self) -> Command {
         let mut cmd = Command::cargo_bin("cy").unwrap();
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("CYLINDER_STATE_DIR", self.state())
             .env("CYLINDER_CONFIG_DIR", self.config())
             .env("HOME", self.dir.path().join("home"))
