@@ -3,7 +3,7 @@
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
 Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V7 (`k8s-ssh`) V8 (`plugin-protocol`), V9 (`plugin-sources`) and V10 (`cy-axi`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only cluster access minted from a credential verified to do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
+The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only and owner-declared role access minted from a credential the cluster verifies can do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
 Linux privilege separation comes in a later phase.
 
 ## Plugins
@@ -105,12 +105,14 @@ A grant is `active`, `pending` (exit 3) or `denied` (exit 4).
 Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim; no token is ever in the environment.
 In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
 
+In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation; the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
+
 Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
 
 Limits that are true today:
 
-- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash.
+- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash. Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
 - Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 
@@ -124,6 +126,64 @@ A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read o
 
 Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the owner's and each box's age recipient, and which boxes each secret file is encrypted to), a generated `.sops.yaml`, sops files in `secrets/` and a manifest signed with the owner's passphrase-sealed key (`cy secret owner-key init`; its public key goes into `[plugins.secrets-sops.config] owner_key` on every box).
 `cy` reads a secret only from the default branch and only when the signed manifest covers its exact ciphertext; a job gets just the keys its `secret:<owner>/<repo>/<file>/<key>#read` capabilities name.
+
+`cy run` hands a grant's keys to its command: each as a `0400` file `$CYLINDER_SECRETS_DIR/<owner>/<repo>/<file>/<key>`, or as the variable the profile names in `secret_env`.
+The directory is in the grant's workspace (on Linux it must be on `tmpfs`, as the default `$XDG_RUNTIME_DIR/cylinder` is), is created fresh for each run and removed when the command exits, and goes with the workspace when the grant ends.
+Values never appear in argv, the workspace `env` file, audit or `cy` output; audit records which keys went where (`grant.secrets.delivered`).
+Files under `agent/` are `auto` for the orchestrator (`secret:*/*/agent/*#read`); other secrets need the owner's word.
+
+```toml
+[profiles.deploy]
+capabilities = ["secret:acme/ops/agent/age-key#read", "secret:acme/ops/agent/openai#read"]
+secret_env = { OPENAI_API_KEY = "acme/ops/agent/openai" }   # the rest are files
+```
+
+```sh
+cy grant deploy-1 --profile deploy          # no repository: no GitHub App needed
+cy run --grant g_… --end-on-exit -- ./deploy.sh
+```
+
+## Programs bound to secrets
+
+On macOS some keys can be given to exactly one program, by the hash of its code (cdhash): a changed build or any other program gets nothing, and the grant path refuses those keys.
+This rests on three things together: the box's age identity and the owner key live in a Keychain item only the current `cy` can read (`cy keychain migrate`), `cy` starts the program itself and checks the running process before handing secrets over a pipe (`cy exec`), and both programs are signed with the hardened runtime (the nix build signs `cy`).
+
+```sh
+cy keychain migrate                       # once per box, on a terminal (owner)
+cy bind add portal-login --program ./result/bin/portal-login-helper \
+  --secret portal-login/username --secret portal-login/password   # shows the signature, asks the passphrase
+git commit -am "bind portal-login" && git push
+cy exec acme/app portal-login                # the helper reads {"<file>/<key>": "<value>"} on fd 3
+cy keychain trust                         # after each cy update: one Keychain prompt (owner)
+```
+
+A bound program reads one JSON object from the descriptor in `CYLINDER_SECRETS_FD` (3, or 0 with `--stdin`); its environment is only `PATH`, `HOME` and that variable.
+A changed program is killed before it runs: `program changed: cdhash X, approved Y` (exit 4); approve the new build with `cy bind add` again.
+What the program prints belongs to whoever ran `cy exec`.
+Any same-user program can still delete the Keychain item or replace it with its own. The replacement cannot hold the box's identity, so the box stops decrypting (denial of service) and nothing is revealed; but `cy` cannot tell a replaced item from its own, so never register a box whose recipient changed for a reason you do not know.
+Debugger attach is left to macOS (both programs are hardened without `get-task-allow`, and `cy exec` refuses a debugged process); attaching was not tested. Linux has no equivalent yet.
+
+## Kubernetes
+
+`cy k8s manifest <cluster>` prints the RBAC objects the owner applies once; `cy k8s import <cluster>` stores a minter token only after the cluster's own rules review shows it can mint the declared tokens and nothing else; `cy k8s kubeconfig <cluster> --out <file>` writes a short-lived view kubeconfig (`k8s:<cluster>#view`).
+Run control needs more than `view`, so the owner can declare named roles, each one namespace with explicit rules:
+
+```toml
+[plugins.k8s.config.roles.dagster-operator]
+namespace = "dagster"
+rules = [
+  { api_groups = [""], resources = ["pods"], verbs = ["get", "list", "watch", "create", "delete"] },
+  { api_groups = [""], resources = ["pods/log"], verbs = ["get"] },
+  { api_groups = [""], resources = ["pods/portforward"], verbs = ["create"] },
+  { api_groups = [""], resources = ["services"], verbs = ["get"] },
+  { api_groups = ["batch"], resources = ["jobs"], verbs = ["get", "list", "watch", "create", "delete"] },
+]
+```
+
+The manifest then adds an `agent-dagster-operator` service account and a `Role` with exactly those rules; import and `cy k8s check` mint a short token for every role and refuse anything the cluster says it can do beyond its declaration.
+`cy k8s kubeconfig <cluster> --role dagster-operator --out <file>` is decided as `k8s:<cluster>#dagster-operator` (`strong` until an owner rule says otherwise), re-checks the freshly minted token the same way before writing the file, and records `k8s.role.mint` in audit.
+Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`/`bind`/`impersonate` or `kube-system`.
+A role that can create pods can still start a pod that mounts any Secret or runs as any service account of its namespace, so give such a role a namespace that holds nothing else it should not reach.
 
 ## Development
 

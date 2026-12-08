@@ -335,3 +335,181 @@ fn refresh_persists_the_rotation_first() {
             .contains(before.refresh_token.as_ref().unwrap().expose())
     );
 }
+
+fn org_env(capabilities: &[&str]) -> Env {
+    let env = Env::with(&Setup {
+        mode: "app-bot",
+        extra_config: format!(
+            "[profiles.runners]\ncapabilities = {}\n",
+            json!(capabilities)
+        ),
+        ..Setup::default()
+    });
+    std::fs::write(
+        env.config.join("policy.toml"),
+        "[[rule]]\ncapability = \"github:*\"\nverdict = \"auto\"\n",
+    )
+    .unwrap();
+    // Only the transport is fake: the workspace shim still resolves owners and mints tokens.
+    env.fake_bin("gh", &format!(
+        "#!/usr/bin/env python3\nimport os, urllib.request\nrequest = urllib.request.Request('{}/orgs/acme/actions/runner-groups', headers={{'Authorization': 'Bearer ' + os.environ['GH_TOKEN']}})\nprint(urllib.request.urlopen(request).read().decode())\n",
+        env.fake.url,
+    ));
+    env
+}
+
+fn runner_groups(env: &Env, grant: &str) -> std::process::Output {
+    env.cy()
+        .args([
+            "run",
+            "--grant",
+            grant,
+            "--",
+            "gh",
+            "api",
+            "orgs/acme/actions/runner-groups",
+        ])
+        .current_dir(env.dir.path())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn organization_only_grant_reaches_runner_groups_and_revokes() {
+    let env = org_env(&["github:acme#organization-self-hosted-runners=write"]);
+    let g = id(&env.grant(&["runners", "--profile", "runners"], 0));
+    let out = runner_groups(&env, &g);
+    assert!(out.status.success(), "{}", show(&out));
+    let groups: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(groups["runner_groups"][0]["name"], "Default");
+    {
+        let st = env.fake.state();
+        assert_eq!(st.count("GET", "/orgs/acme/installation"), 1);
+        let mint = st
+            .requests
+            .iter()
+            .find(|r| r.path.ends_with("/access_tokens"))
+            .unwrap();
+        assert_eq!(
+            mint.json(),
+            json!({"permissions": {"organization_self_hosted_runners": "write"}})
+        );
+    }
+    let out = env.cy().args(["grant", "end", &g]).output().unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    assert_eq!(env.fake.state().revoked.len(), 1);
+}
+
+#[test]
+fn mixed_grant_omits_repositories_only_for_organization_owner() {
+    let env = org_env(&[
+        "github:acme#organization-self-hosted-runners=write",
+        "github:acme/app#metadata=read",
+        "github:other/site#contents=read",
+    ]);
+    let g = id(&env.grant(
+        &[
+            "runners",
+            "--profile",
+            "runners",
+            "--repo",
+            "acme/app",
+            "--repo",
+            "other/site",
+        ],
+        0,
+    ));
+    let out = runner_groups(&env, &g);
+    assert!(out.status.success(), "{}", show(&out));
+    let host = env.fake.url.trim_start_matches("http://");
+    let out = env
+        .cy()
+        .args(["git-credential", "get", "--grant", &g])
+        .write_stdin(format!("protocol=http\nhost={host}\npath=other/site.git\n"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    let st = env.fake.state();
+    let mints: Vec<_> = st
+        .requests
+        .iter()
+        .filter(|r| r.path.ends_with("/access_tokens"))
+        .collect();
+    assert_eq!(mints.len(), 2);
+    assert_eq!(
+        mints[0].json(),
+        json!({"permissions": {"organization_self_hosted_runners": "write", "metadata": "read"}})
+    );
+    assert_eq!(
+        mints[1].json(),
+        json!({"repositories": ["site"], "permissions": {"contents": "read"}})
+    );
+    assert_eq!(st.count("GET", "/repos/acme/app/installation"), 1);
+    assert_eq!(st.count("GET", "/orgs/acme/installation"), 0);
+}
+
+#[test]
+fn organization_grants_still_check_repository_coverage() {
+    let env = org_env(&[
+        "github:acme#organization-self-hosted-runners=write",
+        "github:acme/secret#metadata=read",
+    ]);
+    let (code, v, _) = env.json(&[
+        "grant",
+        "runners",
+        "--profile",
+        "runners",
+        "--repo",
+        "acme/secret",
+    ]);
+    assert_eq!(code, Some(1));
+    assert_eq!(v["error"]["code"], "github.repo_not_covered");
+    assert_eq!(env.fake.state().mints, 0);
+}
+
+#[test]
+fn organization_only_grants_validate_installation_and_allowlist() {
+    let env = org_env(&["github:stranger#organization-self-hosted-runners=write"]);
+    let (code, v, _) = env.json(&["grant", "runners", "--profile", "runners"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(v["error"]["code"], "github.account_not_allowed");
+    assert_eq!(
+        env.fake.state().count("GET", "/orgs/stranger/installation"),
+        0
+    );
+
+    let env = org_env(&["github:acme#organization-self-hosted-runners=write"]);
+    env.fake.state().installations[0].account_id = 9999;
+    let (code, v, _) = env.json(&["grant", "runners", "--profile", "runners"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(v["error"]["code"], "github.account_not_allowed");
+
+    env.fake.state().installations.remove(0);
+    let (code, v, _) = env.json(&["grant", "missing", "--profile", "runners"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(v["error"]["code"], "github.org_not_covered");
+    assert_eq!(env.fake.state().mints, 0);
+}
+
+#[test]
+fn repository_restricted_token_cannot_reach_organization_endpoint() {
+    let env = org_env(&["github:acme/app#organization-self-hosted-runners=write"]);
+    let g = id(&env.grant(
+        &["runners", "--profile", "runners", "--repo", "acme/app"],
+        0,
+    ));
+    let out = runner_groups(&env, &g);
+    assert!(!out.status.success(), "{}", show(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("403"),
+        "{}",
+        show(&out)
+    );
+    let st = env.fake.state();
+    let mint = st
+        .requests
+        .iter()
+        .find(|r| r.path.ends_with("/access_tokens"))
+        .unwrap();
+    assert_eq!(mint.json()["repositories"], json!(["app"]));
+}

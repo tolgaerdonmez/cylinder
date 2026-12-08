@@ -142,7 +142,8 @@ fn a_box_cannot_read_a_production_file() {
         .read(&["secret:acme/app/prod/deploy/token#read"])
         .err()
         .unwrap();
-    assert!(err.contains("sops decrypt failed"), "{err}");
+    // Decrypted inside cy: no stanza of the file is addressed to this box.
+    assert!(err.contains("not encrypted to this box"), "{err}");
 }
 
 #[test]

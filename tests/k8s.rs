@@ -406,3 +406,346 @@ fn invalid_cluster_names_are_usage_errors() {
     let (code, _, err) = run(home.cy().args(["k8s", "check", "../etc"]));
     assert_eq!(code, 2, "{err}");
 }
+
+// Named roles (k8s-roles).
+
+const OPERATOR_TOKEN: &str = "optokPLANTED0123456789";
+const OPERATOR: &str = "agent-dagster-operator";
+const AUTO_OPERATOR: &str =
+    "[[rule]]\ncapability = \"k8s:acme-data#dagster-operator\"\nverdict = \"auto\"\n";
+
+const ROLES: &str = r#"
+[plugins.k8s.config.roles.dagster-operator]
+namespace = "dagster"
+rules = [
+  { api_groups = [""], resources = ["pods"], verbs = ["get", "list", "create", "delete"] },
+  { api_groups = [""], resources = ["pods/log"], verbs = ["get"] },
+  { api_groups = [""], resources = ["pods/portforward"], verbs = ["create"] },
+  { api_groups = ["batch"], resources = ["jobs"], verbs = ["get", "create", "delete"] },
+]
+"#;
+
+/// The rules the role's binding grants in `dagster`, as a rules review reports them.
+fn operator_rules() -> Vec<Value> {
+    vec![
+        rule(&[""], &["pods"], &[], &["get", "list", "create", "delete"]),
+        rule(&[""], &["pods/log"], &[], &["get"]),
+        rule(&[""], &["pods/portforward"], &[], &["create"]),
+        rule(&["batch"], &["jobs"], &[], &["get", "create", "delete"]),
+    ]
+}
+
+/// A home whose minter may mint `agent-viewer` and `agent-dagster-operator`, with `roles`
+/// declared and the operator's rules review answering `operator`.
+fn role_home(policy: &str, roles: &str, operator: &[Value]) -> Home {
+    let home = home(policy);
+    let fix = home.fix();
+    let config = std::fs::read_to_string(home.config().join("cylinder.toml")).unwrap();
+    std::fs::write(home.config().join("cylinder.toml"), config + roles).unwrap();
+    std::fs::write(
+        fix.join(format!("rules.{MINTER_TOKEN}.cylinder")),
+        review(&[rule(
+            &[""],
+            &["serviceaccounts/token"],
+            &["agent-viewer", OPERATOR],
+            &["create"],
+        )]),
+    )
+    .unwrap();
+    std::fs::write(fix.join(format!("token.{OPERATOR}")), OPERATOR_TOKEN).unwrap();
+    std::fs::write(
+        fix.join(format!("rules.{OPERATOR_TOKEN}.dagster")),
+        review(operator),
+    )
+    .unwrap();
+    std::fs::write(fix.join(format!("rules.{OPERATOR_TOKEN}")), review(&[])).unwrap();
+    home
+}
+
+fn assert_no_tokens(outputs: &[&str]) {
+    assert_clean(outputs);
+    for out in outputs {
+        assert!(!out.contains(OPERATOR_TOKEN), "role token in output: {out}");
+    }
+}
+
+fn role_kubeconfig(home: &Home, out: &std::path::Path, extra: &[&str]) -> (i32, String, String) {
+    let mut args = vec![
+        "k8s",
+        "kubeconfig",
+        "acme-data",
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    run(home.cy().args(&args))
+}
+
+#[test]
+fn manifest_lists_declared_roles() {
+    let home = role_home("", ROLES, &operator_rules());
+    let (code, out, err) = run(home.cy().args(["k8s", "manifest", "acme-data"]));
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("resourceNames: [\"agent-viewer\", \"agent-dagster-operator\"]"),
+        "{out}"
+    );
+    let role = out
+        .split("---")
+        .find(|d| d.contains("kind: Role\n") && d.contains("cylinder-dagster-operator"))
+        .unwrap();
+    assert!(role.contains("namespace: dagster"), "{role}");
+    assert_eq!(role.matches("- apiGroups").count(), 4, "{role}");
+    assert!(
+        role.contains("apiGroups: [\"batch\"]\n    resources: [\"jobs\"]"),
+        "{role}"
+    );
+    assert!(
+        out.contains("name: agent-dagster-operator\n  namespace: cylinder"),
+        "{out}"
+    );
+    assert!(
+        home.log("kubectl.log").is_empty(),
+        "manifest contacts no cluster"
+    );
+}
+
+#[test]
+fn role_in_the_minter_namespace_is_refused() {
+    let home = role_home(
+        "",
+        &ROLES.replace("namespace = \"dagster\"", "namespace = \"cylinder\""),
+        &operator_rules(),
+    );
+    let (code, _, err) = run(home.cy().args(["k8s", "manifest", "acme-data"]));
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("minter namespace"), "{err}");
+    let (code, _, err) = import(&home, "acme-data", MINTER_TOKEN);
+    assert_eq!(code, 2, "{err}");
+    assert!(home.log("kubectl.log").is_empty(), "{err}");
+}
+
+#[test]
+fn secrets_in_a_role_is_a_config_error() {
+    let home = role_home(
+        "",
+        &ROLES.replace("resources = [\"pods/log\"]", "resources = [\"secrets\"]"),
+        &operator_rules(),
+    );
+    for args in [
+        &["k8s", "manifest", "acme-data"][..],
+        &["k8s", "check", "acme-data"][..],
+    ] {
+        let (code, _, err) = run(home.cy().args(args));
+        assert_ne!(code, 0, "{args:?}");
+        assert!(err.contains("k8s role `dagster-operator`"), "{err}");
+        assert!(err.contains("`secrets` is never allowed"), "{err}");
+    }
+    assert_eq!(home.log("kubectl.log"), "");
+}
+
+#[test]
+fn minter_for_an_undeclared_account_is_refused() {
+    let home = role_home("", "", &operator_rules());
+    let (code, out, err) = import(&home, "acme-data", MINTER_TOKEN);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("not a narrow minter"), "{err}");
+    assert!(err.contains("agent-dagster-operator"), "{err}");
+    assert!(!home.state().join("root/k8s/acme-data.json").exists());
+    assert!(
+        !home.log("kubectl.log").contains("create token"),
+        "a broad minter mints nothing"
+    );
+}
+
+#[test]
+fn broad_role_refuses_the_import() {
+    let mut broad = operator_rules();
+    broad.push(rule(&[""], &["configmaps"], &[], &["get"]));
+    let home = role_home("", ROLES, &broad);
+    let (code, out, err) = import(&home, "acme-data", MINTER_TOKEN);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("role `dagster-operator`"), "{err}");
+    assert!(err.contains("get configmaps"), "{err}");
+    assert!(!home.state().join("root/k8s/acme-data.json").exists());
+    assert!(
+        !audit_actions(&home)
+            .iter()
+            .any(|(a, _)| a == "k8s.minter.import")
+    );
+    let root = home.state().join("root/k8s");
+    let left: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert_no_tokens(&[&out, &err]);
+}
+
+#[test]
+fn check_reports_a_widened_role() {
+    let home = role_home("", ROLES, &operator_rules());
+    let (code, out, err) = import(&home, "acme-data", MINTER_TOKEN);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("role dagster-operator (namespace dagster): verified"),
+        "{out}"
+    );
+    // The role was reviewed in its namespace, the minter's and the two others.
+    let log = home.log("kubectl.log");
+    assert_eq!(
+        log.matches("create token agent-dagster-operator --duration=600s")
+            .count(),
+        1,
+        "{log}"
+    );
+    let mut wider = operator_rules();
+    wider.push(rule(&[""], &["configmaps"], &[], &["get"]));
+    std::fs::write(
+        home.fix().join(format!("rules.{OPERATOR_TOKEN}.dagster")),
+        review(&wider),
+    )
+    .unwrap();
+    let (code, out, err) = run(home.cy().args(["k8s", "check", "acme-data", "--json"]));
+    assert_eq!(code, 1, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert!(v["problem"].as_str().unwrap().contains("configmaps"), "{v}");
+    assert_eq!(v["review"]["roles"][0]["status"], "broader-than-declared");
+    assert_no_tokens(&[&out, &err]);
+}
+
+#[test]
+fn undeployed_role_is_reported_not_set_up() {
+    let home = role_home("", ROLES, &operator_rules());
+    // The applied minter role still lists only agent-viewer.
+    std::fs::write(
+        home.fix().join(format!("rules.{MINTER_TOKEN}.cylinder")),
+        review(&[minting()]),
+    )
+    .unwrap();
+    let (code, out, err) = import(&home, "acme-data", MINTER_TOKEN);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("role dagster-operator (namespace dagster): not set up"),
+        "{out}"
+    );
+    assert!(!home.log("kubectl.log").contains("create token"));
+}
+
+#[test]
+fn auto_role_writes_a_verified_kubeconfig() {
+    let home = role_home(AUTO_OPERATOR, ROLES, &operator_rules());
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    let file = home.dir.path().join("operator-kubeconfig");
+    let (code, out, err) = role_kubeconfig(&home, &file, &["--role", "dagster-operator"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("role dagster-operator, namespace dagster"),
+        "{out}"
+    );
+    assert_eq!(mode(&file), 0o600);
+    let config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(config["users"][0]["name"], OPERATOR);
+    assert_eq!(
+        config["users"][0]["user"],
+        json!({ "token": OPERATOR_TOKEN })
+    );
+    assert_eq!(config["contexts"][0]["context"]["namespace"], "dagster");
+    let log = home.log("kubectl.log");
+    assert!(
+        log.contains("--namespace=cylinder create token agent-dagster-operator --duration=3600s"),
+        "{log}"
+    );
+    assert!(audit_actions(&home).contains(&("k8s.role.mint".to_owned(), "acme-data".to_owned())));
+    assert_no_tokens(&[&out, &err]);
+}
+
+#[test]
+fn widened_role_writes_nothing() {
+    let home = role_home(AUTO_OPERATOR, ROLES, &operator_rules());
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    let mut wider = operator_rules();
+    wider.push(rule(&[""], &["pods/exec"], &[], &["create"]));
+    std::fs::write(
+        home.fix().join(format!("rules.{OPERATOR_TOKEN}.dagster")),
+        review(&wider),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("operator");
+    let (code, out, err) = role_kubeconfig(&home, &file, &["--role", "dagster-operator"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("broader than declared"), "{err}");
+    assert!(err.contains("create pods/exec"), "{err}");
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "no kubeconfig and no scratch file"
+    );
+    assert!(
+        !audit_actions(&home)
+            .iter()
+            .any(|(a, _)| a == "k8s.role.mint")
+    );
+    assert_no_tokens(&[&out, &err]);
+}
+
+#[test]
+fn unknown_role_is_a_usage_error() {
+    let home = role_home(AUTO_OPERATOR, ROLES, &operator_rules());
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    std::fs::remove_file(home.fix().join("kubectl.log")).unwrap();
+    let file = home.dir.path().join("admin");
+    let (code, _, err) = role_kubeconfig(&home, &file, &["--role", "admin"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("no k8s role `admin`"), "{err}");
+    assert!(!file.exists());
+    assert_eq!(home.log("kubectl.log"), "");
+}
+
+#[test]
+fn role_without_a_rule_is_pending() {
+    let home = role_home(AUTO_VIEW, ROLES, &operator_rules());
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    std::fs::remove_file(home.fix().join("kubectl.log")).unwrap();
+    let file = home.dir.path().join("operator");
+    let (code, out, _) = role_kubeconfig(&home, &file, &["--role", "dagster-operator"]);
+    assert_eq!(code, 3, "{out}");
+    assert!(
+        out.contains("pending: k8s:acme-data#dagster-operator is strong"),
+        "{out}"
+    );
+    assert!(!file.exists());
+    assert_eq!(home.log("kubectl.log"), "");
+    let denied = role_home(
+        "[[rule]]\ncapability = \"k8s:*#dagster-operator\"\nverdict = \"deny\"\n",
+        ROLES,
+        &operator_rules(),
+    );
+    assert_eq!(import(&denied, "acme-data", MINTER_TOKEN).0, 0);
+    let (code, out, _) = role_kubeconfig(&denied, &file, &["--role", "dagster-operator"]);
+    assert_eq!(code, 4, "{out}");
+    assert!(!file.exists());
+}
+
+#[test]
+fn view_is_unchanged_with_roles_declared() {
+    let home = role_home(AUTO_VIEW, ROLES, &operator_rules());
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    for extra in [&[][..], &["--role", "view"][..]] {
+        let file = home.dir.path().join("view");
+        let (code, out, err) = role_kubeconfig(&home, &file, extra);
+        assert_eq!(code, 0, "{out}{err}");
+        let config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(config["users"][0]["name"], "agent-viewer");
+        assert_eq!(config["users"][0]["user"], json!({ "token": VIEW_TOKEN }));
+        assert_eq!(config["contexts"][0]["context"]["namespace"], "cylinder");
+        assert_no_tokens(&[&out, &err]);
+    }
+    assert!(
+        !audit_actions(&home)
+            .iter()
+            .any(|(a, _)| a == "k8s.role.mint")
+    );
+}

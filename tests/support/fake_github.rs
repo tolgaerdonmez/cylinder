@@ -81,6 +81,7 @@ pub struct Tok {
     pub kind: &'static str,
     pub installation: Option<u64>,
     pub repos: Option<Vec<String>>,
+    pub permissions: Value,
     pub expires_at: i64,
 }
 
@@ -141,6 +142,7 @@ impl State {
                 kind: "user",
                 installation: None,
                 repos: None,
+                permissions: Value::Null,
                 expires_at,
             },
         );
@@ -434,6 +436,25 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                 None => (404, error("Not Found", 404)),
             },
         },
+        ("GET", ["orgs", o, "installation"]) => match check_jwt(&st, &req) {
+            Err(e) => (401, e),
+            Ok(()) => match st.installations.iter().find(|i| i.login.eq_ignore_ascii_case(o)) {
+                Some(i) => (200, json!({ "id": i.id, "account": { "login": i.login, "id": i.account_id } })),
+                None => (404, error("Not Found", 404)),
+            },
+        },
+        ("GET", ["orgs", o, "actions", "runner-groups"]) => {
+            let allowed = auth_token(&req).and_then(|t| live_token(&st, &t)).is_some_and(|t| {
+                t.repos.is_none()
+                    && t.permissions["organization_self_hosted_runners"] == "write"
+                    && st.installations.iter().any(|i| Some(i.id) == t.installation && i.login.eq_ignore_ascii_case(o))
+            });
+            if allowed {
+                (200, json!({ "total_count": 1, "runner_groups": [{ "id": 1, "name": "Default" }] }))
+            } else {
+                (403, error("Resource not accessible by integration", 403))
+            }
+        }
         ("GET", ["app"]) => match check_jwt(&st, &req) {
             Err(e) => (401, e),
             Ok(()) => (200, json!({ "id": 1, "slug": "fake-app" })),
@@ -473,6 +494,7 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                             kind: "installation",
                             installation: Some(id),
                             repos,
+                            permissions: body["permissions"].clone(),
                             expires_at,
                         },
                     );

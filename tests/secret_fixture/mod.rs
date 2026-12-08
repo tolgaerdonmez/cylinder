@@ -118,12 +118,17 @@ impl Env {
 
     /// Writes the owner config with the secrets settings and `extra` appended to its section.
     pub fn configure(&self, extra: &str) {
+        self.configure_top("", extra);
+    }
+
+    /// Like [`Env::configure`], with `top` (top-level keys such as `box`) written first.
+    pub fn configure_top(&self, top: &str, extra: &str) {
         let dir = self.config_dir();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("cylinder.toml"),
             format!(
-                "[projects.\"acme/app\"]\nurl = \"{url}\"\n\n[plugins.secrets-sops.config]\nsops \
+                "{top}[projects.\"acme/app\"]\nurl = \"{url}\"\n\n[plugins.secrets-sops.config]\nsops \
                  = \"{sops}\"\nop = \"{op}\"\nowner_identity = \"op://vault/owner/age\"\n\
                  owner_key = \"{key}\"\n{extra}",
                 url = self.project.url(),
