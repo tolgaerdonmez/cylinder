@@ -13,6 +13,7 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 
 use crate::app::App;
+use crate::bind_cli;
 use crate::commands;
 use crate::github::{Mode, oauth};
 use crate::grant::{self, NewGrant, approve};
@@ -88,6 +89,20 @@ enum Command {
     /// Agent secrets: sops files with per-box recipients and an owner-signed manifest.
     #[command(subcommand)]
     Secret(secret_cli::SecretCommand),
+    /// Bind secret keys to one program by its exact cdhash (delivered only by `cy exec`).
+    #[command(subcommand)]
+    Bind(bind_cli::BindCommand),
+    /// Run a bound program: check the running process's cdhash, then hand it its secrets on a
+    /// pipe.
+    Exec {
+        /// The project (`owner/repo`) whose signed manifest holds the binding.
+        project: String,
+        /// The binding.
+        binding: String,
+    },
+    /// This box's Keychain root: the age identity and owner key, readable only by this `cy`.
+    #[command(subcommand)]
+    Keychain(bind_cli::KeychainCommand),
     /// Install, upgrade, disable and inspect plugins.
     Plugin {
         #[command(subcommand)]
@@ -379,6 +394,7 @@ pub fn main() -> u8 {
     rt.block_on(dispatch(command, json))
 }
 
+#[allow(clippy::too_many_lines)] // one match over every command
 async fn dispatch(command: Command, json: bool) -> u8 {
     let app = match App::from_env() {
         Ok(app) => app,
@@ -460,6 +476,22 @@ async fn dispatch(command: Command, json: bool) -> u8 {
             }
             redact::disable_core_dumps();
             return secret_cli::run_secret(&app, command, json).await;
+        }
+        Command::Bind(command) => {
+            if let Err(e) = maintain(&app).await {
+                return output::render_error(&e, json);
+            }
+            redact::disable_core_dumps();
+            return bind_cli::run_bind(&app, command, json);
+        }
+        Command::Keychain(command) => {
+            redact::disable_core_dumps();
+            return bind_cli::run_keychain(&app, command, json);
+        }
+        Command::Exec { project, binding } => {
+            // A hot path (schedulers call it): no lifecycle backstop.
+            redact::disable_core_dumps();
+            return bind_cli::run_exec(&app, &project, &binding).await;
         }
         other => non_hot(&app, other).await,
     };
@@ -823,17 +855,18 @@ fn doctor_report(
             g["clock_skew_ms"].as_i64().unwrap_or_default()
         ));
     }
-    let separation = if cfg!(target_os = "macos") {
-        "none"
-    } else {
-        "unknown"
-    };
+    let keychain = crate::secrets::root::status(&app.state_dir);
+    let separation = keychain.separation();
+    if let Some(p) = &keychain.problem {
+        warnings.push(format!("keychain root: {p}"));
+    }
     let app_info = app.rootstore().app().ok().flatten();
     let mut json = json!({
         "state_dir": app.state_dir,
         "healthy": healthy,
         "journal": report,
         "separation": separation,
+        "keychain": keychain,
         "github": { "app": app_info, "online": github },
         "warnings": warnings,
     });

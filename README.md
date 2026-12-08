@@ -92,7 +92,7 @@ Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "gith
 
 Limits that are true today:
 
-- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash.
+- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash. Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
 - Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 
@@ -122,6 +122,26 @@ secret_env = { OPENAI_API_KEY = "acme/ops/agent/openai" }   # the rest are files
 cy grant deploy-1 --profile deploy          # no repository: no GitHub App needed
 cy run --grant g_… --end-on-exit -- ./deploy.sh
 ```
+
+## Programs bound to secrets
+
+On macOS some keys can be given to exactly one program, by the hash of its code (cdhash): a changed build or any other program gets nothing, and the grant path refuses those keys.
+This rests on three things together: the box's age identity and the owner key live in a Keychain item only the current `cy` can read (`cy keychain migrate`), `cy` starts the program itself and checks the running process before handing secrets over a pipe (`cy exec`), and both programs are signed with the hardened runtime (the nix build signs `cy`).
+
+```sh
+cy keychain migrate                       # once per box, on a terminal (owner)
+cy bind add portal-login --program ./result/bin/portal-login-helper \
+  --secret portal-login/username --secret portal-login/password   # shows the signature, asks the passphrase
+git commit -am "bind portal-login" && git push
+cy exec acme/app portal-login                # the helper reads {"<file>/<key>": "<value>"} on fd 3
+cy keychain trust                         # after each cy update: one Keychain prompt (owner)
+```
+
+A bound program reads one JSON object from the descriptor in `CYLINDER_SECRETS_FD` (3, or 0 with `--stdin`); its environment is only `PATH`, `HOME` and that variable.
+A changed program is killed before it runs: `program changed: cdhash X, approved Y` (exit 4); approve the new build with `cy bind add` again.
+What the program prints belongs to whoever ran `cy exec`.
+Any same-user program can still delete the Keychain item or replace it with its own. The replacement cannot hold the box's identity, so the box stops decrypting (denial of service) and nothing is revealed; but `cy` cannot tell a replaced item from its own, so never register a box whose recipient changed for a reason you do not know.
+Debugger attach is left to macOS (both programs are hardened without `get-task-allow`, and `cy exec` refuses a debugged process); attaching was not tested. Linux has no equivalent yet.
 
 ## Kubernetes
 

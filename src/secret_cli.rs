@@ -113,20 +113,20 @@ pub enum OwnerKeyCommand {
 pub struct OwnerArgs {
     /// The checkout (default: the current directory).
     #[arg(long, default_value = ".")]
-    repo_dir: PathBuf,
+    pub(crate) repo_dir: PathBuf,
     /// Read the owner passphrase from the first line of this file instead of the terminal.
     #[arg(long)]
-    passphrase_file: Option<PathBuf>,
+    pub(crate) passphrase_file: Option<PathBuf>,
 }
 
-fn config(owner: &crate::policy::Owner) -> Result<SecretsConfig, Error> {
+pub(crate) fn config(owner: &crate::policy::Owner) -> Result<SecretsConfig, Error> {
     owner
         .config
         .get(&format!("plugins.{}.config", secrets::PLUGIN))
         .map_err(|e| Error::Failed(e.to_string()))
 }
 
-fn tools(app: &App, passphrase_file: Option<PathBuf>) -> Result<Tools, Error> {
+pub(crate) fn tools(app: &App, passphrase_file: Option<PathBuf>) -> Result<Tools, Error> {
     Ok(Tools::new(
         app.state_dir.clone(),
         config(&app.config.owner)?,
@@ -136,7 +136,12 @@ fn tools(app: &App, passphrase_file: Option<PathBuf>) -> Result<Tools, Error> {
     ))
 }
 
-fn audit(dir: &Path, action: &str, subject: &str, data: &serde_json::Value) -> Result<(), Error> {
+pub(crate) fn audit(
+    dir: &Path,
+    action: &str,
+    subject: &str,
+    data: &serde_json::Value,
+) -> Result<(), Error> {
     let journal = state::open(dir)?;
     journal
         .store()
@@ -144,7 +149,7 @@ fn audit(dir: &Path, action: &str, subject: &str, data: &serde_json::Value) -> R
         .map_err(|e| Error::Failed(format!("audit: {e}")))
 }
 
-fn print<T: Serialize>(json: bool, value: &T, text: impl FnOnce()) -> Result<(), Error> {
+pub(crate) fn print<T: Serialize>(json: bool, value: &T, text: impl FnOnce()) -> Result<(), Error> {
     if json {
         println!(
             "{}",
@@ -156,7 +161,7 @@ fn print<T: Serialize>(json: bool, value: &T, text: impl FnOnce()) -> Result<(),
     Ok(())
 }
 
-fn print_report(json: bool, report: &Report) -> Result<(), Error> {
+pub(crate) fn print_report(json: bool, report: &Report) -> Result<(), Error> {
     print(json, report, || {
         println!("project: {}", report.project);
         let list = |v: &[String]| {
@@ -224,7 +229,7 @@ fn read_value(file: &str, key: &str) -> Result<Value, Error> {
     Ok(raw)
 }
 
-fn exit(result: Result<(), Error>) -> u8 {
+pub(crate) fn exit(result: Result<(), Error>) -> u8 {
     match result {
         Ok(()) => 0,
         Err(e) => {
@@ -441,7 +446,8 @@ pub fn doctor(dir: &Path, owner: Option<&crate::policy::Owner>) -> DoctorSecrets
         Ok(()) => (sops.version().unwrap_or_default(), true),
         Err(e) => (e.to_string(), false),
     };
-    let (recipient, identity_problem) = if dir.join(identity::IDENTITY_FILE).exists() {
+    let keychain = secrets::root::location(dir).ok().flatten().is_some();
+    let (recipient, identity_problem) = if keychain || dir.join(identity::IDENTITY_FILE).exists() {
         match identity::box_identity(dir, false) {
             Ok(id) => (Some(id.recipient().to_owned()), None),
             Err(e) => (None, Some(e.to_string())),
