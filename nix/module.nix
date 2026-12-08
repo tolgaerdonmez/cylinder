@@ -94,6 +94,10 @@ in
       group = "cylinder";
       home = "/var/lib/cylinder";
       description = "cylinder root material and state";
+      # cy-priv sets each new workspace directory's mode; chmod by a user outside the
+      # directory's group clears its setgid bit, and the workspace's files would then belong to
+      # `cylinder` rather than `cylinder-agents`, unreadable for the jobs.
+      extraGroups = [ "cylinder-agents" ];
     };
     users.groups.cylinder = { };
     users.groups.cylinder-agents.members = cfg.users;
