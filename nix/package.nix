@@ -38,17 +38,22 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ../Cargo.lock;
 
-  # Install `cy` and `cy-priv`; test the whole workspace, in a debug build: the privileged
-  # interface's tests need its test root, which release builds compile out.
-  cargoBuildFlags = [ "--package" "cylinder" ];
+  # Install `cy`, `cy-priv` and the axi plugin; test the whole workspace, in a debug build: the
+  # privileged interface's tests need its test root, which release builds compile out.
+  cargoBuildFlags = [
+    "--package"
+    "cylinder"
+    "--package"
+    "cylinder-axi"
+  ];
   cargoTestFlags = [ "--workspace" ];
   checkType = "debug";
 
   # The tests run a fake GitHub and plugin-source fixture servers on 127.0.0.1 and drive git
   # (http-backend, local repositories and plugin mirrors), openssl (test App keys), ssh-keygen
   # (agent signing and plugin signatures), sops (the secrets tests), and real TypeScript (bun) and
-  # Python plugins, and the privileged interface's fake ssh (a shell script); rustls needs a CA
-  # store in the sandbox.
+  # Python plugins (bun also runs the OpenCode plugin `cy axi setup hooks` writes), and the
+  # privileged interface's fake ssh (a shell script); rustls needs a CA store in the sandbox.
   nativeCheckInputs = [
     bun
     cacert
@@ -99,6 +104,13 @@ rustPlatform.buildRustPackage {
     $out/bin/cy --version
     rcodesign print-signature-info $out/bin/cy | grep -q 'runtime'
     runHook postInstallCheck
+  '';
+
+  # The axi plugin is not a command of its own: `cy-axi bundle` writes the directory
+  # `cy plugin add` installs (manifest, binary, skill, TOON notice).
+  postInstall = ''
+    $out/bin/cy-axi bundle $out/share/cylinder/plugins/axi
+    rm $out/bin/cy-axi
   '';
 
   meta = {

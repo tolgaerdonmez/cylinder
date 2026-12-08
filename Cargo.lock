@@ -566,6 +566,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cylinder-axi"
+version = "1.0.0"
+dependencies = [
+ "cylinder-plugin-sdk",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cylinder-core"
 version = "0.1.0"
 dependencies = [
