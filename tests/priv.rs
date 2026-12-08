@@ -454,8 +454,15 @@ fn the_backstop_leaves_a_held_run_lock_alone() {
     let (code, v) = b.call(&json!({ "op": "gc" }));
     assert_eq!(code, 0, "{v}");
     let (_, v) = b.call(&json!({ "op": "show", "grant": g }));
-    assert_eq!(v["data"]["state"], "active", "a held lock is not reaped: {v}");
-    assert_eq!(mode(&b.run_root().join(&g)), 0o750, "the run directory keeps its mode");
+    assert_eq!(
+        v["data"]["state"], "active",
+        "a held lock is not reaped: {v}"
+    );
+    assert_eq!(
+        mode(&b.run_root().join(&g)),
+        0o750,
+        "the run directory keeps its mode"
+    );
     assert!(child.wait().unwrap().success());
     let (_, v) = b.call(&json!({ "op": "show", "grant": g }));
     assert_eq!(v["data"]["state"], "ended", "{v}");

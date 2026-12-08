@@ -18,8 +18,7 @@ use crate::redact::{self, Secret};
 /// The repository a `gh` invocation targets, if it names one.
 #[must_use]
 pub fn repo_from_args(args: &[String]) -> Option<String> {
-    let mut iter = args.iter().peekable();
-    let mut positional = Vec::new();
+    let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "-R" || arg == "--repo" {
             return iter.next().and_then(|v| normalize(v));
@@ -27,18 +26,50 @@ pub fn repo_from_args(args: &[String]) -> Option<String> {
         if let Some(v) = arg.strip_prefix("--repo=") {
             return normalize(v);
         }
-        if !arg.starts_with('-') {
-            positional.push(arg.clone());
+    }
+    let path = api_path(args)?.trim_start_matches('/');
+    let rest = path.strip_prefix("repos/")?;
+    let mut parts = rest.split(['/', '?']);
+    let (o, r) = (parts.next()?, parts.next()?);
+    normalize(&format!("{o}/{r}"))
+}
+
+/// Find the API endpoint, skipping options whose values can precede it.
+fn api_path(args: &[String]) -> Option<&str> {
+    if args.first()?.as_str() != "api" {
+        return None;
+    }
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if matches!(
+            arg.as_str(),
+            "-X" | "--method"
+                | "--hostname"
+                | "-H"
+                | "--header"
+                | "-f"
+                | "--raw-field"
+                | "-F"
+                | "--field"
+                | "--input"
+                | "-q"
+                | "--jq"
+                | "-t"
+                | "--template"
+                | "--cache"
+        ) {
+            iter.next()?;
+        } else if !arg.starts_with('-') {
+            return Some(arg);
         }
     }
-    if positional.first().map(String::as_str) == Some("api") {
-        let path = positional.get(1)?.trim_start_matches('/');
-        let rest = path.strip_prefix("repos/")?;
-        let mut parts = rest.split(['/', '?']);
-        let (o, r) = (parts.next()?, parts.next()?);
-        return normalize(&format!("{o}/{r}"));
-    }
     None
+}
+
+fn org_from_args(args: &[String]) -> Option<&str> {
+    let path = api_path(args)?.trim_start_matches('/');
+    let owner = path.strip_prefix("orgs/")?.split(['/', '?']).next()?;
+    (!owner.is_empty()).then_some(owner)
 }
 
 fn normalize(value: &str) -> Option<String> {
@@ -77,13 +108,26 @@ pub fn repo_from_cwd() -> Option<String> {
 ///
 /// # Errors
 ///
-/// `shim.repo_not_granted` or `shim.ambiguous`.
+/// `shim.owner_not_granted`, `shim.repo_not_granted` or `shim.ambiguous`.
 pub fn resolve_owner(
     id: &str,
     request: &Request,
     args: &[String],
     cwd_repo: Option<String>,
 ) -> CyResult<String> {
+    let owners = request.owners();
+    if let Some(org) = org_from_args(args) {
+        return owners
+            .into_iter()
+            .find(|o| o.eq_ignore_ascii_case(org))
+            .ok_or_else(|| {
+                CyError::new(
+                    "shim.owner_not_granted",
+                    format!("grant `{id}` does not cover organization `{org}`"),
+                )
+                .hint("request a grant for that organization")
+            });
+    }
     let repo = repo_from_args(args).or(cwd_repo);
     if let Some(repo) = repo {
         if !request.covers(&repo) {
@@ -95,7 +139,6 @@ pub fn resolve_owner(
         }
         return Ok(repo.split('/').next().unwrap_or_default().to_owned());
     }
-    let owners = request.owners();
     match owners.len() {
         1 => Ok(owners.into_iter().next().unwrap_or_default()),
         _ => Err(CyError::new(
@@ -105,7 +148,7 @@ pub fn resolve_owner(
                 owners.into_iter().collect::<Vec<_>>().join(", ")
             ),
         )
-        .hint("pass -R owner/repo or run it inside the repository")),
+        .hint("pass -R owner/repo, target gh api orgs/<org>/..., or run it inside the repository")),
     }
 }
 
@@ -174,16 +217,20 @@ struct Job {
 /// The grant as a privileged box's `cy-priv` shows it to the job.
 fn request_from(shown: &serde_json::Value) -> Request {
     let text = |k: &str| shown[k].as_str().unwrap_or_default().to_owned();
-    Request {
-        capabilities: Vec::new(),
-        repos: shown["repos"]
+    let strings = |k: &str| {
+        shown[k]
             .as_array()
             .map(|a| {
                 a.iter()
                     .filter_map(|r| r.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default(),
+            .unwrap_or_default()
+    };
+    // The capabilities name the organizations a grant covers beyond its repositories.
+    Request {
+        capabilities: strings("capabilities"),
+        repos: strings("repos"),
         harness: text("harness"),
         box_name: text("box"),
         mode: crate::github::Mode::default(),
@@ -191,6 +238,7 @@ fn request_from(shown: &serde_json::Value) -> Request {
         max_ttl_ms: 0,
         parent: None,
         installations: std::collections::BTreeMap::new(),
+        secret_env: std::collections::BTreeMap::new(),
     }
 }
 
@@ -357,4 +405,63 @@ pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> Cy
     let entry = cache::token(app, &journal, &grant, owner).await?;
     output::secret_out(&format!("{}\n", entry.token.expose()));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{org_from_args, repo_from_args};
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn organization_api_paths_skip_option_values() {
+        for values in [
+            vec!["api", "orgs/Acme/actions/runner-groups"],
+            vec![
+                "api",
+                "-X",
+                "POST",
+                "/orgs/Acme/actions/runners/registration-token",
+            ],
+            vec![
+                "api",
+                "--method",
+                "GET",
+                "--header",
+                "Accept: application/json",
+                "orgs/Acme/actions/runner-groups",
+            ],
+            vec![
+                "api",
+                "--method=GET",
+                "--paginate",
+                "orgs/Acme/actions/runner-groups?per_page=100",
+            ],
+            vec!["api", "orgs/Acme/actions/runner-groups", "-X", "GET"],
+        ] {
+            assert_eq!(org_from_args(&args(&values)), Some("Acme"), "{values:?}");
+        }
+        for values in [
+            vec!["api", "repos/acme/app"],
+            vec!["api", "orgs/"],
+            vec!["pr", "list"],
+            vec!["api", "-X"],
+        ] {
+            assert_eq!(org_from_args(&args(&values)), None, "{values:?}");
+        }
+    }
+
+    #[test]
+    fn repository_api_paths_skip_method_values() {
+        assert_eq!(
+            repo_from_args(&args(&["api", "-X", "GET", "repos/acme/app/issues"])),
+            Some("acme/app".to_owned())
+        );
+        assert_eq!(
+            repo_from_args(&args(&["pr", "list", "-R", "acme/app"])),
+            Some("acme/app".to_owned())
+        );
+    }
 }

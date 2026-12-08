@@ -14,6 +14,7 @@ use crate::k8s::{self, Cluster, K8sError};
 use crate::kernel::prompt::Prompt;
 use crate::kernel::{Approval, Decision, Verdict};
 use crate::output::{CyError, CyResult, EXIT_USAGE, Outcome, Report};
+use crate::plugins::native::K8sConfig;
 use crate::sshkeys::{self, BoxName, SshError};
 
 /// The plugin names the k8s and ssh-keys commands are attributed to in audit.
@@ -46,25 +47,42 @@ async fn boot(app: &App) -> CyResult<Host> {
     Ok(host)
 }
 
-fn write_review(text: &mut String, review: &k8s::Review) {
-    for n in &review.namespaces {
-        let mint = if n.can_mint {
-            ", can mint view tokens"
-        } else {
-            ""
+fn write_namespaces(text: &mut String, indent: &str, namespaces: &[k8s::NamespaceReview]) {
+    for n in namespaces {
+        let mint = match n.mintable.as_slice() {
+            [] => String::new(),
+            [only] if only == k8s::VIEWER => ", can mint view tokens".to_owned(),
+            names => format!(", can mint tokens for {}", names.join(", ")),
         };
         let shape = if n.extra.is_empty() && !n.incomplete {
             "nothing else"
         } else {
             "MORE THAN ALLOWED"
         };
-        let _ = writeln!(text, "  {}: {shape}{mint}", n.namespace);
+        let _ = writeln!(text, "{indent}{}: {shape}{mint}", n.namespace);
         for e in &n.extra {
-            let _ = writeln!(text, "    extra: {e}");
+            let _ = writeln!(text, "{indent}  extra: {e}");
         }
         if n.incomplete {
-            text.push_str("    incomplete review\n");
+            let _ = writeln!(text, "{indent}  incomplete review");
         }
+    }
+}
+
+fn write_review(text: &mut String, review: &k8s::Review) {
+    write_namespaces(text, "  ", &review.namespaces);
+    for r in &review.roles {
+        let status = match r.status.as_str() {
+            "verified" => "verified",
+            "not-set-up" => "not set up (the minter cannot mint it; apply `cy k8s manifest`)",
+            _ => "MORE THAN DECLARED",
+        };
+        let _ = writeln!(
+            text,
+            "  role {} (namespace {}): {status}",
+            r.role, r.namespace
+        );
+        write_namespaces(text, "    ", &r.namespaces);
     }
 }
 
@@ -119,10 +137,12 @@ pub enum K8sAction {
     },
     /// Re-check the stored minter.
     Check,
-    /// Mint a view kubeconfig.
+    /// Mint a view or role kubeconfig.
     Kubeconfig {
         /// The file to write.
         out: std::path::PathBuf,
+        /// A declared role; `None` or `view` for view.
+        role: Option<String>,
         /// The token lifetime in seconds.
         duration_secs: Option<u32>,
     },
@@ -137,7 +157,8 @@ pub enum K8sAction {
 pub async fn k8s(app: &App, cluster: &str, action: K8sAction) -> CyResult<Report> {
     let cluster = Cluster::parse(cluster).map_err(k8s_error)?;
     if let K8sAction::Manifest { namespace } = &action {
-        let manifest = k8s::manifest(namespace).map_err(k8s_error)?;
+        let config: K8sConfig = app.config.plugin_config(K8S)?;
+        let manifest = k8s::manifest(namespace, &config.roles).map_err(k8s_error)?;
         return Ok(Report::ok(json!({ "manifest": manifest }), manifest));
     }
     let host = boot(app).await?;
@@ -200,14 +221,83 @@ async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) ->
                 text,
             ))
         }
-        K8sAction::Kubeconfig { out, duration_secs } => {
-            let decision = host
-                .kernel
-                .decide(&host.ctx(), &cluster.view_capability())
-                .await;
-            view(&*kube, cluster, &decision, duration_secs, &out)
-        }
+        K8sAction::Kubeconfig {
+            out,
+            role,
+            duration_secs,
+        } => match role.as_deref() {
+            None | Some(k8s::VIEW) => {
+                let decision = host
+                    .kernel
+                    .decide(&host.ctx(), &cluster.view_capability())
+                    .await;
+                view(&*kube, cluster, &decision, duration_secs, &out)
+            }
+            Some(name) => {
+                let declared = kube.roles();
+                if !declared.contains_key(name) {
+                    let known: Vec<&str> = declared.keys().map(String::as_str).collect();
+                    return Err(CyError::new(
+                        "k8s.usage",
+                        format!(
+                            "no k8s role `{}` is declared",
+                            name.chars().take(80).collect::<String>()
+                        ),
+                    )
+                    .hint(if known.is_empty() {
+                        "declare roles under [plugins.k8s.config.roles.<name>] in cylinder.toml"
+                            .to_owned()
+                    } else {
+                        format!("declared roles: view, {}", known.join(", "))
+                    })
+                    .exit(EXIT_USAGE));
+                }
+                let decision = host
+                    .kernel
+                    .decide(&host.ctx(), &cluster.role_capability(name))
+                    .await;
+                role_kubeconfig(app, &*kube, cluster, name, &decision, duration_secs, &out)
+            }
+        },
     }
+}
+
+fn role_kubeconfig(
+    app: &App,
+    kube: &dyn k8s::Kube,
+    cluster: &Cluster,
+    role: &str,
+    decision: &Decision,
+    duration_secs: Option<u32>,
+    out: &Path,
+) -> CyResult<Report> {
+    if decision.verdict != Verdict::Auto {
+        return Ok(pending(
+            decision,
+            "role kubeconfigs are minted directly only when policy makes them `auto` (an owner \
+             rule for `k8s:<cluster>#<role>` in policy.toml)",
+        ));
+    }
+    let minted = kube
+        .mint_role(cluster, role, duration_secs, out)
+        .map_err(k8s_error)?;
+    app.journal()?.store().write(|tx| {
+        tx.audit(
+            &Cause::new(K8S),
+            "k8s.role.mint",
+            &minted.cluster,
+            &json!({ "role": minted.role, "namespace": minted.namespace, "expires": minted.expires }),
+        )
+    })?;
+    let text = format!(
+        "wrote {} (cluster {}, role {}, namespace {}, expires {})",
+        minted.path.display(),
+        minted.cluster,
+        minted.role,
+        minted.namespace,
+        minted.expires
+    );
+    Ok(Report::ok(to_json(&minted)?, text))
 }
 
 fn view(

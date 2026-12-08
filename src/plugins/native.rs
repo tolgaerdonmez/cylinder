@@ -26,7 +26,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::github::GithubPlugin;
-use crate::k8s::{Kube, KubectlProvider, MAX_DURATION_SECS};
+use crate::k8s::{self, Kube, KubectlProvider, MAX_DURATION_SECS, Role};
 use crate::kernel::{Policy, PolicyLayers};
 use crate::project::git::GitSource;
 use crate::project::{ProjectId, ProjectSource};
@@ -182,6 +182,18 @@ pub struct K8sConfig {
     /// The longest view token in seconds; at most 3600.
     #[serde(default = "default_max_duration")]
     pub max_duration_secs: u32,
+    /// Named roles (`k8s:<cluster>#<name>`), each minted as `agent-<name>`; see [`Role`].
+    #[serde(default, deserialize_with = "roles")]
+    pub roles: BTreeMap<String, Role>,
+}
+
+/// Reads `roles`, refusing any declaration [`k8s::check_role`] refuses.
+fn roles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Role>, D::Error> {
+    let roles = BTreeMap::<String, Role>::deserialize(d)?;
+    for (name, role) in &roles {
+        k8s::check_role(name, role).map_err(serde::de::Error::custom)?;
+    }
+    Ok(roles)
 }
 
 /// The `k8s` plugin.
@@ -209,6 +221,7 @@ impl Plugin for K8sPlugin {
                 config.kubectl,
                 PathBuf::from(root),
                 config.max_duration_secs,
+                config.roles,
             )) as Arc<dyn Kube>;
             ctx.provide(&<dyn Kube>::key(), provider)?;
             Ok(())

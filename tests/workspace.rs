@@ -263,3 +263,81 @@ fn doctor_warns_about_a_broad_gh_login_and_separation() {
     assert_eq!(v["github"]["online"]["reachable"], true, "{v}");
     assert!(!String::from_utf8_lossy(&out.stdout).contains("gho_ownerBROADtoken000"));
 }
+
+#[test]
+fn org_only_shim_falls_back_to_its_owner_outside_repository() {
+    let env = Env::with(&support::Setup {
+        mode: "app-bot",
+        extra_config: "[profiles.org]\ncapabilities = [\"github:acme#members=read\"]\n".to_owned(),
+        ..support::Setup::default()
+    });
+    let log = fake_gh(&env);
+    let g = id(&env.grant(&["org", "--profile", "org"], 0));
+    let out = shim(&env, &g, &["api", "user"], env.dir.path());
+    assert!(out.status.success(), "{}", show(&out));
+    assert!(std::fs::read_to_string(log).unwrap().contains("token=ghs_"));
+    assert_eq!(env.fake.state().mints, 1);
+}
+
+#[test]
+fn organization_api_targets_override_cwd_and_refuse_ungranted_owners() {
+    let env = Env::with(&support::Setup {
+        mode: "app-bot",
+        extra_config: "[profiles.org]\ncapabilities = [\"github:acme#members=read\", \"github:other#members=read\"]\n".to_owned(),
+        ..support::Setup::default()
+    });
+    fake_gh(&env);
+    let g = id(&env.grant(&["org", "--profile", "org"], 0));
+    let app = env.app();
+    let grant = cylinder::grant::get(&app.journal().unwrap(), &g).unwrap();
+    let args = |values: &[&str]| values.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+    for values in [
+        vec!["api", "orgs/ACME/actions/runner-groups"],
+        vec![
+            "api",
+            "-X",
+            "POST",
+            "/orgs/ACME/actions/runners/registration-token",
+        ],
+        vec!["api", "--method", "GET", "orgs/ACME/actions/runner-groups"],
+    ] {
+        assert_eq!(
+            cylinder::commands::gh::resolve_owner(
+                &grant.id,
+                &grant.request,
+                &args(&values),
+                Some("ungranted/repo".to_owned())
+            )
+            .unwrap(),
+            "acme"
+        );
+    }
+    let out = shim(
+        &env,
+        &g,
+        &["api", "--method", "GET", "orgs/other/actions/runner-groups"],
+        env.dir.path(),
+    );
+    assert!(out.status.success(), "{}", show(&out));
+    let st = env.fake.state();
+    let mint = st
+        .requests
+        .iter()
+        .find(|r| r.path.ends_with("/access_tokens"))
+        .unwrap();
+    assert_eq!(mint.path, "/app/installations/22/access_tokens");
+    drop(st);
+    let out = shim(
+        &env,
+        &g,
+        &["api", "orgs/stranger/actions/runner-groups"],
+        env.dir.path(),
+    );
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("shim.owner_not_granted"),
+        "{}",
+        show(&out)
+    );
+    assert_eq!(env.fake.state().mints, 1);
+}

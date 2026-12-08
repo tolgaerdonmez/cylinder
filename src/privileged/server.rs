@@ -370,6 +370,15 @@ fn workspace_safe_dir(root: &Path, dir: &Path) -> CyResult<()> {
 fn run(app: &App, id: &str, end_on_exit: bool) -> CyResult<Report> {
     let journal = app.journal()?;
     let grant = commands::live_grant(app, &journal, id)?;
+    // Secret delivery writes files the job owns and audits the read; it does not cross cy-priv
+    // yet, so a grant with `secret:` keys starts nothing here rather than run without them.
+    if !crate::delivery::refs(&grant.request.parsed())?.is_empty() {
+        return Err(CyError::new(
+            "run.secrets",
+            format!("grant `{id}` carries `secret:` keys, which `cy run` cannot deliver through cy-priv yet"),
+        )
+        .hint("on a box with the privileged interface, request the grant without `secret:` capabilities"));
+    }
     let lock = run_lock(app, id)?;
     // Starting a worker is a privileged call: it slides the grant.
     grant::slide(&journal, &grant, app.clock.now_ms())?;

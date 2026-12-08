@@ -109,6 +109,16 @@ impl Tools {
     /// The owner signing key's public half, checked against the configured `owner_key`.
     fn signing_public(&self) -> Result<String> {
         let public = identity::owner_public_key(&self.state_dir)?;
+        if let super::root::State::Ready(root) = super::root::load(&self.state_dir)? {
+            if root.owner_key != public {
+                return Err(Error::Failed(
+                    "the owner key in this box's Keychain root is not this box's owner signing \
+                     key; manifests signed here would not verify"
+                        .to_owned(),
+                ));
+            }
+            return Ok(public);
+        }
         if let Some(configured) = &self.config.owner_key
             && configured.trim() != public
         {
@@ -119,6 +129,20 @@ impl Tools {
             ));
         }
         Ok(public)
+    }
+
+    /// The owner key manifests are checked with: the Keychain root's when the box has one,
+    /// else the configured `owner_key`.
+    ///
+    /// # Errors
+    ///
+    /// Neither is available, or the Keychain root cannot be read.
+    pub fn owner_verifying_key(&self) -> Result<ed25519_dalek::VerifyingKey> {
+        match super::root::load(&self.state_dir)? {
+            super::root::State::Ready(root) => root.owner_verifying_key(),
+            super::root::State::File => self.config.owner_verifying_key(),
+            _ => super::root::require(&self.state_dir).and_then(|r| r.owner_verifying_key()),
+        }
     }
 
     /// The owner signing key, unsealed with the owner's passphrase at most once per [`Tools`].
@@ -200,6 +224,8 @@ struct Session<'a> {
     recipients: Recipients,
     signing: SigningKey,
     previous: Option<Manifest>,
+    /// The bindings the new manifest will carry (the previous signed manifest's, then edited).
+    bindings: BTreeMap<String, manifest::Binding>,
     written: BTreeSet<String>,
     report: Report,
 }
@@ -353,12 +379,17 @@ impl Checkout {
                 None
             }
         };
+        let bindings = previous
+            .as_ref()
+            .map(|m| m.bindings.clone())
+            .unwrap_or_default();
         Ok(Session {
             checkout: self,
             tools,
             recipients,
             signing,
             previous,
+            bindings,
             written: BTreeSet::new(),
             report,
         })
@@ -601,6 +632,86 @@ impl Checkout {
     }
 }
 
+impl Checkout {
+    /// `cy bind add`: adds `binding` to the signed manifest, replacing a binding of the same
+    /// name (one cdhash per binding). Each bound secret must be in a file the manifest signs.
+    ///
+    /// # Errors
+    ///
+    /// An invalid binding, a bound key held by another binding, a secret file the manifest does
+    /// not cover, or a signing failure.
+    pub fn bind_add(&self, tools: &Tools, binding: manifest::Binding) -> Result<Report> {
+        binding.validate()?;
+        let mut s = self.session(tools)?;
+        for name in &binding.secrets {
+            let (file, _) = manifest::split_secret(name)?;
+            let covered = s
+                .previous
+                .as_ref()
+                .is_some_and(|m| m.files.contains_key(file));
+            if !covered {
+                return Err(Error::Failed(format!(
+                    "`{name}`: secret file `{file}` is not in the signed manifest; set its \
+                     values with `cy secret set` first"
+                )));
+            }
+            if let Some(other) = s
+                .bindings
+                .values()
+                .find(|b| b.name != binding.name && b.secrets.contains(name))
+            {
+                return Err(Error::Failed(format!(
+                    "`{name}` is already bound to `{}`; remove that binding first",
+                    other.name
+                )));
+            }
+        }
+        if let Some(old) = s.bindings.get(&binding.name)
+            && old.cdhash != binding.cdhash
+        {
+            s.report.notes.push(format!(
+                "binding `{}` replaced: cdhash {} → {}",
+                binding.name, old.cdhash, binding.cdhash
+            ));
+        }
+        s.report.notes.push(format!(
+            "commit and push {MANIFEST_FILE} and its signature; `cy exec {} {}` reads the \
+             default branch",
+            s.recipients.project, binding.name
+        ));
+        s.bindings.insert(binding.name.clone(), binding);
+        s.finish()
+    }
+
+    /// `cy bind remove`: drops the binding from the signed manifest.
+    ///
+    /// # Errors
+    ///
+    /// No such binding, or a signing failure.
+    pub fn bind_remove(&self, tools: &Tools, name: &str) -> Result<Report> {
+        check_box(name).map_err(|_| Error::Usage(format!("invalid binding name `{name}`")))?;
+        let mut s = self.session(tools)?;
+        if s.bindings.remove(name).is_none() {
+            return Err(Error::Failed(format!(
+                "the signed manifest has no binding `{name}`"
+            )));
+        }
+        s.finish()
+    }
+
+    /// `cy bind list`: the bindings of the signed manifest in this checkout.
+    ///
+    /// # Errors
+    ///
+    /// `recipients.toml` is missing, or no owner key or verified manifest.
+    pub fn bind_list(&self, tools: &Tools) -> Result<(String, Vec<manifest::Binding>)> {
+        let recipients = self.recipients()?;
+        let key = tools.owner_verifying_key()?;
+        let m = self.manifest(&key, &recipients.project)?;
+        Ok((recipients.project, m.bindings.into_values().collect()))
+    }
+}
+
 impl Session<'_> {
     fn covered(&self, file: &str, bytes: &[u8]) -> bool {
         self.previous
@@ -630,8 +741,18 @@ impl Session<'_> {
         }
     }
 
+    /// This box's identity for handing to sops, only while it is a plain file: a Keychain-held
+    /// identity never leaves `cy` (sops would get it in its environment), so owner writes then
+    /// use the owner's identity.
     fn box_identity(&self) -> Option<Identity> {
-        identity::box_identity(&self.tools.state_dir, false).ok()
+        if super::root::location(&self.tools.state_dir)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return None;
+        }
+        identity::file_identity(&self.tools.state_dir, false).ok()
     }
 
     /// This box's identity when it is a recipient of the file, else the owner's from 1Password.
@@ -661,6 +782,7 @@ impl Session<'_> {
     /// Signs and writes the new manifest.
     fn finish(mut self) -> Result<Report> {
         let mut next = Manifest::new(&self.recipients.project);
+        next.bindings = std::mem::take(&mut self.bindings);
         let mut on_disk: BTreeSet<String> = self.checkout.files_on_disk().into_iter().collect();
         on_disk.extend(self.recipients.files.keys().cloned());
         for file in &on_disk {

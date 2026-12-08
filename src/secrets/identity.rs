@@ -10,7 +10,8 @@
 //!   only by owner commands.
 //!
 //! On macOS any process of the same user can read these files (K-4); the passphrase still keeps
-//! agents from signing.
+//! agents from signing. `cy keychain migrate` moves the box identity into a Keychain item only
+//! `cy` can read ([`super::root`]).
 
 use std::io::{BufRead as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -107,7 +108,22 @@ impl Identity {
         &self.recipient
     }
 
-    /// The identity text, for handing to sops in its environment.
+    /// The X25519 key pair, for decrypting inside `cy` ([`super::sopsfile`]).
+    ///
+    /// # Panics
+    ///
+    /// Never: the identity was validated when it was parsed or generated.
+    #[must_use]
+    pub fn x25519(&self) -> (x25519_dalek::StaticSecret, x25519_dalek::PublicKey) {
+        let (_, data) = bech32::decode(&self.secret).expect("validated when parsed");
+        let data = Zeroizing::new(data);
+        let bytes: [u8; 32] = data.as_slice().try_into().expect("validated when parsed");
+        let secret = x25519_dalek::StaticSecret::from(bytes);
+        let public = x25519_dalek::PublicKey::from(&secret);
+        (secret, public)
+    }
+
+    /// The identity text, for handing to sops (owner commands) or storing in the Keychain.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.secret
@@ -203,12 +219,27 @@ pub fn read_private(path: &Path) -> Result<Option<Zeroizing<String>>> {
         .map_err(|e| Error::Failed(format!("{}: {e}", path.display())))
 }
 
-/// This box's identity, created when `create` is set and none exists.
+/// This box's identity: from the Keychain root when the box uses one ([`super::root`]), else
+/// from `root/age.key`, created there when `create` is set and none exists.
 ///
 /// # Errors
 ///
-/// No identity (and `create` unset), a protected-file error, or an invalid identity file.
+/// No identity (and `create` unset), a Keychain root this `cy` cannot read, a protected-file
+/// error, or an invalid identity file.
 pub fn box_identity(state_dir: &Path, create: bool) -> Result<Identity> {
+    if let Some(identity) = super::root::identity(state_dir)? {
+        return Ok(identity);
+    }
+    file_identity(state_dir, create)
+}
+
+/// This box's identity from `root/age.key` only (never the Keychain root), created when
+/// `create` is set and none exists.
+///
+/// # Errors
+///
+/// As [`box_identity`] for the file.
+pub fn file_identity(state_dir: &Path, create: bool) -> Result<Identity> {
     let path = state_dir.join(IDENTITY_FILE);
     if let Some(text) = read_private(&path)? {
         return Identity::parse(&text)

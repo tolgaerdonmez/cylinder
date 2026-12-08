@@ -4,8 +4,9 @@
 //! - **Mode `user`** (default, dual identity): git and `gh` get the App's *user access token*, so
 //!   GitHub shows the developer's avatar with this box's App badge. The token is refreshed under a
 //!   box-wide lock, the rotated refresh token persisted before the new access token is used.
-//! - **Mode `app-bot`**: installation tokens downscoped to the grant's repositories and
-//!   permissions, journaled (sealed) before use and revoked when the grant ends.
+//! - **Mode `app-bot`**: installation tokens restricted to the owner's granted permissions and,
+//!   for repository-only owners, repositories. Organization capabilities require omitting the
+//!   repository restriction. Tokens are journaled (sealed) and revoked when the grant ends.
 //!
 //! Both modes mint only with the App stored for this box, for installations whose numeric account
 //! id is allowlisted, and for repositories the App's installation covers.
@@ -311,7 +312,13 @@ impl GithubService {
     }
 
     fn allowlisted(&self, installation: &Installation) -> CyResult<()> {
-        match self.cfg.accounts.get(&installation.account) {
+        match self
+            .cfg
+            .accounts
+            .iter()
+            .find(|(owner, _)| owner.eq_ignore_ascii_case(&installation.account))
+            .map(|(_, id)| id)
+        {
             Some(id) if *id == installation.account_id => Ok(()),
             Some(id) => Err(CyError::new(
                 "github.account_not_allowed",
@@ -357,6 +364,50 @@ impl GithubService {
             .hint("add the repository to the App's installation (selected repositories)"));
         }
         let resp = resp.check("github.installation", "looking up the installation")?;
+        let installation = Installation {
+            id: resp.body["id"].as_u64().unwrap_or_default(),
+            account: resp.body["account"]["login"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            account_id: resp.body["account"]["id"].as_u64().unwrap_or_default(),
+        };
+        self.allowlisted(&installation)?;
+        Ok(installation)
+    }
+
+    /// The App installation for an organization, verified against the numeric account allowlist.
+    ///
+    /// # Errors
+    ///
+    /// `github.org_not_covered`, `github.account_not_allowed` or a call error.
+    pub async fn installation_for_org(&self, owner: &str) -> CyResult<Installation> {
+        let owner = self
+            .cfg
+            .accounts
+            .keys()
+            .find(|o| o.eq_ignore_ascii_case(owner))
+            .ok_or_else(|| {
+                CyError::new(
+                    "github.account_not_allowed",
+                    format!("account `{owner}` is not in the allowlist"),
+                )
+                .hint("add it to [plugins.github-app.config.accounts] as login = numeric id")
+            })?;
+        let resp = self
+            .app_call(Method::GET, &format!("/orgs/{owner}/installation"), None)
+            .await?;
+        if resp.status == StatusCode::NOT_FOUND {
+            return Err(CyError::new(
+                "github.org_not_covered",
+                format!("this box's App is not installed on organization `{owner}`"),
+            )
+            .hint("install the App on the organization"));
+        }
+        let resp = resp.check(
+            "github.installation",
+            "looking up the organization installation",
+        )?;
         let installation = Installation {
             id: resp.body["id"].as_u64().unwrap_or_default(),
             account: resp.body["account"]["login"]
@@ -430,8 +481,9 @@ impl GithubService {
         Ok(next)
     }
 
-    /// Mints an installation token for `installation`, downscoped to `repos` (names, without
-    /// owner) and `permissions`, journaled as an effect of `fiber` before it is used.
+    /// Mints an installation token restricted to `permissions` and, when present, `repos`
+    /// (names without owner). Organization capabilities require `repos: None`. The token is
+    /// journaled as an effect of `fiber` before it is used.
     ///
     /// # Errors
     ///
@@ -441,7 +493,7 @@ impl GithubService {
         cause: &Cause,
         fiber: &str,
         installation: &Installation,
-        repos: &[String],
+        repos: Option<&[String]>,
         permissions: &BTreeMap<String, String>,
     ) -> CyResult<(Secret, i64)> {
         let intent = self.journal.intent::<RevokeInstallationToken>(
@@ -453,7 +505,10 @@ impl GithubService {
                 owner: installation.account.clone(),
             },
         )?;
-        let body = json!({ "repositories": repos, "permissions": permissions });
+        let mut body = json!({ "permissions": permissions });
+        if let Some(repos) = repos {
+            body["repositories"] = json!(repos);
+        }
         let resp = match self
             .app_call(
                 Method::POST,
