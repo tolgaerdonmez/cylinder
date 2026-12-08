@@ -128,6 +128,9 @@ Limits that are true today:
 - On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash. Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
 - Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
+- Plugins run fully trusted, with the owner's user rights; there is no sandbox. Installs are pinned by content hash and run no plugin code, but an installed plugin can do anything the user can ([#24](https://github.com/tolgaerdonmez/cylinder/issues/24)).
+- Signed secrets manifests are not yet protected against rollback: an older manifest with its older ciphertext, both genuinely signed by the owner, is still accepted (for example to restore a revoked binding or an old secret). Protect the default branch ([#21](https://github.com/tolgaerdonmez/cylinder/issues/21)).
+- On macOS, secret files delivered to a job sit on disk under `$TMPDIR` (Linux requires `tmpfs`). They are removed when the job exits; after a crash or `kill -9` they stay until the grant's next `cy run` or until its workspace is removed ([#26](https://github.com/tolgaerdonmez/cylinder/issues/26)).
 
 Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` ends the grant when the worker exits, and a killed wrapper is noticed by the next `cy gc` (run it at boot) or any other non-hot `cy` command.
 
