@@ -10,7 +10,11 @@
 //!    this box's owner key;
 //! 4. write `recipients.toml` and the regenerated `.sops.yaml`, then run sops;
 //! 5. sign a new manifest covering the files this command wrote and the covered files that are
-//!    unchanged. Any other file is reported as unsigned and never adopted.
+//!    unchanged, with the next serial. Any other file is reported as unsigned and never adopted.
+//!
+//! The next serial is one more than the higher of the checkout's manifest and the highest this
+//! box has accepted from the default branch; a checkout whose manifest is older than that is
+//! refused (pull first), so an out-of-date checkout cannot re-sign old content as new.
 //!
 //! An existing file the previous manifest does not cover is refused rather than updated, because
 //! its other values came from someone else. Nothing here commits or pushes.
@@ -213,6 +217,9 @@ pub struct Report {
     pub unsigned: Vec<String>,
     /// Values to rotate at their source, as `file/key` (box removal).
     pub rotate: Vec<String>,
+    /// The serial of the manifest this command signed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial: Option<u64>,
     /// Hints for the owner.
     pub notes: Vec<String>,
     /// What happened on the remote box (`box add|remove` over SSH).
@@ -256,6 +263,8 @@ struct Session<'a> {
     previous: Option<Manifest>,
     /// The bindings the new manifest will carry (the previous signed manifest's, then edited).
     bindings: BTreeMap<String, manifest::Binding>,
+    /// The serial the new manifest gets.
+    serial: u64,
     written: BTreeSet<String>,
     report: Report,
 }
@@ -416,6 +425,19 @@ impl Checkout {
             .as_ref()
             .map(|m| m.bindings.clone())
             .unwrap_or_default();
+        let seen = super::serials::highest(&tools.state_dir, &recipients.project)?;
+        let from = previous.as_ref().map_or(0, |m| m.serial);
+        if previous.is_some() && from < seen {
+            return Err(Error::Failed(format!(
+                "this checkout's secrets manifest (serial {from}) is older than serial {seen} \
+                 this box has accepted from the default branch of {}; pull the default branch \
+                 first, so old content is not signed again as new",
+                recipients.project
+            )));
+        }
+        let serial = from.max(seen).checked_add(1).ok_or_else(|| {
+            Error::Failed("the secrets manifest serial cannot go any higher".to_owned())
+        })?;
         Ok(Session {
             checkout: self,
             tools,
@@ -423,6 +445,7 @@ impl Checkout {
             signing,
             previous,
             bindings,
+            serial,
             written: BTreeSet::new(),
             report,
         })
@@ -732,6 +755,23 @@ impl Checkout {
         s.finish()
     }
 
+    /// `cy secret sign`: signs the manifest again with the next serial and nothing else changed
+    /// (moves a project whose manifest predates serials to serial manifests).
+    ///
+    /// # Errors
+    ///
+    /// No trusted manifest in the checkout, or a signing failure.
+    pub fn sign(&self, tools: &Tools) -> Result<Report> {
+        let s = self.session(tools)?;
+        if s.previous.is_none() {
+            return Err(Error::Failed(
+                "there is no secrets manifest signed by this box's owner key to sign again"
+                    .to_owned(),
+            ));
+        }
+        s.finish()
+    }
+
     /// `cy bind list`: the bindings of the signed manifest in this checkout.
     ///
     /// # Errors
@@ -815,6 +855,7 @@ impl Session<'_> {
     /// Signs and writes the new manifest.
     fn finish(mut self) -> Result<Report> {
         let mut next = Manifest::new(&self.recipients.project);
+        next.serial = self.serial;
         next.bindings = std::mem::take(&mut self.bindings);
         let mut on_disk: BTreeSet<String> = self.checkout.files_on_disk().into_iter().collect();
         on_disk.extend(self.recipients.files.keys().cloned());
@@ -834,6 +875,7 @@ impl Session<'_> {
         write_atomic(&self.checkout.path(SIGNATURE_FILE), sig.as_bytes())?;
         self.report.written = self.written.iter().cloned().collect();
         self.report.signed = next.files.keys().cloned().collect();
+        self.report.serial = Some(next.serial);
         if !self.report.unsigned.is_empty() {
             self.report.notes.push(
                 "files listed under unsigned are not covered by the manifest and are never \

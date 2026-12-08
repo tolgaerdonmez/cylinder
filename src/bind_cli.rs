@@ -295,6 +295,9 @@ fn err(e: &Error) -> (u8, String) {
     (e.exit_code(), e.to_string())
 }
 
+/// The default branch's binding `name` and its secret files, verified: a freshly fetched
+/// commit (a stale one is refused), the owner's signature, a serial not older than this box has
+/// accepted (recorded when newer), and each file's hash.
 async fn default_branch(
     app: &App,
     project: &ProjectId,
@@ -315,6 +318,15 @@ async fn default_branch(
             .resolve(project, false)
             .await
             .map_err(|e| Error::Failed(format!("cannot resolve {project}: {e}")))?;
+        if let Some(stale) = &inputs.stale {
+            return Err(Error::Failed(format!(
+                "{project}: refusing `cy exec`: cy reads the project's default branch, and the \
+                 copy on this box may be out of date ({stale}; last fetched commit {}); bound \
+                 secrets are only delivered from a freshly fetched default branch, so try again \
+                 when the project's origin is reachable",
+                inputs.commit
+            )));
+        }
         let commit = inputs.commit;
         let read = |path: String| {
             let source = source.clone();
@@ -340,6 +352,7 @@ async fn default_branch(
                 signed.project
             )));
         }
+        secrets::serials::admit(&app.state_dir, project.as_str(), signed.serial)?;
         let binding = signed.bindings.get(name).ok_or_else(|| {
             Error::Failed(format!(
                 "{project}: the signed manifest on the default branch has no binding `{name}`"
@@ -425,6 +438,7 @@ async fn exec_inner(app: &App, project: &str, name: &str) -> Result<u8, (u8, Str
                 "secrets": binding.secrets,
                 "delivery": binding.delivery.as_str(),
                 "commit": commit,
+                "serial": signed.serial,
             }),
         )
         .map_err(|e| e.to_string())

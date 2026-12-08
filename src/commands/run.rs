@@ -235,6 +235,14 @@ async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delive
         sets: read?,
         ..Delivered::default()
     };
+    // cy reads the project's default branch, not a working copy: when it could not be fetched,
+    // the values come from the last fetched commit, which may be out of date. The run goes on
+    // (`cy exec` refuses instead), with a warning and `stale` in the audit.
+    for set in &out.sets {
+        if let Some(stale) = &set.stale {
+            output::errln(&stale_warning(set, stale));
+        }
+    }
     let vars: BTreeMap<&str, &str> = grant
         .request
         .secret_env
@@ -250,6 +258,8 @@ async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delive
             .position(|s| s.project == r.project)
             .ok_or_else(|| secrets_error(format!("`{resource}` was not read")))?;
         let commit = out.sets[set].commit.clone();
+        let stale = out.sets[set].stale.clone();
+        let serial = out.sets[set].serial;
         let value = out.sets[set]
             .get(&r.file, &r.key)
             .ok_or_else(|| secrets_error(format!("`{resource}` was not returned")))?;
@@ -265,7 +275,11 @@ async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delive
             dir.write(r, value.expose().as_bytes())?;
             "file".to_owned()
         };
-        audit.push(json!({ "key": resource, "as": how, "commit": commit }));
+        let mut row = json!({ "key": resource, "as": how, "commit": commit, "serial": serial });
+        if let Some(stale) = stale {
+            row["stale"] = json!(stale);
+        }
+        audit.push(row);
     }
     journal.store().write(|tx| {
         tx.audit(
@@ -276,6 +290,21 @@ async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delive
         )
     })?;
     Ok(out)
+}
+
+/// The warning `cy run` prints when a project's secrets come from a possibly stale commit.
+fn stale_warning(set: &SecretSet, stale: &str) -> String {
+    format!(
+        "cy: warning: the secrets of {} come from commit {}, which may be out of date: cy \
+         reads the project's default branch and could not fetch it ({stale}); a value or binding \
+         the owner changed since may be missing. The run goes on; `cy exec` would refuse",
+        set.project,
+        short(&set.commit)
+    )
+}
+
+fn short(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
 }
 
 /// Runs the command; returns its exit code (128 + signal when it was killed).

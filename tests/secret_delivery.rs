@@ -305,6 +305,45 @@ fn killed_wrapper_leaves_secrets_until_the_grant_ends() {
 }
 
 #[test]
+fn a_stale_default_branch_warns_and_is_audited() {
+    let b = setup(DEPLOY);
+    let v = b.grant("deploy", 0);
+    let g = v["grant"].as_str().unwrap().to_owned();
+    let (code, _, err) = b.cy(&["run", "--grant", &g, "--", "true"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("may be out of date"), "{err}");
+    // The origin is unreachable: cy falls back to the last fetched commit of the default branch.
+    let away = b.env.root().join("origin-away");
+    std::fs::rename(&b.env.project.origin, &away).unwrap();
+    let (code, out, err) = b.cy(&["run", "--grant", &g, "--", "sh", "-c", JOB]);
+    std::fs::rename(&away, &b.env.project.origin).unwrap();
+    assert_eq!(code, 7, "the run goes on\n{out}\n{err}");
+    assert_eq!(b.result("file"), FILE_VALUE);
+    assert!(
+        err.contains("cy: warning: the secrets of acme/app come from commit"),
+        "{err}"
+    );
+    assert!(err.contains("may be out of date"), "{err}");
+    let audit = b.audit();
+    let rows: Vec<&Value> = audit
+        .iter()
+        .filter(|(a, _, _)| a == "grant.secrets.delivered")
+        .map(|(_, _, d)| d)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for key in rows[0]["keys"].as_array().unwrap() {
+        assert!(key.get("stale").is_none(), "{key}");
+        assert!(key["serial"].as_u64().unwrap() > 0, "{key}");
+    }
+    for key in rows[1]["keys"].as_array().unwrap() {
+        assert!(
+            key["stale"].as_str().unwrap().contains("cannot fetch"),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn gc_removes_secrets_a_killed_wrapper_left() {
     let b = setup(DEPLOY);
     let g = b.grant("deploy", 0)["grant"].as_str().unwrap().to_owned();

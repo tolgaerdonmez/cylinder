@@ -467,6 +467,8 @@ async fn decrypt(app: &App, grant: &Grant, project: &str) -> CyResult<Reply> {
     Ok(Reply::Secret(json!({
         "project": set.project.to_string(),
         "commit": set.commit,
+        "stale": set.stale,
+        "serial": set.serial,
         "values": values,
     })))
 }
