@@ -1,0 +1,21 @@
+[package]
+name = "cylinder-axi"
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "cy axi: an axi-style agent interface to cylinder, as a protocol plugin"
+publish = false
+
+[[bin]]
+name = "cy-axi"
+path = "src/main.rs"
+
+[dependencies]
+cylinder-plugin-sdk = { path = "../../crates/cylinder-plugin-sdk" }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
+serde = "1"
+serde_json = "1"
+tempfile = "3"
+
+[lints]
+workspace = true
