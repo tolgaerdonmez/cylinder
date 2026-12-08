@@ -21,6 +21,7 @@ use crate::host::Host;
 use crate::k8s;
 use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
 use crate::plugins;
+use crate::privileged::{self, request::Op};
 use crate::redact;
 use crate::secret_cli;
 
@@ -344,6 +345,13 @@ enum GithubAction {
         /// Local port for the setup page (0 picks one).
         #[arg(long, default_value_t = 0)]
         port: u16,
+        /// Set up the App for the box at this SSH host: the App goes into its root store over
+        /// SSH and nothing of it stays here.
+        #[arg(long)]
+        ssh: Option<String>,
+        /// Read the owner passphrase (for `--ssh`) from the first line of this file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
     },
     /// Log in once per box with the device flow (user access token for dual identity).
     Login {
@@ -356,6 +364,28 @@ enum GithubAction {
         /// Replace an existing user token.
         #[arg(long)]
         force: bool,
+        /// Log in for the box at this SSH host (default: the registered host of a remote box).
+        #[arg(long)]
+        ssh: Option<String>,
+        /// Read the owner passphrase (for a remote box) from the first line of this file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Install a new private key for a box's App after GitHub accepts it, then remove the key
+    /// file; the old key is deleted on the App's page.
+    Rotate {
+        /// The box.
+        #[arg(long = "box")]
+        box_name: String,
+        /// The new private key (PEM) downloaded from the App's page; removed afterwards.
+        #[arg(long)]
+        key: PathBuf,
+        /// The box's SSH host (default: the registered host of a remote box).
+        #[arg(long)]
+        ssh: Option<String>,
+        /// Read the owner passphrase (for a remote box) from the first line of this file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
     },
     /// Show this box's App and user token (never their values).
     Status,
@@ -396,10 +426,17 @@ pub fn main() -> u8 {
 
 #[allow(clippy::too_many_lines)] // one match over every command
 async fn dispatch(command: Command, json: bool) -> u8 {
-    let app = match App::from_env() {
+    let app = match privileged::client::Client::detect() {
+        Some(client) => App::for_client(client),
+        None => App::from_env(),
+    };
+    let app = match app {
         Ok(app) => app,
         Err(e) => return output::render_error(&e, json),
     };
+    if app.client().is_some() {
+        return client_dispatch(&app, command, json).await;
+    }
     let result = match command {
         Command::GitCredential { op, grant } => {
             return match commands::credential::run(&app, &op, &grant).await {
@@ -468,7 +505,7 @@ async fn dispatch(command: Command, json: bool) -> u8 {
             if let Err(e) = maintain(&app).await {
                 return output::render_error(&e, json);
             }
-            return secret_cli::run_box(&app, command, json);
+            return secret_cli::run_box(&app, command, json).await;
         }
         Command::Secret(command) => {
             if let Err(e) = maintain(&app).await {
@@ -501,6 +538,104 @@ async fn dispatch(command: Command, json: bool) -> u8 {
     }
 }
 
+/// Runs a command on a privileged box: the workspace commands handle `cy-priv` themselves, the
+/// others become one `cy-priv` request; everything else is refused.
+async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
+    let Some(client) = app.client() else {
+        return output::EXIT_ERROR;
+    };
+    let send = |op: Op| match client.report(&op) {
+        Ok(report) => output::render(&report, json),
+        Err(e) => output::render_error(&e, json),
+    };
+    match command {
+        Command::GitCredential { op, grant } => {
+            match commands::credential::run(app, &op, &grant).await {
+                Ok(_) => output::EXIT_OK,
+                Err(e) => {
+                    output::errln(&format!("cy: {} ({})", e.message, e.code));
+                    output::EXIT_ERROR
+                }
+            }
+        }
+        Command::GitHook { hook, grant, args } => {
+            let _ = args;
+            if hook != "pre-push" {
+                return output::EXIT_OK;
+            }
+            let mut input = String::new();
+            let _ = std::io::stdin().read_to_string(&mut input);
+            match commands::pre_push(app, &grant, &input) {
+                Ok(_) => output::EXIT_OK,
+                Err(e) => {
+                    output::errln(&format!("cy: {} ({})", e.message, e.code));
+                    output::EXIT_ERROR
+                }
+            }
+        }
+        Command::GhShim { grant, args } => match commands::gh::shim(app, &grant, &args).await {
+            Ok(code) => code,
+            Err(e) => output::render_error(&e, false),
+        },
+        Command::Token {
+            grant,
+            owner,
+            for_shim,
+        } => match commands::gh::token(app, &grant, &owner, for_shim).await {
+            Ok(()) => output::EXIT_OK,
+            Err(e) => output::render_error(&e, json),
+        },
+        Command::Run {
+            grant,
+            end_on_exit,
+            command,
+        } => match commands::run::run(app, &grant, end_on_exit, &command).await {
+            Ok(code) => code,
+            Err(e) => output::render_error(&e, json),
+        },
+        Command::Gc => send(Op::Gc {}),
+        Command::Doctor { offline } => send(Op::Doctor { offline }),
+        Command::Grant(args) => send(match args.action {
+            Some(GrantAction::Resume { id }) => Op::Resume { grant: id },
+            Some(GrantAction::End { id }) => Op::End {
+                grant: id,
+                lease: None,
+            },
+            Some(GrantAction::List) => Op::List {},
+            Some(GrantAction::Show { id }) => Op::Show {
+                grant: id,
+                lease: None,
+            },
+            None => Op::Grant {
+                subject: args.subject.unwrap_or_default(),
+                profile: args.profile,
+                repos: args.repos,
+                harness: args.harness,
+                max_ttl: args.max_ttl,
+                mode: args.mode,
+            },
+        }),
+        Command::Approve { id, quote } => send(Op::Approve { grant: id, quote }),
+        Command::Policy(PolicyCommand::Accept { project }) => send(Op::Accept { project }),
+        Command::Box(secret_cli::BoxCommand::Identity) => send(Op::Identity {}),
+        Command::Github {
+            action: GithubAction::Status,
+        } => send(Op::Status {}),
+        other => {
+            let name = format!("{other:?}");
+            let name = name
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap_or("this command")
+                .to_ascii_lowercase();
+            output::render_error(
+                &privileged::client::unsupported(&format!("cy {name}")),
+                json,
+            )
+        }
+    }
+}
+
 fn dirs(app: &App) -> plugins::cli::Dirs {
     plugins::cli::Dirs {
         state: app.state_dir.clone(),
@@ -525,7 +660,12 @@ async fn plugin_session(
         .map_err(plugin_error)
 }
 
-async fn maintain(app: &App) -> CyResult<Option<grant::Maintenance>> {
+/// The lifecycle backstop every non-hot command runs first.
+///
+/// # Errors
+///
+/// The plugin session, host or journal fails.
+pub(crate) async fn maintain(app: &App) -> CyResult<Option<grant::Maintenance>> {
     let Some(journal) = app.existing_journal()? else {
         return Ok(None);
     };
@@ -636,6 +776,7 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
                     harness: args.harness,
                     max_ttl: args.max_ttl,
                     mode: args.mode,
+                    requester: None,
                 },
             )
             .await
@@ -691,6 +832,20 @@ fn passphrase_set(app: &App) -> CyResult<Report> {
     Ok(Report::ok(json!({ "set": true }), "owner passphrase set"))
 }
 
+/// The remote box `cy github …` works for, with the owner key unsealed, or `None` for this box.
+fn remote(
+    app: &App,
+    box_name: &str,
+    ssh: Option<String>,
+    passphrase_file: Option<PathBuf>,
+) -> CyResult<Option<oauth::Remote>> {
+    let Some(host) = crate::boxes::remote_host(app, box_name, ssh)? else {
+        return Ok(None);
+    };
+    let key = crate::boxes::owner_key(app, passphrase_file)?;
+    Ok(Some(oauth::Remote { host, key }))
+}
+
 async fn github_command(app: &App, action: GithubAction) -> CyResult<Report> {
     match action {
         GithubAction::Import {
@@ -712,17 +867,37 @@ async fn github_command(app: &App, action: GithubAction) -> CyResult<Report> {
             org,
             open,
             port,
-        } => oauth::setup(app, &box_name, org.as_deref(), open, port).await,
+            ssh,
+            passphrase_file,
+        } => {
+            let remote = remote(app, &box_name, ssh, passphrase_file)?;
+            oauth::setup(app, &box_name, org.as_deref(), open, port, remote).await
+        }
         GithubAction::Login {
             box_name,
             open,
             force,
-        } => oauth::login(app, &box_name, open, force).await,
+            ssh,
+            passphrase_file,
+        } => {
+            let remote = remote(app, &box_name, ssh, passphrase_file)?;
+            oauth::login(app, &box_name, open, force, remote).await
+        }
+        GithubAction::Rotate {
+            box_name,
+            key,
+            ssh,
+            passphrase_file,
+        } => {
+            let remote = remote(app, &box_name, ssh, passphrase_file)?;
+            oauth::rotate(app, &box_name, &key, remote).await
+        }
         GithubAction::Status => oauth::status(app),
     }
 }
 
-fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
+/// The `cy gc` report.
+pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
     let m = maintenance.unwrap_or_default();
     let report = &m.gc;
     let clean = report
@@ -790,7 +965,12 @@ fn broad_gh_login() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-async fn doctor(app: &App, offline: bool) -> CyResult<Report> {
+/// The `cy doctor` report.
+///
+/// # Errors
+///
+/// The journal, host or plugin session fails.
+pub(crate) async fn doctor(app: &App, offline: bool) -> CyResult<Report> {
     // Without state, boot without a journal so doctor creates none.
     let journal = app.existing_journal()?;
     let host = Host::boot(app, journal.clone()).await?;
@@ -840,7 +1020,8 @@ fn doctor_report(
         .map(str::to_owned)
         .into_iter()
         .collect();
-    if broad_gh_login() {
+    // `cylinder` has no gh login, and `cy-priv` runs no program from the caller's PATH.
+    if !app.is_privileged() && broad_gh_login() {
         warnings.push(
             "the owner's broad gh login answers `gh auth token`: grants are not narrow while it \
              is reachable on this box"
@@ -856,7 +1037,11 @@ fn doctor_report(
         ));
     }
     let keychain = crate::secrets::root::status(&app.state_dir);
-    let separation = keychain.separation();
+    let separation = if app.is_privileged() {
+        "cylinder-user"
+    } else {
+        keychain.separation()
+    };
     if let Some(p) = &keychain.problem {
         warnings.push(format!("keychain root: {p}"));
     }

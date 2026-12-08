@@ -303,7 +303,8 @@ fn organization_api_targets_override_cwd_and_refuse_ungranted_owners() {
     ] {
         assert_eq!(
             cylinder::commands::gh::resolve_owner(
-                &grant,
+                &grant.id,
+                &grant.request,
                 &args(&values),
                 Some("ungranted/repo".to_owned())
             )

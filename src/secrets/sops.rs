@@ -97,7 +97,8 @@ impl Sops {
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("SOPS_DISABLE_VERSION_CHECK", "1");
-        if let Some(path) = std::env::var_os("PATH") {
+        // Under `cy-priv` the fixed PATH, never the caller's.
+        if let Some(path) = crate::privileged::child_path() {
             cmd.env("PATH", path);
         }
         match key {

@@ -13,14 +13,89 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::api::{Api, Auth, Response};
 use crate::app::App;
+use crate::boxes;
 use crate::clock::{HOUR, rfc3339};
 use crate::fsutil;
+use crate::host::Host;
 use crate::output::{self, CyError, CyResult, Report};
+use crate::privileged::signed::{Action, Receive, RotateKey};
 use crate::redact::Secret;
-use crate::rootstore::{AppRecord, UserToken};
+use crate::rootstore::{AppInfo, AppRecord, UserToken};
 use cylinder_core::Cause;
 
 const PLUGIN: &str = "github-app";
+
+/// A headless box the owner's machine works for over SSH (H-2, H-5): what it gets is signed with
+/// the owner key and sent to the box's `cy-priv`; nothing of it is stored here.
+pub struct Remote {
+    /// The box's SSH host.
+    pub host: String,
+    /// The owner signing key.
+    pub key: ed25519_dalek::SigningKey,
+}
+
+fn check_remote_box(box_name: &str) -> CyResult<()> {
+    crate::secrets::check_box(box_name).map_err(|e| CyError::new("github.bad_box", e.to_string()))
+}
+
+/// Sends a signed action to the remote box.
+async fn send(app: &App, remote: &Remote, box_name: &str, action: Action) -> CyResult<Report> {
+    let host = Host::start(app).await?;
+    let answer = boxes::service(&host)
+        .and_then(|b| boxes::send(app, &b, &remote.key, box_name, &remote.host, action));
+    host.stop().await;
+    answer
+}
+
+/// The registry entry of a remote box with its App, for login and rotation.
+fn remote_app(app: &App, box_name: &str) -> CyResult<(boxes::Entry, AppInfo)> {
+    let missing = || {
+        CyError::new(
+            "github.not_imported",
+            format!("this machine knows no GitHub App for box `{box_name}`"),
+        )
+        .hint(format!(
+            "run `cy github setup --box {box_name} --ssh <host>` first"
+        ))
+    };
+    let journal = app.journal()?;
+    let entry = boxes::get(&journal, box_name)?.ok_or_else(missing)?;
+    let info = entry.app.clone().ok_or_else(missing)?;
+    Ok((entry, info))
+}
+
+/// Checks with GitHub that `key_pem` signs for the App `client_id` (`GET /app` answers with
+/// `app_id`).
+///
+/// # Errors
+///
+/// `github.rotate` when GitHub does not accept it.
+pub async fn key_accepted(
+    api: &Api,
+    client_id: &str,
+    app_id: u64,
+    slug: &str,
+    key_pem: &Secret,
+    now_secs: i64,
+) -> CyResult<()> {
+    let jwt = crate::rootstore::sign_jwt(key_pem, client_id, now_secs)?;
+    let resp = api
+        .rest(Method::GET, "/app", &Auth::Bearer(&jwt), None)
+        .await?;
+    if resp.ok() && resp.body["id"].as_u64() == Some(app_id) {
+        return Ok(());
+    }
+    Err(CyError::new(
+        "github.rotate",
+        format!(
+            "GitHub does not accept the new key for App `{slug}` ({} {}); the stored key is \
+             unchanged",
+            resp.status.as_u16(),
+            resp.message()
+        ),
+    )
+    .hint("generate a new private key on the App's settings page and pass that file"))
+}
 
 /// Opens `url` in a browser only when asked and stdin is a terminal. Returns whether it did.
 #[must_use]
@@ -285,29 +360,14 @@ pub fn status(app: &App) -> CyResult<Report> {
     Ok(Report::ok(data, text))
 }
 
-/// `cy github login`: the OAuth device flow with this box's App, once per box.
-///
-/// # Errors
-///
-/// No App, an existing user token without `--force`, or a refused or expired code.
-pub async fn login(app: &App, box_name: &str, open: bool, force: bool) -> CyResult<Report> {
-    check_box(app, box_name)?;
-    let store = app.rootstore();
-    let info = store.app_for(box_name)?;
-    if store.user()?.is_some() && !force {
-        return Err(CyError::new(
-            "github.already_logged_in",
-            format!("box `{box_name}` already has a user token"),
-        )
-        .hint("the device flow runs once per box; pass --force to replace the token"));
-    }
-    let cfg = app.github_config()?;
-    let api = Api::new(&cfg.api_url, &cfg.web_url);
+/// The OAuth device flow for the App `client_id`: prints the code, waits for the owner and
+/// returns the user token with the developer's login.
+async fn device_flow(app: &App, api: &Api, client_id: &str, open: bool) -> CyResult<UserToken> {
     let code = api
         .oauth(
             "/login/device/code",
             &Auth::None,
-            &[("client_id", &info.client_id)],
+            &[("client_id", client_id)],
         )
         .await?
         .check("github.oauth", "starting the device flow")?;
@@ -331,7 +391,7 @@ pub async fn login(app: &App, box_name: &str, open: bool, force: bool) -> CyResu
                 "/login/oauth/access_token",
                 &Auth::None,
                 &[
-                    ("client_id", &info.client_id),
+                    ("client_id", client_id),
                     ("device_code", device_code.expose()),
                     ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ],
@@ -353,6 +413,66 @@ pub async fn login(app: &App, box_name: &str, open: bool, force: bool) -> CyResu
         .await?;
     let mut token = token;
     token.login = me.body["login"].as_str().map(str::to_owned);
+    Ok(token)
+}
+
+/// `cy github login`: the OAuth device flow with this box's App, once per box. For a remote box
+/// the flow runs here and the token goes to the box over SSH; nothing of it is stored here.
+///
+/// # Errors
+///
+/// No App, an existing user token without `--force`, or a refused or expired code.
+pub async fn login(
+    app: &App,
+    box_name: &str,
+    open: bool,
+    force: bool,
+    remote: Option<Remote>,
+) -> CyResult<Report> {
+    let cfg = app.github_config()?;
+    let api = Api::new(&cfg.api_url, &cfg.web_url);
+    if let Some(remote) = remote {
+        check_remote_box(box_name)?;
+        let (_, info) = remote_app(app, box_name)?;
+        let token = device_flow(app, &api, &info.client_id, open).await?;
+        let login = token.login.clone();
+        let expires_at = token.expires_at;
+        send(
+            app,
+            &remote,
+            box_name,
+            Action::Receive(Box::new(Receive {
+                user_token: Some(token),
+                ..Receive::default()
+            })),
+        )
+        .await?;
+        audit(
+            app,
+            "github.login",
+            box_name,
+            &json!({ "login": login, "token_type": "user-to-server", "host": remote.host }),
+        )?;
+        return Ok(Report::ok(
+            json!({ "box": box_name, "login": login, "expires_at": rfc3339(expires_at), "host": remote.host }),
+            format!(
+                "logged in as {} via {} for box `{box_name}`; the token is on the box only",
+                login.as_deref().unwrap_or("?"),
+                info.slug
+            ),
+        ));
+    }
+    check_box(app, box_name)?;
+    let store = app.rootstore();
+    let info = store.app_for(box_name)?;
+    if store.user()?.is_some() && !force {
+        return Err(CyError::new(
+            "github.already_logged_in",
+            format!("box `{box_name}` already has a user token"),
+        )
+        .hint("the device flow runs once per box; pass --force to replace the token"));
+    }
+    let token = device_flow(app, &api, &info.client_id, open).await?;
     store.put_user(&token)?;
     audit(
         app,
@@ -368,6 +488,97 @@ pub async fn login(app: &App, box_name: &str, open: bool, force: bool) -> CyResu
             info.slug,
             rfc3339(token.expires_at)
         ),
+    ))
+}
+
+/// `cy github rotate`: installs a new private key for a box's App - on this box, or over SSH on
+/// a remote one - after GitHub accepts it, then removes the `.pem` file it was read from (H-6).
+///
+/// # Errors
+///
+/// An unreadable or invalid key, no App for the box, or GitHub refusing the key.
+pub async fn rotate(
+    app: &App,
+    box_name: &str,
+    key_path: &Path,
+    remote: Option<Remote>,
+) -> CyResult<Report> {
+    let text = std::fs::read_to_string(key_path)
+        .map_err(|e| CyError::new("github.rotate", format!("key {}: {e}", key_path.display())))?;
+    let key_pem = Secret::new(text.trim().to_owned() + "\n");
+    drop(text);
+    crate::rootstore::check_key(&key_pem)?;
+    let cfg = app.github_config()?;
+    let (info, host) = if let Some(remote) = remote {
+        {
+            check_remote_box(box_name)?;
+            let (_, info) = remote_app(app, box_name)?;
+            send(
+                app,
+                &remote,
+                box_name,
+                Action::RotateKey(Box::new(RotateKey {
+                    app_id: info.app_id,
+                    key_pem,
+                })),
+            )
+            .await?;
+            (info, Some(remote.host))
+        }
+    } else {
+        {
+            check_box(app, box_name)?;
+            let store = app.rootstore();
+            let info = store.app_for(box_name)?;
+            let api = Api::new(&cfg.api_url, &cfg.web_url);
+            key_accepted(
+                &api,
+                &info.client_id,
+                info.app_id,
+                &info.slug,
+                &key_pem,
+                app.clock.now_ms().div_euclid(1000),
+            )
+            .await?;
+            store.replace_key(box_name, key_pem, app.clock.now_ms())?;
+            (info, None)
+        }
+    };
+    let removed = std::fs::remove_file(key_path).is_ok();
+    let page = format!(
+        "{}/settings/apps/{}",
+        cfg.web_url.trim_end_matches('/'),
+        info.slug
+    );
+    audit(
+        app,
+        "github.rotate",
+        box_name,
+        &json!({ "app_id": info.app_id, "host": host, "key_file_removed": removed }),
+    )?;
+    let mut text = format!(
+        "box `{box_name}` now signs with the new key of App `{}`\n\
+         delete the old private key under Private keys on {page}",
+        info.slug
+    );
+    if !removed {
+        let _ = write!(
+            text,
+            "\ncould not remove {}; delete it yourself",
+            key_path.display()
+        );
+    }
+    Ok(Report::ok(
+        json!({
+            "box": box_name,
+            "app_id": info.app_id,
+            "slug": info.slug,
+            "host": host,
+            "rotated": true,
+            "key_file_removed": removed,
+            "delete_old_key_at": page,
+        }),
+        text,
     ))
 }
 
@@ -426,8 +637,12 @@ pub async fn setup(
     org: Option<&str>,
     open: bool,
     port: u16,
+    remote: Option<Remote>,
 ) -> CyResult<Report> {
-    check_box(app, box_name)?;
+    match &remote {
+        Some(_) => check_remote_box(box_name)?,
+        None => check_box(app, box_name)?,
+    }
     let cfg = app.github_config()?;
     let owner = cfg.owner.clone().ok_or_else(|| {
         CyError::new("github.no_owner", "the App name needs your GitHub login")
@@ -515,6 +730,78 @@ pub async fn setup(
             key_pem: pem,
             stored_at: app.clock.now_ms(),
         };
+        let install = format!("{}/installations/new", s("html_url"));
+        if let Some(remote) = &remote {
+            let info = AppInfo {
+                box_name: record.box_name.clone(),
+                app_id: record.app_id,
+                slug: record.slug.clone(),
+                client_id: record.client_id.clone(),
+                html_url: record.html_url.clone(),
+            };
+            let sent = send(
+                app,
+                remote,
+                box_name,
+                Action::Receive(Box::new(Receive {
+                    app: Some(record),
+                    passphrase_hash: app.rootstore().passphrase_hash()?,
+                    ..Receive::default()
+                })),
+            )
+            .await;
+            let answer = match sent {
+                Ok(answer) => answer,
+                Err(e) => {
+                    respond(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "the App was created but could not be stored on the box; see the terminal",
+                    )
+                    .await;
+                    return Err(e);
+                }
+            };
+            boxes::put(
+                &*app.journal()?,
+                &boxes::Entry {
+                    name: box_name.to_owned(),
+                    host: remote.host.clone(),
+                    recipient: answer.json["recipient"].as_str().map(str::to_owned),
+                    app: Some(info.clone()),
+                },
+                "box.app",
+                app.clock.now_ms(),
+            )?;
+            audit(
+                app,
+                "github.setup",
+                box_name,
+                &json!({ "app_id": info.app_id, "slug": info.slug, "host": remote.host }),
+            )?;
+            respond(
+                &mut stream,
+                "200 OK",
+                &format!(
+                    "<!doctype html><p>App {} created and stored on box {}. Install it: <a href=\"{}\">{}</a></p>",
+                    html_escape(&info.slug),
+                    html_escape(box_name),
+                    html_escape(&install),
+                    html_escape(&install)
+                ),
+            )
+            .await;
+            return Ok(Report::ok(
+                json!({ "box": box_name, "host": remote.host, "app_id": info.app_id, "slug": info.slug, "install_url": install }),
+                format!(
+                    "created App `{}` ({}) and stored it on box `{box_name}` over SSH (nothing kept here); \
+                     install it on each account: {install}\n\
+                     then enable the device flow in the App settings and run \
+                     `cy github login --box {box_name} --ssh {}`",
+                    info.slug, info.app_id, remote.host
+                ),
+            ));
+        }
         app.rootstore().put_app(&record)?;
         audit(
             app,
@@ -522,7 +809,6 @@ pub async fn setup(
             box_name,
             &json!({ "app_id": record.app_id, "slug": record.slug }),
         )?;
-        let install = format!("{}/installations/new", s("html_url"));
         respond(
             &mut stream,
             "200 OK",

@@ -144,6 +144,7 @@ impl Env {
     pub fn cy(&self) -> Command {
         let mut cmd = Command::cargo_bin("cy").unwrap();
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("CYLINDER_STATE_DIR", self.project.state())
             .env("CYLINDER_CONFIG_DIR", self.config_dir())
             .env("HOME", self.root())
@@ -268,6 +269,7 @@ pub fn decrypts(identity: &Identity, text: &str) -> bool {
     std::fs::write(&config, "creation_rules: []\n").unwrap();
     let out = std::process::Command::new(real_sops())
         .env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("HOME", home.path())
         .env("SOPS_AGE_KEY", identity.expose())
         .args(["--config", config.to_str().unwrap()])
@@ -299,6 +301,7 @@ pub fn decrypt(identity: &Identity, text: &str) -> serde_json::Value {
     std::fs::write(&config, "creation_rules: []\n").unwrap();
     let mut child = std::process::Command::new(real_sops())
         .env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("HOME", home.path())
         .env("SOPS_AGE_KEY", identity.expose())
         .args(["--config", config.to_str().unwrap()])

@@ -31,6 +31,7 @@ impl EffectKind for Unknown {
 fn cy(state: &Path) -> Command {
     let mut cmd = Command::cargo_bin("cy").unwrap();
     cmd.env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("CYLINDER_STATE_DIR", state)
         .env("PATH", std::env::var_os("PATH").unwrap_or_default());
     cmd

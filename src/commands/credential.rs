@@ -59,6 +59,17 @@ pub async fn run(app: &App, op: &str, grant_id: &str) -> CyResult<bool> {
     let Some(repo) = fields.get("path").and_then(|p| repo_of(p)) else {
         return Ok(false);
     };
+    let owner = repo.split('/').next().unwrap_or_default();
+    if let Some(client) = app.client() {
+        // A privileged box: `cy-priv` checks the lease, the grant and the repository.
+        let minted = client.mint(grant_id, owner, Some(&repo))?;
+        output::secret_out(&format!(
+            "username={}\npassword={}\n",
+            minted.username,
+            minted.token.expose()
+        ));
+        return Ok(true);
+    }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
     if !grant.request.covers(&repo) {
@@ -67,7 +78,6 @@ pub async fn run(app: &App, op: &str, grant_id: &str) -> CyResult<bool> {
         ));
         return Ok(false);
     }
-    let owner = repo.split('/').next().unwrap_or_default();
     let entry = cache::token(app, &journal, &grant, owner).await?;
     output::secret_out(&format!(
         "username={}\npassword={}\n",

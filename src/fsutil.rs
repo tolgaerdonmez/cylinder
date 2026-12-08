@@ -190,6 +190,25 @@ pub fn try_lock(path: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
+/// Takes the exclusive lock on the existing file `path`, opened read only (enough for `flock`):
+/// how a job holds a run lock that `cylinder` created and the job cannot write.
+///
+/// # Errors
+///
+/// The file is missing or not a regular file; `Ok(None)` when another process holds the lock.
+pub fn try_lock_existing(path: &Path) -> std::io::Result<Option<File>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let file = File::open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

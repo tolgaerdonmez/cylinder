@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod bind_cli;
+pub mod boxes;
 pub mod cache;
 pub mod cli;
 pub mod clock;
@@ -24,6 +25,7 @@ pub mod kernel;
 pub mod output;
 pub mod plugins;
 pub mod policy;
+pub mod privileged;
 pub mod project;
 pub mod redact;
 pub mod rootstore;

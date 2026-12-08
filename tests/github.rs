@@ -351,8 +351,9 @@ fn org_env(capabilities: &[&str]) -> Env {
     )
     .unwrap();
     // Only the transport is fake: the workspace shim still resolves owners and mints tokens.
+    // `/bin/sh` rather than `/usr/bin/env`, which the Linux build sandbox does not have.
     env.fake_bin("gh", &format!(
-        "#!/usr/bin/env python3\nimport os, urllib.request\nrequest = urllib.request.Request('{}/orgs/acme/actions/runner-groups', headers={{'Authorization': 'Bearer ' + os.environ['GH_TOKEN']}})\nprint(urllib.request.urlopen(request).read().decode())\n",
+        "#!/bin/sh\nexec python3 - \"$@\" <<'PY'\nimport os, urllib.request\nrequest = urllib.request.Request('{}/orgs/acme/actions/runner-groups', headers={{'Authorization': 'Bearer ' + os.environ['GH_TOKEN']}})\nprint(urllib.request.urlopen(request).read().decode())\nPY\n",
         env.fake.url,
     ));
     env

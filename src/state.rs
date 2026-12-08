@@ -69,9 +69,12 @@ fn xdg(var: &str, fallback: &str) -> Option<PathBuf> {
 }
 
 /// The state directory: `CYLINDER_STATE_DIR`, else `$XDG_STATE_HOME/cylinder`, else
-/// `~/.local/state/cylinder`.
+/// `~/.local/state/cylinder`; under `cy-priv` always the fixed one.
 #[must_use]
 pub fn state_dir() -> Option<PathBuf> {
+    if let Some(roots) = crate::privileged::active() {
+        return Some(roots.state.clone());
+    }
     std::env::var_os("CYLINDER_STATE_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -79,9 +82,12 @@ pub fn state_dir() -> Option<PathBuf> {
 }
 
 /// The owner config directory: `CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else
-/// `~/.config/cylinder`.
+/// `~/.config/cylinder`; under `cy-priv` always the fixed one.
 #[must_use]
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(roots) = crate::privileged::active() {
+        return Some(roots.config.clone());
+    }
     std::env::var_os("CYLINDER_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -89,9 +95,13 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// Where grant workspaces live: `CYLINDER_WORKSPACE_DIR`, else `$XDG_RUNTIME_DIR/cylinder` on
-/// Linux (tmpfs, gone at reboot), else `$TMPDIR/cylinder` (macOS), else the state directory.
+/// Linux (tmpfs, gone at reboot), else `$TMPDIR/cylinder` (macOS), else the state directory;
+/// under `cy-priv` always the fixed one.
 #[must_use]
 pub fn workspace_root(state: &Path) -> PathBuf {
+    if let Some(roots) = crate::privileged::active() {
+        return roots.workspaces.clone();
+    }
     if let Some(dir) = absolute_var("CYLINDER_WORKSPACE_DIR") {
         return dir;
     }
@@ -109,6 +119,12 @@ fn absolute(dir: &Path) -> PathBuf {
     std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
+/// The directory of `cy run` locks: `<state>/run`, under `cy-priv` the fixed one.
+#[must_use]
+pub fn run_root(state: &Path) -> PathBuf {
+    crate::privileged::active().map_or_else(|| absolute(state).join("run"), |r| r.run.clone())
+}
+
 /// The fixed roots compensators may derive targets from.
 #[must_use]
 pub fn roots(dir: &Path, workspaces: &Path) -> Roots {
@@ -116,7 +132,7 @@ pub fn roots(dir: &Path, workspaces: &Path) -> Roots {
     Roots::new()
         .with("workspaces", absolute(workspaces))
         .with("tokens", dir.join("tokens"))
-        .with("run", dir.join("run"))
+        .with("run", run_root(&dir))
 }
 
 /// Whether the state directory already holds a database.

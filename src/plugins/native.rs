@@ -11,6 +11,7 @@
 //!   intercepts its config with its root directory under the state directory.
 //! - `ssh-keys` provides `ssh-keys`: the box's own SSH keys and their registration.
 //! - `workspace-fs` ([`WorkspacePlugin`]) compensates grant workspaces.
+//! - `boxes-ssh` ([`crate::boxes::BoxesPlugin`]) provides `boxes`: remote boxes over SSH.
 //! - `github-app` ([`GithubPlugin`]) provides `github`.
 //!
 //! All are ordinary plugins: disabling one and providing its service from another plugin works.
@@ -283,6 +284,7 @@ impl Plugin for SshKeysPlugin {
 #[must_use]
 pub fn catalog() -> Catalog {
     let mut catalog = Catalog::new();
+    catalog.register::<crate::boxes::BoxesPlugin>();
     catalog.register::<GithubPlugin>();
     catalog.register::<K8sPlugin>();
     catalog.register::<PolicyLayersPlugin>();

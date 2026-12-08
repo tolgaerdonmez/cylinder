@@ -37,7 +37,8 @@ pub const OWNER_POLICY: &str = "policy.toml";
 /// The label of the built-in config layer.
 pub const BUILTIN_LABEL: &str = "built-in cylinder.toml";
 /// The built-in config layer: the first-party plugins enabled by default.
-pub const BUILTIN_CONFIG: &str = "[plugins.github-app]\n[plugins.k8s]\n[plugins.policy-layers]\n\
+pub const BUILTIN_CONFIG: &str = "[plugins.boxes-ssh]\n[plugins.github-app]\n[plugins.k8s]\n\
+                                  [plugins.policy-layers]\n\
                                   [plugins.project-git]\n[plugins.secrets-sops]\n\
                                   [plugins.ssh-keys]\n[plugins.workspace-fs]\n";
 
@@ -76,6 +77,8 @@ struct OwnerFile {
     _grants: Option<IgnoredAny>,
     #[serde(default, rename = "profiles")]
     _profiles: Option<IgnoredAny>,
+    #[serde(default, rename = "priv")]
+    _privileged: Option<IgnoredAny>,
     // Read by `crate::plugins::trust::OwnerConfig`.
     #[serde(default, rename = "trust")]
     _trust: Option<IgnoredAny>,

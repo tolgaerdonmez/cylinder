@@ -2,9 +2,9 @@
 
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
-Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V7 (`k8s-ssh`) V8 (`plugin-protocol`), V9 (`plugin-sources`) and V10 (`cy-axi`).
+Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V6 (`linux-priv-boxes`), V7 (`k8s-ssh`), V8 (`plugin-protocol`), V9 (`plugin-sources`) and V10 (`cy-axi`).
 The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only and owner-declared role access minted from a credential the cluster verifies can do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
-Linux privilege separation comes in a later phase.
+On Linux (NixOS), root material and state belong to a dedicated `cylinder` user behind one argument-less entry point, `cy-priv`; remote boxes are provisioned from the owner's machine over SSH (see [Linux boxes](#linux-boxes-and-remote-boxes)).
 
 ## Plugins
 
@@ -130,6 +130,45 @@ Limits that are true today:
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 
 Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` ends the grant when the worker exits, and a killed wrapper is noticed by the next `cy gc` (run it at boot) or any other non-hot `cy` command.
+
+## Linux boxes and remote boxes
+
+On a NixOS box, import the module the flake exports and run `nixos-rebuild switch`:
+
+```nix
+# flake inputs: cylinder.url = "git+ssh://git@github.com/<owner>/cylinder";
+imports = [ cylinder.nixosModules.cylinder ];
+services.cylinder = {
+  enable = true;
+  box = "devbox";                    # its own GitHub App is <owner>-devbox
+  users = [ "ada" ];                 # may run cy-priv through sudo (orchestrator, agents, your SSH user)
+  orchestrators = [ "ada" ];         # may grant, end, run and approve with a quote
+  ownerKey = "<64 hex>";             # from `cy secret owner-key init` on your machine
+  settings = {
+    identity = { name = "Ada Lovelace"; email = "ada@example.com"; };
+    plugins.github-app.config = { owner = "ada"; accounts = { ada = 1234567; }; };
+  };
+};
+```
+
+The module creates the `cylinder` user (state and root material in `/var/lib/cylinder`, `0700`), `/etc/cylinder/cylinder.toml` from the options, workspaces under `/run/cylinder` readable by the `cylinder-agents` group, one sudo rule that lets the listed users run `/run/current-system/sw/bin/cy-priv` without arguments and nothing else, and a `gc` at boot.
+`cy-priv` reads one JSON request from stdin, ignores the caller's environment (except the `SUDO_UID` sudo sets) and working directory, and checks the caller per operation: orchestrators by user, jobs by their grant's lease, the owner by the passphrase at a terminal or a request signed with the owner key.
+On such a box `cy grant`, `cy run`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`).
+Jobs and an orchestrator that share one Unix user are kept out of root material and the database, but not from each other's operations.
+
+From the owner's machine, over SSH (`[plugins.boxes-ssh.config] ssh`, `remote`):
+
+```sh
+cy box add devbox --ssh devbox --file agent        # the box makes its age identity; re-encrypts `agent` for it
+cy github setup --box devbox --ssh devbox          # manifest flow here; the App goes into the box's root store
+cy github login --box devbox                        # device flow here; the user token goes to the box
+cy github rotate --box devbox --key ~/Downloads/ada-devbox.*.private-key.pem   # then delete the old key on the App page
+cy box remove devbox                                # recipient out of every file, its grants ended, its App listed for deletion
+```
+
+Each of these is signed with the owner key (your passphrase), checked by the box against `ownerKey`, and accepted once within ten minutes; nothing of the App key or token is written on your machine.
+Each box grants, renews and ends on its own.
+The VM test `nix build .#checks.x86_64-linux.linux-priv` checks the module on a Linux builder.
 
 ## Project policy
 

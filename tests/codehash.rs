@@ -214,6 +214,7 @@ impl Box {
         );
         let mut cmd = Command::new(program);
         cmd.env_clear()
+            .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
             .env("CYLINDER_STATE_DIR", self.env.project.state())
             .env("CYLINDER_CONFIG_DIR", self.env.config_dir())
             .env("HOME", self.env.root())

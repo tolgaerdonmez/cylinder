@@ -17,6 +17,7 @@ const PLANTED: &str = "ghs_PLANTEDfakeSECRET0123456789";
 fn cy(project: &Project) -> Command {
     let mut cmd = Command::cargo_bin("cy").unwrap();
     cmd.env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("CYLINDER_STATE_DIR", project.state())
         .env("CYLINDER_CONFIG_DIR", config_dir(project))
         .env("HOME", project.root.path())
@@ -289,6 +290,7 @@ fn doctor_lists_the_default_plugins_without_owner_config() {
         .collect();
     // Without state the plugins that need the journal wait for it, which is not a problem.
     let expected = [
+        ("boxes-ssh", "active"),
         ("github-app", "pending"),
         ("k8s", "active"),
         ("policy-layers", "active"),

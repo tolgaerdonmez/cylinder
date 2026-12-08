@@ -23,6 +23,8 @@ use crate::grant::{self, Grant, KERNEL};
 use crate::host::Host;
 use crate::kernel::Capability;
 use crate::output::{self, CyError, CyResult};
+use crate::privileged::client::Client;
+use crate::privileged::request::Op;
 use crate::project::ProjectId;
 use crate::secrets::SecretSet;
 use crate::workspace;
@@ -33,6 +35,32 @@ use crate::workspace;
 ///
 /// The identity or GitHub config cannot be read.
 pub fn child_env(app: &App, grant: &Grant) -> CyResult<Vec<(String, String)>> {
+    let mut env = workspace_env(app, grant)?;
+    let bin = app.workspace_dir(&grant.id).join("bin");
+    env.push(("PATH".to_owned(), with_bin(&bin)?));
+    Ok(env)
+}
+
+/// `PATH` with a workspace's `bin/` first.
+///
+/// # Errors
+///
+/// A `PATH` entry that cannot be joined.
+pub fn with_bin(bin: &std::path::Path) -> CyResult<String> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let joined = std::env::join_paths(
+        std::iter::once(bin.to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .map_err(CyError::internal)?;
+    Ok(joined.to_string_lossy().into_owned())
+}
+
+/// The workspace environment of a grant, without `PATH`.
+///
+/// # Errors
+///
+/// The identity or GitHub config cannot be read.
+pub fn workspace_env(app: &App, grant: &Grant) -> CyResult<Vec<(String, String)>> {
     let (name, email) = app.config.identity()?;
     let cfg = app.github_config()?;
     let spec = workspace::Spec {
@@ -47,13 +75,77 @@ pub fn child_env(app: &App, grant: &Grant) -> CyResult<Vec<(String, String)>> {
         git_host: cfg.git_host(),
     };
     let cy = workspace::stable_cy(app);
-    let mut env = workspace::env(app, &spec, &cy);
-    let bin = app.workspace_dir(&grant.id).join("bin");
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let joined = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
-        .map_err(CyError::internal)?;
-    env.push(("PATH".to_owned(), joined.to_string_lossy().into_owned()));
-    Ok(env)
+    Ok(workspace::env(app, &spec, &cy))
+}
+
+/// Checks the grant, takes its run lock, delivers its secrets, slides it and returns the child's
+/// environment (local state).
+async fn start_local(app: &App, grant_id: &str, end_on_exit: bool) -> CyResult<Started> {
+    let journal = app.journal()?;
+    let grant = super::live_grant(app, &journal, grant_id)?;
+    let lock_path = app.run_dir(&grant.id).join("lock");
+    let lock = fsutil::try_lock(&lock_path).map_err(CyError::internal)?;
+    let Some(lock) = lock else {
+        return Err(busy(grant_id));
+    };
+    // Before anything changes the grant: a secret that cannot be delivered starts nothing.
+    let delivered = deliver(app, &journal, &grant).await?;
+    // Starting a worker is a privileged call: it slides the grant.
+    grant::slide(&journal, &grant, app.clock.now_ms())?;
+    if end_on_exit {
+        grant::mark_end_on_exit(&journal, &grant.id)?;
+    }
+    Ok((child_env(app, &grant)?, lock, delivered))
+}
+
+/// What a started run holds: the child's environment, the grant's run lock and its secrets.
+type Started = (Vec<(String, String)>, std::fs::File, Delivered);
+
+fn busy(grant_id: &str) -> CyError {
+    CyError::new(
+        "run.busy",
+        format!("another `cy run` holds grant `{grant_id}`"),
+    )
+}
+
+/// The same through `cy-priv`: it checks the grant, creates the run lock and hands out the
+/// environment; the wrapper takes the lock (a read-only open is enough) before `--end-on-exit`
+/// is recorded, so the backstop never sees an unheld lock for a live wrapper. `cy-priv` refuses a
+/// grant that carries `secret:` keys: secret delivery does not go through it yet.
+fn start_privileged(client: &Client, grant_id: &str, end_on_exit: bool) -> CyResult<Started> {
+    let lease = client.lease(grant_id)?;
+    let run = |end_on_exit: bool| {
+        client.report(&Op::Run {
+            grant: grant_id.to_owned(),
+            lease: Some(lease.clone()),
+            end_on_exit,
+        })
+    };
+    let started = run(false)?;
+    let lock_path = started.json["lock"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| CyError::new("priv.bad_response", "cy-priv named no run lock"))?;
+    let lock = fsutil::try_lock_existing(&lock_path)
+        .map_err(|e| CyError::new("run.lock", format!("{}: {e}", lock_path.display())))?
+        .ok_or_else(|| busy(grant_id))?;
+    if end_on_exit {
+        run(true)?;
+    }
+    let mut env: Vec<(String, String)> = started.json["env"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let bin = started.json["bin"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| CyError::new("priv.bad_response", "cy-priv named no workspace"))?;
+    env.push(("PATH".to_owned(), with_bin(&bin)?));
+    Ok((env, lock, Delivered::default()))
 }
 
 /// The grant's secrets for one run: the files' directory (removed when dropped) and the values
@@ -177,24 +269,10 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
     let (program, rest) = argv
         .split_first()
         .ok_or_else(|| CyError::new("run.no_command", "nothing to run").exit(output::EXIT_USAGE))?;
-    let journal = app.journal()?;
-    let grant = super::live_grant(app, &journal, grant_id)?;
-    let lock_path = app.run_dir(&grant.id).join("lock");
-    let lock = fsutil::try_lock(&lock_path).map_err(CyError::internal)?;
-    let Some(lock) = lock else {
-        return Err(CyError::new(
-            "run.busy",
-            format!("another `cy run` holds grant `{grant_id}`"),
-        ));
+    let (env, lock, mut delivered) = match app.client() {
+        Some(client) => start_privileged(client, grant_id, end_on_exit)?,
+        None => start_local(app, grant_id, end_on_exit).await?,
     };
-    // Before anything changes the grant: a secret that cannot be delivered starts nothing.
-    let mut delivered = deliver(app, &journal, &grant).await?;
-    // Starting a worker is a privileged call: it slides the grant.
-    grant::slide(&journal, &grant, app.clock.now_ms())?;
-    if end_on_exit {
-        grant::mark_end_on_exit(&journal, &grant.id)?;
-    }
-    let env = child_env(app, &grant)?;
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(rest)
         .env_remove("GH_TOKEN")
@@ -238,9 +316,22 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
         .or_else(|| status.signal().map(|s| u8::try_from(128 + s).unwrap_or(1)))
         .unwrap_or(1);
     if end_on_exit {
-        let host = Host::start(app).await?;
-        let ended = grant::end(app, &host, &grant.id, "worker exited").await;
-        host.stop().await;
+        let ended = if let Some(client) = app.client() {
+            client
+                .lease(grant_id)
+                .and_then(|lease| {
+                    client.report(&Op::End {
+                        grant: grant_id.to_owned(),
+                        lease: Some(lease),
+                    })
+                })
+                .map(drop)
+        } else {
+            let host = Host::start(app).await?;
+            let ended = grant::end(app, &host, grant_id, "worker exited").await;
+            host.stop().await;
+            ended.map(drop)
+        };
         drop(lock);
         if let Err(e) = ended {
             output::errln(&format!(

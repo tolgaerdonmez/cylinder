@@ -336,12 +336,18 @@ pub struct NewGrant {
     pub max_ttl: Option<String>,
     /// Overrides the mode.
     pub mode: Option<Mode>,
+    /// Who asks; default [`requester_from_env`].
+    pub requester: Option<(Requester, Option<String>)>,
 }
 
 /// The role of whoever runs this process: a job when it runs inside a grant's workspace
-/// environment, else the orchestrator. On macOS this is cooperative only (K-4).
+/// environment, else the orchestrator. On macOS this is cooperative only (K-4). Under `cy-priv`
+/// the environment is not read: the op's role check already decided (orchestrator).
 #[must_use]
 pub fn requester_from_env() -> (Requester, Option<String>) {
+    if crate::privileged::active().is_some() {
+        return (Requester::Orchestrator, None);
+    }
     match std::env::var("CYLINDER_GRANT") {
         Ok(g) if !g.is_empty() => (Requester::Job, Some(g)),
         _ => (Requester::Orchestrator, None),
@@ -403,6 +409,7 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "repos": grant.request.repos,
         "mode": grant.request.mode.to_string(),
         "box": grant.request.box_name,
+        "harness": grant.request.harness,
         "summary": grant.summary,
         "needs": needs,
         "code": if grant.state == State::Pending { grant.code.clone() } else { None },
@@ -527,7 +534,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     )?;
     let box_name = app.box_name()?;
     let mode = new.mode.unwrap_or(app.github_config()?.mode);
-    let (requester, parent) = requester_from_env();
+    let (requester, parent) = new.requester.clone().unwrap_or_else(requester_from_env);
     let capabilities = expand(&profile, &repos);
     if capabilities.is_empty() {
         return Err(
@@ -1012,11 +1019,15 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
         if grant.state != State::Active || !grant.end_on_exit {
             continue;
         }
-        let lock =
-            fsutil::try_lock(&app.run_dir(&grant.id).join("lock")).map_err(CyError::internal)?;
-        if let Some(lock) = lock {
-            drop(lock);
-            if end(
+        // Probe the existing lock read only: never create it or touch its directory's mode
+        // (on a privileged box jobs open it through the group). A missing lock has no holder.
+        let free = match fsutil::try_lock_existing(&app.run_dir(&grant.id).join("lock")) {
+            Ok(lock) => lock.is_some(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(CyError::internal(e)),
+        };
+        if free
+            && end(
                 app,
                 host,
                 &grant.id,
@@ -1024,9 +1035,8 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
             )
             .await
             .is_ok()
-            {
-                out.reaped.push(grant.id.clone());
-            }
+        {
+            out.reaped.push(grant.id.clone());
         }
     }
     out.gc = journal.gc(&Cause::new(KERNEL)).await?;

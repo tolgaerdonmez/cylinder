@@ -75,6 +75,18 @@ pub struct Inst {
     pub repos: Vec<String>,
 }
 
+/// Another GitHub App the fake knows (one per box), with its keys.
+#[derive(Debug, Clone)]
+pub struct FakeApp {
+    pub id: u64,
+    pub slug: String,
+    pub client_id: String,
+    /// Public keys GitHub accepts for the App (several during a rotation).
+    pub public_pems: Vec<String>,
+    /// Deleted on GitHub: nothing it signs is accepted.
+    pub deleted: bool,
+}
+
 /// A token the fake issued.
 #[derive(Debug, Clone)]
 pub struct Tok {
@@ -98,6 +110,10 @@ pub struct State {
     pub client_id: String,
     pub client_secret: String,
     pub public_pem: String,
+    /// The id `GET /app` answers for the main App.
+    pub main_app_id: u64,
+    /// Every other App (per-box Apps).
+    pub apps: Vec<FakeApp>,
     pub installations: Vec<Inst>,
     pub tokens: HashMap<String, Tok>,
     pub revoked: Vec<String>,
@@ -185,6 +201,8 @@ impl Fake {
             client_id: client_id.to_owned(),
             client_secret: client_secret.to_owned(),
             public_pem: public_pem.to_owned(),
+            main_app_id: 1,
+            apps: Vec::new(),
             installations: Vec::new(),
             tokens: HashMap::new(),
             revoked: Vec::new(),
@@ -351,21 +369,39 @@ fn auth_token(req: &Req) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn check_jwt(state: &State, req: &Req) -> Result<(), Value> {
+/// Checks an App JWT and returns the id of the App that signed it.
+fn check_jwt(state: &State, req: &Req) -> Result<u64, Value> {
     let h = req.header("authorization").unwrap_or_default();
     let Some(jwt) = h.strip_prefix("Bearer ") else {
         return Err(error("A JSON web token could not be decoded", 401));
     };
-    let key = jsonwebtoken::DecodingKey::from_rsa_pem(state.public_pem.as_bytes()).unwrap();
     let mut v = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::RS256);
     v.validate_exp = false;
     v.required_spec_claims = HashSet::new();
-    let data = jsonwebtoken::decode::<Value>(jwt, &key, &v)
-        .map_err(|_| error("A JSON web token could not be decoded", 401))?;
-    let claims = data.claims;
-    if claims["iss"].as_str() != Some(state.client_id.as_str()) {
-        return Err(error("'Issuer' claim ('iss') must be an Integer", 401));
+    let mut candidates = vec![(
+        state.main_app_id,
+        state.client_id.as_str(),
+        state.public_pem.as_str(),
+    )];
+    for app in state.apps.iter().filter(|a| !a.deleted) {
+        for pem in &app.public_pems {
+            candidates.push((app.id, app.client_id.as_str(), pem.as_str()));
+        }
     }
+    let mut found = None;
+    for (id, client_id, pem) in candidates {
+        let key = jsonwebtoken::DecodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
+        if let Ok(data) = jsonwebtoken::decode::<Value>(jwt, &key, &v) {
+            if data.claims["iss"].as_str() != Some(client_id) {
+                continue;
+            }
+            found = Some((id, data.claims));
+            break;
+        }
+    }
+    let Some((id, claims)) = found else {
+        return Err(error("A JSON web token could not be decoded", 401));
+    };
     let now = state.now();
     let iat = claims["iat"].as_i64().unwrap_or(i64::MAX);
     let exp = claims["exp"].as_i64().unwrap_or(0);
@@ -381,7 +417,7 @@ fn check_jwt(state: &State, req: &Req) -> Result<(), Value> {
             401,
         ));
     }
-    Ok(())
+    Ok(id)
 }
 
 fn live_token(state: &State, token: &str) -> Option<Tok> {
@@ -429,7 +465,7 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
     let (status, body): (u16, Value) = match (m, segs.as_slice()) {
         ("GET", ["repos", o, r, "installation"]) => match check_jwt(&st, &req) {
             Err(e) => (401, e),
-            Ok(()) => match st.installations.iter().find(|i| {
+            Ok(_) => match st.installations.iter().find(|i| {
                 i.login.eq_ignore_ascii_case(o) && i.repos.iter().any(|x| x.eq_ignore_ascii_case(r))
             }) {
                 Some(i) => (200, json!({ "id": i.id, "account": { "login": i.login, "id": i.account_id } })),
@@ -438,7 +474,7 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
         },
         ("GET", ["orgs", o, "installation"]) => match check_jwt(&st, &req) {
             Err(e) => (401, e),
-            Ok(()) => match st.installations.iter().find(|i| i.login.eq_ignore_ascii_case(o)) {
+            Ok(_) => match st.installations.iter().find(|i| i.login.eq_ignore_ascii_case(o)) {
                 Some(i) => (200, json!({ "id": i.id, "account": { "login": i.login, "id": i.account_id } })),
                 None => (404, error("Not Found", 404)),
             },
@@ -457,11 +493,18 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
         }
         ("GET", ["app"]) => match check_jwt(&st, &req) {
             Err(e) => (401, e),
-            Ok(()) => (200, json!({ "id": 1, "slug": "fake-app" })),
+            Ok(id) => {
+                let slug = st
+                    .apps
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map_or_else(|| "fake-app".to_owned(), |a| a.slug.clone());
+                (200, json!({ "id": id, "slug": slug }))
+            }
         },
         ("GET", ["app", "installations"]) => match check_jwt(&st, &req) {
             Err(e) => (401, e),
-            Ok(()) => (
+            Ok(_) => (
                 200,
                 Value::Array(
                     st.installations
@@ -680,6 +723,7 @@ fn git(
     let mut child = Command::new("git")
         .arg("http-backend")
         .env_clear()
+        .envs(std::env::var_os("SSL_CERT_FILE").map(|v| ("SSL_CERT_FILE", v)))
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("GIT_PROJECT_ROOT", &root)
         .env("GIT_HTTP_EXPORT_ALL", "1")

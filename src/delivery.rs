@@ -319,7 +319,14 @@ mod tests {
     #[test]
     fn files_are_private_and_removed_with_the_dir() {
         use std::os::unix::fs::PermissionsExt as _;
-        let ws = tempfile::tempdir().unwrap();
+        // Linux refuses secret files off tmpfs; `/dev/shm` is tmpfs there (also in the nix
+        // build sandbox, whose build directory is not).
+        let shm = Path::new("/dev/shm");
+        let ws = if cfg!(target_os = "linux") && shm.is_dir() {
+            tempfile::tempdir_in(shm).unwrap()
+        } else {
+            tempfile::tempdir().unwrap()
+        };
         let cap = Capability::parse("secret:acme/app/agent/sub/key#read").unwrap();
         let r = SecretRef::from_capability(&cap).unwrap().unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
