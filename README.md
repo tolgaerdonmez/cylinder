@@ -187,6 +187,7 @@ Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the own
 
 `cy run` hands a grant's keys to its command: each as a `0400` file `$CYLINDER_SECRETS_DIR/<owner>/<repo>/<file>/<key>`, or as the variable the profile names in `secret_env`.
 The directory is in the grant's workspace (on Linux it must be on `tmpfs`, as the default `$XDG_RUNTIME_DIR/cylinder` is), is created fresh for each run and removed when the command exits, and goes with the workspace when the grant ends.
+If `cy run` is killed, the directory stays: `cy doctor` warns about it and `cy gc` removes it (it never touches one a live `cy run` still holds).
 Values never appear in argv, the workspace `env` file, audit or `cy` output; audit records which keys went where (`grant.secrets.delivered`).
 Files under `agent/` are `auto` for the orchestrator (`secret:*/*/agent/*#read`); other secrets need the owner's word.
 
