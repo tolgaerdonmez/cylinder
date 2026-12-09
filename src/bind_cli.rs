@@ -163,6 +163,7 @@ pub fn run_bind(app: &App, command: BindCommand, json: bool) -> u8 {
 /// Records (or with `None` drops) this box's pin of a binding in the Keychain root. `Ok(false)`
 /// when the box has no Keychain root.
 fn pin(dir: &Path, project: &str, name: &str, value: Option<Pin>) -> Result<bool, Error> {
+    let _lock = secrets::serials::lock_root(dir)?;
     let mut root = match root::load(dir)? {
         State::File => return Ok(false),
         State::Ready(root) => root,

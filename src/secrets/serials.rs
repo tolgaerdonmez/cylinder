@@ -114,6 +114,20 @@ pub fn rollback(project: &str, serial: u64, seen: u64) -> Error {
     ))
 }
 
+/// Takes the lock every read-modify-write of the Keychain root holds, so a serial and a
+/// binding pin saved concurrently cannot overwrite each other.
+///
+/// # Errors
+///
+/// The lock file cannot be created or taken.
+pub fn lock_root(state_dir: &Path) -> Result<std::fs::File> {
+    let lock_path = state_dir.join(LOCK);
+    if let Some(dir) = lock_path.parent().filter(|d| !d.exists()) {
+        crate::fsutil::private_dir(dir).map_err(|e| failed(dir, e))?;
+    }
+    crate::fsutil::lock(&lock_path).map_err(|e| failed(&lock_path, e))
+}
+
 /// Accepts a verified manifest's `serial` for `project` unless it is older than the highest
 /// this box has accepted, and records it when it is higher. Returns the previous highest.
 ///
@@ -122,11 +136,7 @@ pub fn rollback(project: &str, serial: u64, seen: u64) -> Error {
 /// A rollback ([`rollback`]), or the record cannot be read or written (nothing is accepted
 /// then: a box that cannot remember a serial cannot protect it).
 pub fn admit(state_dir: &Path, project: &str, serial: u64) -> Result<u64> {
-    let lock_path = state_dir.join(LOCK);
-    if let Some(dir) = lock_path.parent().filter(|d| !d.exists()) {
-        crate::fsutil::private_dir(dir).map_err(|e| failed(dir, e))?;
-    }
-    let _lock = crate::fsutil::lock(&lock_path).map_err(|e| failed(&lock_path, e))?;
+    let _lock = lock_root(state_dir)?;
     let mut file = read_file(state_dir)?;
     let root = keychain_root(state_dir)?;
     let seen = seen_in(&file, root.as_ref(), project);
