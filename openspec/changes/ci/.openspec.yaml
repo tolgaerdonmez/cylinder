@@ -1,0 +1,4 @@
+schema: spec-driven-impl-plan
+created: 2026-12-08
+# CI is tooling: no behaviour of cy changes, so the change carries no spec delta.
+skip_specs: true
