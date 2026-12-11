@@ -3,6 +3,7 @@ name = "cylinder-plugin-conformance"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license = "MIT OR Apache-2.0"
 description = "The cylinder plugin conformance suite and its prebuilt Rust sample"
 publish = false
 

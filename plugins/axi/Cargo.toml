@@ -3,6 +3,7 @@ name = "cylinder-axi"
 version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
+license = "MIT OR Apache-2.0"
 description = "cy axi: an axi-style agent interface to cylinder, as a protocol plugin"
 publish = false
 
