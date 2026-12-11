@@ -3,7 +3,7 @@
 `cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
 
 Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V6 (`linux-priv-boxes`), V7 (`k8s-ssh`), V8 (`plugin-protocol`), V9 (`plugin-sources`) and V10 (`cy-axi`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only and owner-declared role access minted from a credential the cluster verifies can do nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
+The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only and owner-declared role access minted from a credential whose rules review in the checked namespaces shows nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
 On Linux (NixOS), root material and state belong to a dedicated `cylinder` user behind one argument-less entry point, `cy-priv`; remote boxes are provisioned from the owner's machine over SSH (see [Linux boxes](#linux-boxes-and-remote-boxes)).
 
 ## Plugins
@@ -104,7 +104,7 @@ cy github import --box laptop --metadata app.json --key app.pem --user-token use
 cy github status
 ```
 
-Root material lives in `state/root/` as `0600` files; nothing prints it.
+Root material (the App key, the user token) lives in `state/root/` as `0600` files that `cy` will not open through a symlink. Jobs never see the App key; they get tokens minted from it through the credential helper and the `gh` shim, and in `user` mode that token is the box's user token itself (see the limits under [Grants](#grants)).
 
 ## Grants
 
@@ -115,7 +115,7 @@ cy grant end g_…                                # or end it explicitly
 ```
 
 A grant is `active`, `pending` (exit 3) or `denied` (exit 4).
-Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim; no token is ever in the environment.
+Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim, and the job's environment holds no GitHub token (`GH_TOKEN` and `GITHUB_TOKEN` are removed). That keeps the token out of the environment, not out of the job's reach: the job can ask the helper for it.
 In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
 
 In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation; the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
@@ -123,8 +123,11 @@ In `app-bot` mode, repository-only grants restrict installation tokens to the gr
 Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
 
-Limits that are true today:
+Limits that are true today (the threat model is in [SECURITY.md](SECURITY.md)):
 
+- A job can read its own grant's GitHub token in plain text: `cy git-credential get` answers anyone inside the workspace for the granted repositories. In `user` mode that token is the box's user token: it works on every repository the box App is installed on and the developer can reach, not only the granted ones, and only the helper and the shim enforce the grant's repositories. Use `app-bot` mode when a job must not hold more than its repositories.
+- Separation on Linux needs the NixOS module (`cy-priv`, see [Linux boxes](#linux-boxes-and-remote-boxes)). Without it agents run as the same user as cylinder, as on macOS, and `cy doctor` says `separation: unknown`.
+- Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, the last fetched commit is used.
 - On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash. Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
 - Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
@@ -155,7 +158,7 @@ services.cylinder = {
 The module creates the `cylinder` user (state and root material in `/var/lib/cylinder`, `0700`), the worker user agent jobs run as (`cylinder-worker`, home `/var/lib/cylinder-worker`), `/etc/cylinder/cylinder.toml` from the options, workspaces under `/run/cylinder` readable by the `cylinder-agents` group, and a `gc` at boot.
 It adds two sudo rules: the orchestrators, the worker and the listed users may run `/run/current-system/sw/bin/cy-priv` without arguments as `cylinder` and nothing else; the orchestrators may run commands as the worker.
 The worker is never an orchestrator: the module refuses to evaluate if `orchestrators` names it, and `cy-priv` refuses it orchestrator operations even if a hand-edited config lists it.
-`cy-priv` reads one JSON request from stdin, ignores the caller's environment (except the `SUDO_UID` sudo sets) and working directory, and checks the caller per operation: orchestrators by user, jobs by their grant's lease, the owner by the passphrase at a terminal or a request signed with the owner key.
+`cy-priv` reads one JSON request from stdin, ignores the caller's working directory, decides nothing from the caller's environment but the `SUDO_UID` sudo sets (sudo's default `env_reset` replaces the rest), and checks the caller per operation: orchestrators by user, jobs by their grant's lease, the owner by the passphrase at a terminal or a request signed with the owner key.
 On such a box `cy grant`, `cy run`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`).
 When an orchestrator runs `cy run --grant g_… -- <agent>`, the agent starts as the worker (`sudo -n -u cylinder-worker`) with only the workspace environment, a `PATH` with the workspace `bin/` first, and the terminal and locale variables; nothing else of the orchestrator's environment, so give the worker its own agent login in its home. Start jobs from a directory the worker can read, such as a checkout shared through a group.
 The job reaches its grant's credentials through its lease, and `cy grant`, `cy approve` and `cy grant end` of other grants are refused (`priv.role`). The worker's own `cy run` starts directly; any other user's is refused (`run.worker`).
@@ -223,7 +226,7 @@ Debugger attach is left to macOS (both programs are hardened without `get-task-a
 
 ## Kubernetes
 
-`cy k8s manifest <cluster>` prints the RBAC objects the owner applies once; `cy k8s import <cluster>` stores a minter token only after the cluster's own rules review shows it can mint the declared tokens and nothing else; `cy k8s kubeconfig <cluster> --out <file>` writes a short-lived view kubeconfig (`k8s:<cluster>#view`).
+`cy k8s manifest <cluster>` prints the RBAC objects the owner applies once; `cy k8s import <cluster>` stores a minter token only after the cluster's own rules review shows it can mint the declared tokens and nothing else in the checked namespaces; `cy k8s kubeconfig <cluster> --out <file>` writes a short-lived view kubeconfig (`k8s:<cluster>#view`).
 Run control needs more than `view`, so the owner can declare named roles, each one namespace with explicit rules:
 
 ```toml
@@ -239,6 +242,7 @@ rules = [
 ```
 
 The manifest then adds an `agent-dagster-operator` service account and a `Role` with exactly those rules; import and `cy k8s check` mint a short token for every role and refuse anything the cluster says it can do beyond its declaration.
+The checked namespaces are the role's, the minter's, `kube-system` and `default` (rules from cluster-wide bindings show up in each); a RoleBinding in any other namespace is not seen, so keep other namespaces' bindings away from these service accounts.
 `cy k8s kubeconfig <cluster> --role dagster-operator --out <file>` is decided as `k8s:<cluster>#dagster-operator` (`strong` until an owner rule says otherwise), re-checks the freshly minted token the same way before writing the file, and records `k8s.role.mint` in audit.
 Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`/`bind`/`impersonate` or `kube-system`.
 A role that can create pods can still start a pod that mounts any Secret or runs as any service account of its namespace, so give such a role a namespace that holds nothing else it should not reach.
@@ -254,3 +258,13 @@ cargo test
 The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) and plugin-source fixtures on 127.0.0.1 and real plugins, and need `git`, `openssl`, `ssh-keygen`, `sops` 3.10 or newer, `bun` and `python3` on `PATH`; no test needs the internet.
 After changing the protocol types or the SDKs, `CYLINDER_REGENERATE=1 cargo test -p cylinder-plugin-sdk --test generated` rewrites the generated SDK constants and the samples' vendored SDK copies.
 Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`; see `AGENTS.md`.
+
+## Security
+
+What cylinder protects, what it does not, and how to report a vulnerability: [SECURITY.md](SECURITY.md).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in cylinder by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+`plugins/axi/src/toon.rs` is a port of the TOON reference encoder and keeps its MIT notice in `plugins/axi/LICENSE-toon`.
