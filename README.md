@@ -1,251 +1,279 @@
-# cylinder
+<h1 align="center">cylinder</h1>
 
-`cy` grants AI agents scoped keys, secrets and permissions, so a human does not have to approve every password-manager prompt.
+<h3 align="center">Give your agents access, not your keys.</h3>
 
-Status: phases V2 (`github-slice`), V4 (`core-rest`), V5 (`secrets-sops`), V6 (`linux-priv-boxes`), V7 (`k8s-ssh`), V8 (`plugin-protocol`), V9 (`plugin-sources`) and V10 (`cy-axi`).
-The workspace has the generic plugin runtime (`crates/cylinder-core`), its macros (`crates/cylinder-core-macros`), the plugin protocol crates and the `cy` binary: the kernel rules, grants with policy tiers, the `github-app` plugin (one GitHub App per box), grant workspaces with a git credential helper and a `gh` shim, per-project policy, sops-encrypted agent secrets, third-party plugins, and `cy gc` / `cy doctor` / `cy policy status|check|accept` / `cy box identity|add|remove` / `cy secret init|owner-key init|set|allow|list|verify`, `cy k8s manifest|import|check|kubeconfig` (view-only and owner-declared role access minted from a credential whose rules review in the checked namespaces shows nothing else), `cy ssh-keys generate|register` (the box's own SSH keys, registered on the owner's GitHub as a `strong` action) and `cy plugin`.
-On Linux (NixOS), root material and state belong to a dedicated `cylinder` user behind one argument-less entry point, `cy-priv`; remote boxes are provisioned from the owner's machine over SSH (see [Linux boxes](#linux-boxes-and-remote-boxes)).
+<p align="center">Agent access management (AAM) for coding agents: short-lived, approved access to GitHub, secrets and Kubernetes, extended with plugins.</p>
 
-## Plugins
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#security-model-and-limits">Security</a> ·
+  <a href="docs/guide.md">Guide</a>
+</p>
 
-Third-party plugins are any executable speaking the `cylinder-plugin/1` protocol (JSON-RPC 2.0 over stdio, one message per line), or plain scripts (`kind = "script"`).
-A plugin directory holds a `cylinder-plugin.toml` manifest; `cy plugin schema` prints the protocol's JSON Schema.
+cylinder is a command-line tool, `cy`, that stands between your coding agents and your credentials.
+An agent job asks for a grant; `cy` decides it against rules you wrote, gives the job short-lived GitHub access to the repositories it named and the secrets it may read, and takes it back when the job ends.
+You are asked only when your rules say so.
 
-- `crates/cylinder-plugin-sdk`: protocol types, manifests and the Rust SDK.
-- `crates/cylinder-plugin-host`: runs protocol and script plugins on the runtime, started only when used.
-- `crates/cylinder-plugin-conformance`: the conformance suite and a prebuilt Rust sample.
-- `sdk/ts`, `sdk/python`: the TypeScript and Python SDKs; a plugin vendors the SDK file next to itself.
-- `plugins/samples`: conformance samples in TypeScript and Python, and the `deploy-box-ssh` script plugin.
+> [!NOTE]
+> cylinder is young (0.1.0) and runs on macOS and Linux.
+> Agents are kept apart from cylinder's own keys only on NixOS boxes with the bundled module; on a Mac, the rules guide well-behaved agents but do not stop a hostile one.
+> Read [Security model and limits](#security-model-and-limits) before you rely on it.
 
-`cy plugin add <source>` shows the manifest and installs only with the approval the kernel asks for (`strong` by default; the owner may lower `cylinder:plugins/<name>#install` in `policy.toml`).
-A source is a directory, `github:owner/repo[/subdir][@tag]` (the release asset for this OS and architecture, else the repository tree), an `https://` `.tar.gz`/`.tgz`/`.zip`, `npm:<package>[@version]`, `pypi:<package>[==version]`, or a plugin name from an index (`cy plugin index add <name> <source>`, `cy plugin search`).
-Installs run no plugin code: npm lifecycle scripts never run, PyPI installs only pure-Python wheels, and a package must ship its dependencies (bundled npm dependencies, vendored Python modules).
-Mirrors for GitHub, npm and PyPI go under `[sources]` in the owner config.
+## The problem
 
-Installed plugins are pinned by content hash in the owner config (`$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`), which is the lockfile, and refuse to run when their stored copy changes.
-Each machine also records which pins it approved and the interpreter a plugin runs under (its path and version); a pin this machine did not approve does not load, and a changed interpreter stops the plugin until it is approved again.
-On a new machine, copy the owner config and run `cy plugin sync`: every pin is fetched, checked against its hash and installed after one install decision.
+Coding agents need credentials: a GitHub token to push a branch and open a pull request, an API key for a deploy script, a kubeconfig to read logs.
+Today there are two common answers, and both are bad:
 
-## Agent interface: `cy axi`
+- **Hand the agent a long-lived, all-powerful token.** Your `gh` login or a personal access token works on every repository, for months. Whatever the agent runs (a dependency's install script, a command planted in an issue it read) gets all of it.
+- **Do it by hand every time.** Approve every password-manager prompt, paste every key, mint a fine-grained token per task. Safe enough, but you become the bottleneck for agents that are meant to work without you.
 
-`plugins/axi` is a plugin that adds `cy axi`, an interface for agents that follows the [axi](https://axi.md) conventions: TOON output, a home view with live state, counts and explicit empty states, `help[]` next steps and structured errors on stdout (exit 1, or 2 for usage errors and unknown flags).
-It is a Rust binary (the workspace member `cylinder-axi`, built on the plugin SDK), installed like any other plugin; it reads cylinder only through `cy --json` and needs no interpreter such as `python3`.
+## What cylinder does
 
-Build it and install the bundle `cy-axi bundle` writes (the manifest, the `cy-axi` binary, the skill and the TOON notice):
+- **Short-lived, narrowly scoped grants.** A grant names one job, the repositories it may touch and the access it needs, such as `github:acme/app#contents=write`. By default it lapses 24 hours after its last use and after 7 days at most, and `cy run --end-on-exit` ends it when the job exits.
+- **GitHub App tokens instead of your login.** Each machine (a *box*) has its own GitHub App, installed on the repositories you choose. Inside a job, git and `gh` get tokens from cylinder's credential helper and `gh` shim, which check the grant on every request; the job's environment holds no `GH_TOKEN`. In the default `user` mode the work shows as you with the App's badge, and every commit and pull request names the agent. `app-bot` mode mints installation tokens limited to the grant's repositories and revokes them when the grant ends.
+- **Approval levels.** Each capability gets a verdict from your rules: `auto` (granted at once), `word` (your orchestrator relays a summary and a code to you, and your reply must contain the code), `strong` (your passphrase, typed at a terminal) or `deny`. Anything no rule matches is `strong`, and writing to more than one repository or asking for a longer lifetime raises a grant to at least `word`.
+- **Encrypted secrets, signed by you.** Agent secrets live in the project repository as [sops](https://github.com/getsops/sops) files encrypted to each box's [age](https://age-encryption.org) key, listed in a manifest you sign. `cy` reads them only from the default branch and only when your signature covers the exact ciphertext, then gives a job just the keys its grant names, as `0400` files or environment variables.
+- **Secrets bound to one program (macOS).** `cy bind` ties secret keys to a program's code hash (cdhash). `cy exec` starts the program, checks the running process's code and hands it the secrets over a pipe; a rebuilt or different program gets nothing. The box's keys move into a Keychain item that only the current `cy` can read.
+- **An audit log.** Grants, approvals, token mints, pushes and secret deliveries go into a hash-chained log, never with their values.
 
-```sh
-cargo build --release -p cylinder-axi
-target/release/cy-axi bundle ~/.local/share/cylinder/axi
-cy plugin add ~/.local/share/cylinder/axi
+- **Modular.** Each kind of access comes from a provider: GitHub access is itself a built-in plugin, and Kubernetes kubeconfigs (view-only or owner-declared roles) and per-box SSH keys sit beside it. Plugins add providers and commands, in any language that speaks the `cylinder-plugin/1` protocol (SDKs for Rust, TypeScript and Python); each is pinned by content hash and installed only with your approval.
+
+It also honors per-project policy and provisions remote boxes over SSH. The [guide](docs/guide.md) covers each.
+
+## How it works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
+    <img alt="How cylinder hands an agent a GitHub token: orchestrator, cy, agent job, GitHub App and project repository, in six numbered steps" src="docs/assets/architecture-light.svg" width="900">
+  </picture>
+</p>
+
+One token request, start to finish:
+
+1. The orchestrator (the agent or script that hands out work) asks for a grant: `cy grant fix-123 --repo acme/app`.
+2. cylinder's kernel decides each capability against your `policy.toml`. `auto` is granted at once; `word` and `strong` wait for you.
+3. The orchestrator starts the agent inside the grant: `cy run --grant g_… --end-on-exit -- claude`. Any secrets the grant names are decrypted from the project's default branch and written into the job's workspace.
+4. The agent runs `git push`. git asks cylinder's credential helper, which checks that the grant is live and covers `acme/app`.
+5. cylinder answers with a token from the box's GitHub App: in `user` mode your user token for that App, in `app-bot` mode an installation token restricted to the grant.
+6. git pushes with it. When the agent exits, the grant ends: the workspace and its secret files are removed, `app-bot` tokens are revoked, and the pushed commits are recorded in the audit log.
+
+## Quick start
+
+cylinder is a tool for agents, so an agent sets it up.
+Paste this into your coding agent on the machine that will run agent jobs:
+
+```text
+Set up cylinder (https://github.com/tolgaerdonmez/cylinder) on this machine.
+Follow the Quick start in its README: do every "Agent" step yourself
+and ask me only for the "You" steps.
 ```
 
-With nix, `nix build` puts the same bundle in `result/share/cylinder/plugins/axi`: `cy plugin add ./result/share/cylinder/plugins/axi` (install a copy outside the nix store if it should survive garbage collection; `cy plugin add` stores its own copy either way).
-`plugins/axi` itself is the source, not an installable directory: it has no binary.
+On a fresh machine the agent does the work. Besides confirming its proposed config, you are needed three times, each for something an agent must not do for you: twice in the browser and once at a terminal.
+
+| Step | Agent | You |
+|---|---|---|
+| 1. Install | installs `cy` with Nix (or cargo) | |
+| 2. Configure | proposes a box name, your commit identity (from `git config`) and your GitHub accounts, then writes `cylinder.toml` | confirm |
+| 3. GitHub App | runs `cy github setup` and gives you a local link | create the App, install it on your repositories, turn on the device flow |
+| 4. Log in | runs `cy github login` and gives you a code | enter the code on github.com |
+| 5. Passphrases | | type them at a terminal: `cy passphrase set`, and `cy secret owner-key init` |
+| 6. Keychain (macOS) | adds your owner key to the config and runs `cy keychain migrate` | |
+| 7. Check | runs `cy doctor` | |
+
+The steps in detail:
+
+**1. Install.** *Agent.* With Nix (aarch64-darwin, aarch64-linux, x86_64-linux):
 
 ```sh
-cy axi                               # home view: grants, approvals waiting, health (or the current grant inside a workspace)
-cy axi grants --state all            # count, then id,state,subject,expires_in per grant
-cy axi grant w1 --repo acme/app      # idempotent: a live grant with the same subject, profile and repos is returned
-cy axi grant view|resume|end g_…
-cy axi whoami | secrets | doctor     # secrets lists names only
-cy axi setup hooks                   # session-start hook for Claude Code, Codex and OpenCode; asks which at a terminal
-cy axi setup hooks --yes             # no questions: every agent whose config directory exists (--agent <a> names them)
-cy axi setup skill                   # the cy-axi skill (also shipped in plugins/axi/skills)
+nix profile install github:tolgaerdonmez/cylinder
 ```
 
-A pending approval is a normal result (exit 0) whose `help[]` lines say what the owner or orchestrator must do.
-The plugin runs the `cy` on `PATH`, or the one named by `cy = "/path/to/cy"` under `[plugins.axi.config]`.
-`cy axi setup hooks` writes `~/.claude/settings.json`, `~/.codex/hooks.json` with `~/.codex/config.toml`, and the OpenCode plugin `~/.config/opencode/plugins/cy-axi.js` (under `$XDG_CONFIG_HOME` when set), which adds the home view to each OpenCode session's context.
-In the foreground of a terminal it asks which agents to set up (an agent whose directory exists defaults to yes); agents, scripts and `--yes` never get a question, and `--agent` names the agents outright.
-It keeps every other hook and setting, leaves a file it cannot parse (or an OpenCode plugin it did not write) untouched, and never writes through a symlink: in a home-manager setup it prints the hook command to add there instead.
-
-## Build
-
-Requires the Rust toolchain pinned in `rust-toolchain.toml` (rustup picks it up automatically).
+The Nix build runs the test suite and, on macOS, signs `cy` with the hardened runtime that the Keychain features rely on.
+Or with cargo (rustup picks up the toolchain pinned in `rust-toolchain.toml`):
 
 ```sh
-cargo build
-cargo run -- --help
+git clone https://github.com/tolgaerdonmez/cylinder
+cd cylinder
+cargo install --locked --path .
 ```
 
-With nix, `nix build` builds `cy` with the same pinned toolchain and runs the test suite.
-`cy` keeps its state in `$CYLINDER_STATE_DIR`, else `$XDG_STATE_HOME/cylinder`, else `~/.local/state/cylinder`, and reads its config from `$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`: `cylinder.toml` (`box`, `[identity]`, `[grants]`, `[profiles.*]`, `[kernel]`, `[plugins.*]`, `[projects."owner/repo"] url`, `[[label]]`) and `policy.toml` (`[[rule]]`).
+> [!WARNING]
+> On macOS a cargo-built `cy` is not signed with the hardened runtime, so other programs could inject code into it.
+> It is fine for grants; for `cy keychain`, `cy bind` and `cy exec` use the Nix build.
 
-## Set up a box
+cylinder also needs `git`, and [sops](https://github.com/getsops/sops) 3.10 or newer for secrets.
 
-Each box has its own GitHub App, named `<owner>-<box>`, public so any account can install it, installed on selected repositories.
+**2. Configure the box.** *Agent*, after *you* confirm its proposal: a name for this machine, the name and email agent commits should show, and the GitHub accounts `cy` may mint tokens for.
+It writes `~/.config/cylinder/cylinder.toml`, with each account's numeric id from the `id` field of `https://api.github.com/users/<login>`:
 
 ```toml
-# ~/.config/cylinder/cylinder.toml
 box = "laptop"
 
-[identity]                                   # who agent commits show as
+[identity]                                # who agent commits show as
 name = "Ada Lovelace"
 email = "ada@example.com"
-signing_key = "/home/ada/.ssh/id_ed25519_agent"   # optional ssh signing key
 
 [plugins.github-app.config]
-owner = "ada"                                # names the App `ada-laptop` in `cy github setup`
-accounts = { ada = 1234567 }                 # login = numeric account id; nothing else is minted
-# mode = "app-bot"                           # default "user": dual identity (see below)
+owner = "ada"                             # the App will be named ada-laptop
+accounts = { ada = 1234567, acme = 7654321 }   # accounts cy may mint for: login = numeric id
 ```
 
-Then either create the App (prints a local URL to open; `--open` launches a browser only at a terminal):
+**3. Create the box's GitHub App.** *Agent* runs:
 
 ```sh
 cy github setup --box laptop
-cy github login --box laptop                 # device flow, once per box
 ```
 
-or import an App that already exists (the source files are only read):
+*You:* open the local link it prints and create the App on the page GitHub shows, install it on the repositories agents may use, and turn on "Enable Device Flow" in the App's settings.
+
+**4. Log in.** *Agent* runs:
 
 ```sh
-cy github import --box laptop --metadata app.json --key app.pem --user-token user-token.json
-cy github status
+cy github login --box laptop
 ```
 
-Root material (the App key, the user token) lives in `state/root/` as `0600` files that `cy` will not open through a symlink. Jobs never see the App key; they get tokens minted from it through the credential helper and the `gh` shim, and in `user` mode that token is the box's user token itself (see the limits under [Grants](#grants)).
+*You:* open the address it prints and enter the code. This happens once per box.
 
-## Grants
+**5. Set your passphrases.** *You*, in a terminal (in Claude Code, prefix each with `!`):
 
 ```sh
-cy grant caselaw-w1 --profile github-worker --repo acme/app --harness claude
-cy run --grant g_… --end-on-exit -- claude …   # ends the grant when the worker exits
-cy grant end g_…                                # or end it explicitly
+cy passphrase set           # approves strong grants
+cy secret owner-key init    # creates the key that signs agent secrets, sealed with a passphrase
 ```
 
-A grant is `active`, `pending` (exit 3) or `denied` (exit 4).
-Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim, and the job's environment holds no GitHub token (`GH_TOKEN` and `GITHUB_TOKEN` are removed). That keeps the token out of the environment, not out of the job's reach: the job can ask the helper for it.
-In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
+`cy` reads passphrases only from a terminal, so what they guard stays yours.
+`owner-key init` prints the owner key's public half as `owner_key = "…"`.
 
-In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation; the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
-
-Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
-Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
-
-Limits that are true today (the threat model is in [SECURITY.md](SECURITY.md)):
-
-- A job can read its own grant's GitHub token in plain text: `cy git-credential get` answers anyone inside the workspace for the granted repositories. In `user` mode that token is the box's user token: it works on every repository the box App is installed on and the developer can reach, not only the granted ones, and only the helper and the shim enforce the grant's repositories. Use `app-bot` mode when a job must not hold more than its repositories.
-- Separation on Linux needs the NixOS module (`cy-priv`, see [Linux boxes](#linux-boxes-and-remote-boxes)). Without it agents run as the same user as cylinder, as on macOS, and `cy doctor` says `separation: unknown`.
-- Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, the last fetched commit is used.
-- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash. Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
-- Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
-- In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
-
-Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` ends the grant when the worker exits, and a killed wrapper is noticed by the next `cy gc` (run it at boot) or any other non-hot `cy` command.
-
-## Linux boxes and remote boxes
-
-On a NixOS box, import the module the flake exports and run `nixos-rebuild switch`:
-
-```nix
-# flake inputs: cylinder.url = "git+ssh://git@github.com/<owner>/cylinder";
-imports = [ cylinder.nixosModules.cylinder ];
-services.cylinder = {
-  enable = true;
-  box = "devbox";                    # its own GitHub App is <owner>-devbox
-  orchestrators = [ "ada" ];         # may grant, end, run, approve with a quote, and start jobs as the worker
-  users = [ ];                       # more users who may run cy-priv through sudo (your SSH user)
-  # worker = "cylinder-worker";      # the user agent jobs run as (the default; created by the module)
-  ownerKey = "<64 hex>";             # from `cy secret owner-key init` on your machine
-  settings = {
-    identity = { name = "Ada Lovelace"; email = "ada@example.com"; };
-    plugins.github-app.config = { owner = "ada"; accounts = { ada = 1234567; }; };
-  };
-};
-```
-
-The module creates the `cylinder` user (state and root material in `/var/lib/cylinder`, `0700`), the worker user agent jobs run as (`cylinder-worker`, home `/var/lib/cylinder-worker`), `/etc/cylinder/cylinder.toml` from the options, workspaces under `/run/cylinder` readable by the `cylinder-agents` group, and a `gc` at boot.
-It adds two sudo rules: the orchestrators, the worker and the listed users may run `/run/current-system/sw/bin/cy-priv` without arguments as `cylinder` and nothing else; the orchestrators may run commands as the worker.
-The worker is never an orchestrator: the module refuses to evaluate if `orchestrators` names it, and `cy-priv` refuses it orchestrator operations even if a hand-edited config lists it.
-`cy-priv` reads one JSON request from stdin, ignores the caller's working directory, decides nothing from the caller's environment but the `SUDO_UID` sudo sets (sudo's default `env_reset` replaces the rest), and checks the caller per operation: orchestrators by user, jobs by their grant's lease, the owner by the passphrase at a terminal or a request signed with the owner key.
-On such a box `cy grant`, `cy run`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`).
-When an orchestrator runs `cy run --grant g_… -- <agent>`, the agent starts as the worker (`sudo -n -u cylinder-worker`) with only the workspace environment, a `PATH` with the workspace `bin/` first, and the terminal and locale variables; nothing else of the orchestrator's environment, so give the worker its own agent login in its home. Start jobs from a directory the worker can read, such as a checkout shared through a group.
-The job reaches its grant's credentials through its lease, and `cy grant`, `cy approve` and `cy grant end` of other grants are refused (`priv.role`). The worker's own `cy run` starts directly; any other user's is refused (`run.worker`).
-`cy doctor` says `jobs: worker-user (worker cylinder-worker)`, or `jobs: shared-user` with a warning when jobs could run as the orchestrator.
-All jobs share the one worker user, so a job can still read another grant's lease and act under it; separating jobs from each other is the next step (issue #19).
-
-From the owner's machine, over SSH (`[plugins.boxes-ssh.config] ssh`, `remote`):
+**6. Move the box's keys into the Keychain (macOS).** *Agent* adds that line under `[plugins.secrets-sops.config]` in `cylinder.toml` and runs:
 
 ```sh
-cy box add devbox --ssh devbox --file agent        # the box makes its age identity; re-encrypts `agent` for it
-cy github setup --box devbox --ssh devbox          # manifest flow here; the App goes into the box's root store
-cy github login --box devbox                        # device flow here; the user token goes to the box
-cy github rotate --box devbox --key ~/Downloads/ada-devbox.*.private-key.pem   # then delete the old key on the App page
-cy box remove devbox                                # recipient out of every file, its grants ended, its App listed for deletion
+cy keychain migrate
 ```
 
-Each of these is signed with the owner key (your passphrase), checked by the box against `ownerKey`, and accepted once within ten minutes; nothing of the App key or token is written on your machine.
-Each box grants, renews and ends on its own.
-The VM test `nix build .#checks.x86_64-linux.linux-priv` checks the module on a Linux builder.
+The box's age identity and the owner key now live in a Keychain item that only this `cy` can read, instead of a plain file.
+After each `cy` update, *you* run `cy keychain trust` once and approve the Keychain prompt.
 
-## Project policy
-
-A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs the owner's passphrase at a terminal).
-
-## Agent secrets
-
-Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the owner's and each box's age recipient, and which boxes each secret file is encrypted to), a generated `.sops.yaml`, sops files in `secrets/` and a manifest signed with the owner's passphrase-sealed key (`cy secret owner-key init`; its public key goes into `[plugins.secrets-sops.config] owner_key` on every box).
-`cy` reads a secret only from the default branch and only when the signed manifest covers its exact ciphertext; a job gets just the keys its `secret:<owner>/<repo>/<file>/<key>#read` capabilities name.
-
-`cy run` hands a grant's keys to its command: each as a `0400` file `$CYLINDER_SECRETS_DIR/<owner>/<repo>/<file>/<key>`, or as the variable the profile names in `secret_env`.
-The directory is in the grant's workspace (on Linux it must be on `tmpfs`, as the default `$XDG_RUNTIME_DIR/cylinder` is), is created fresh for each run and removed when the command exits, and goes with the workspace when the grant ends.
-Values never appear in argv, the workspace `env` file, audit or `cy` output; audit records which keys went where (`grant.secrets.delivered`).
-Files under `agent/` are `auto` for the orchestrator (`secret:*/*/agent/*#read`); other secrets need the owner's word.
-
-```toml
-[profiles.deploy]
-capabilities = ["secret:acme/ops/agent/age-key#read", "secret:acme/ops/agent/openai#read"]
-secret_env = { OPENAI_API_KEY = "acme/ops/agent/openai" }   # the rest are files
-```
+**7. Check the box.** *Agent* runs:
 
 ```sh
-cy grant deploy-1 --profile deploy          # no repository: no GitHub App needed
-cy run --grant g_… --end-on-exit -- ./deploy.sh
+cy doctor
 ```
 
-## Programs bound to secrets
+It checks the journal, the audit chain, the App, the plugins and where the box's keys live.
 
-On macOS some keys can be given to exactly one program, by the hash of its code (cdhash): a changed build or any other program gets nothing, and the grant path refuses those keys.
-This rests on three things together: the box's age identity and the owner key live in a Keychain item only the current `cy` can read (`cy keychain migrate`), `cy` starts the program itself and checks the running process before handing secrets over a pipe (`cy exec`), and both programs are signed with the hardened runtime (the nix build signs `cy`).
+From here your orchestrator (the agent or script that hands out work) requests grants and runs agents in them.
 
-```sh
-cy keychain migrate                       # once per box, on a terminal (owner)
-cy bind add portal-login --program ./result/bin/portal-login-helper \
-  --secret portal-login/username --secret portal-login/password   # shows the signature, asks the passphrase
-git commit -am "bind portal-login" && git push
-cy exec acme/app portal-login                # the helper reads {"<file>/<key>": "<value>"} on fd 3
-cy keychain trust                         # after each cy update: one Keychain prompt (owner)
+**8. Grant a job and run an agent in it.** The default profile asks for contents, pull-request and issue write access, which your orchestrator gets at once for one repository:
+
+```console
+$ cy grant fix-123 --repo acme/app --harness claude
+grant g_b685b53ee1188b39: active
+grant for `fix-123` on box `laptop` (user mode): github:acme/app#contents=write, github:acme/app#pull-requests=write, github:acme/app#issues=write, github:acme/app#metadata=read
+workspace: …/g_b685b53ee1188b39  (source …/g_b685b53ee1188b39/env)
+expires: 2026-12-12T18:23:18Z
+
+$ cy run --grant g_b685b53ee1188b39 --end-on-exit -- claude
 ```
 
-A bound program reads one JSON object from the descriptor in `CYLINDER_SECRETS_FD` (3, or 0 with `--stdin`); its environment is only `PATH`, `HOME` and that variable.
-A changed program is killed before it runs: `program changed: cdhash X, approved Y` (exit 4); approve the new build with `cy bind add` again.
-What the program prints belongs to whoever ran `cy exec`.
-Any same-user program can still delete the Keychain item or replace it with its own. The replacement cannot hold the box's identity, so the box stops decrypting (denial of service) and nothing is revealed; but `cy` cannot tell a replaced item from its own, so never register a box whose recipient changed for a reason you do not know.
-Debugger attach is left to macOS (both programs are hardened without `get-task-allow`, and `cy exec` refuses a debugged process); attaching was not tested. Linux has no equivalent yet.
+Inside, `git push` and `gh pr create` work for `acme/app` and nothing else, each commit ends with `Agent: fix-123 (claude, laptop)`, and the grant ends when the agent exits.
 
-## Kubernetes
+**9. Approve a wider grant.** Two repositories need your word: the orchestrator relays a summary and a code to you, and your reply must contain the code.
 
-`cy k8s manifest <cluster>` prints the RBAC objects the owner applies once; `cy k8s import <cluster>` stores a minter token only after the cluster's own rules review shows it can mint the declared tokens and nothing else in the checked namespaces; `cy k8s kubeconfig <cluster> --out <file>` writes a short-lived view kubeconfig (`k8s:<cluster>#view`).
-Run control needs more than `view`, so the owner can declare named roles, each one namespace with explicit rules:
+```console
+$ cy grant wide-1 --repo acme/app --repo acme/lib
+grant g_04993b53f14b0e6a: pending
+…; escalated: writes to 2 repositories
+needs the owner's word: relay the summary and code 9YXUG7; then `cy approve g_04993b53f14b0e6a --quote "<their words>"` and `cy grant resume g_04993b53f14b0e6a`
 
-```toml
-[plugins.k8s.config.roles.dagster-operator]
-namespace = "dagster"
-rules = [
-  { api_groups = [""], resources = ["pods"], verbs = ["get", "list", "watch", "create", "delete"] },
-  { api_groups = [""], resources = ["pods/log"], verbs = ["get"] },
-  { api_groups = [""], resources = ["pods/portforward"], verbs = ["create"] },
-  { api_groups = [""], resources = ["services"], verbs = ["get"] },
-  { api_groups = ["batch"], resources = ["jobs"], verbs = ["get", "list", "watch", "create", "delete"] },
-]
+$ cy approve g_04993b53f14b0e6a --quote "yes 9YXUG7"
+$ cy grant resume g_04993b53f14b0e6a
+grant g_04993b53f14b0e6a: active
 ```
 
-The manifest then adds an `agent-dagster-operator` service account and a `Role` with exactly those rules; import and `cy k8s check` mint a short token for every role and refuse anything the cluster says it can do beyond its declaration.
-The checked namespaces are the role's, the minter's, `kube-system` and `default` (rules from cluster-wide bindings show up in each); a RoleBinding in any other namespace is not seen, so keep other namespaces' bindings away from these service accounts.
-`cy k8s kubeconfig <cluster> --role dagster-operator --out <file>` is decided as `k8s:<cluster>#dagster-operator` (`strong` until an owner rule says otherwise), re-checks the freshly minted token the same way before writing the file, and records `k8s.role.mint` in audit.
-Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`/`bind`/`impersonate` or `kube-system`.
-A role that can create pods can still start a pod that mounts any Secret or runs as any service account of its namespace, so give such a role a namespace that holds nothing else it should not reach.
+Next: [secrets for agents](docs/guide.md#agent-secrets), [policy rules](docs/guide.md#grants), [Linux boxes](docs/guide.md#linux-boxes-and-remote-boxes) and the [`cy axi` agent interface](docs/guide.md#agent-interface-cy-axi).
+
+## When to use it
+
+| Where your agents run | What cylinder gives you |
+|---|---|
+| **Your own Mac**, agents running as you | Scoped, short-lived GitHub tokens, approval levels, encrypted secrets, attribution and an audit log. Separation is advisory: a same-user process can read cylinder's state, and `cy doctor` says `separation: none`. Secrets in the Keychain root, handed only to programs bound by code hash, are the exception. |
+| **A NixOS box** with the bundled module | Real separation: cylinder's state belongs to a `cylinder` user behind one privileged entry point, `cy-priv`, and agent jobs run as a separate worker user that is never an orchestrator: it cannot request or approve grants, or end other jobs' grants. `cy run` does not deliver secrets on such a box yet. |
+| **Other Linux** | The same as a Mac: one user, advisory separation (`separation: unknown`). |
+| **Remote boxes** | Set them up from your machine over SSH: each box gets its own App, age key and SSH keys, and the setup requests you send it must be signed with your owner key. |
+| **Agents outside CI** | Long-running or interactive agents on machines you control, which CI's own short-lived tokens do not cover. |
+
+You do not need cylinder:
+
+- in GitHub Actions, where the workflow's `GITHUB_TOKEN` and OIDC already give scoped, short-lived credentials;
+- when your agents only read public code and use no secrets;
+- to contain an agent you consider hostile on a Mac: use a separate user account or a VM;
+- for a team's shared secrets: cylinder serves one owner and the boxes that owner runs.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`); `cy grant list\|show\|resume\|end` manage it. |
+| `cy approve <grant> [--quote "…"]` | Approve a pending grant: `--quote` with the owner's words for `word`, the passphrase at a terminal for `strong`. |
+| `cy run --grant <grant> [--end-on-exit] -- <cmd>` | Run a command in the grant's workspace: credential helper, `gh` shim, secret files. |
+| `cy bind add\|remove\|list`, `cy exec <owner/repo> <binding>` | Bind secret keys to one program by cdhash, then run it and hand it the secrets on a pipe (macOS). |
+| `cy keychain migrate\|trust\|status` | Move the box's age identity and owner key into a Keychain item only this `cy` can read; re-trust after a `cy` update. |
+| `cy secret init\|owner-key init\|set\|allow\|list\|verify`, `cy box identity\|add\|remove` | Manage sops-encrypted agent secrets, their signed manifest and which boxes can decrypt them. |
+| `cy doctor [--offline]`, `cy gc` | Report health (journal, audit chain, GitHub, plugins, separation); undo what crashed or expired. |
+| `cy github setup\|login\|import\|rotate\|status` | The box's GitHub App and user login. |
+| `cy policy status\|check\|accept` | Inspect and accept a project's own `.cylinder/` policy. |
+| `cy k8s`, `cy ssh-keys`, `cy plugin` | Kubernetes kubeconfigs, the box's SSH keys, plugins. |
+| `cy axi` | An interface for agents, installed as a plugin: a home view of grants, approvals and health, with next steps ([guide](docs/guide.md#agent-interface-cy-axi)). |
+
+Every command takes `--json`.
+Exit codes: `0` done, `1` error, `2` usage, `3` waiting for approval, `4` denied.
+
+## Security model and limits
+
+cylinder narrows what each agent job can reach and keeps a record of it.
+What it protects, on every platform:
+
+- A job gets tokens only for the repositories its grant covers; the helper and the shim refuse the rest.
+- Secrets come only from the default branch, only when your signature covers their exact ciphertext, and only the keys a grant names. Values never appear in argv, the workspace `env` file, audit records or `cy` output.
+- Root material (the App key, tokens, the passphrase hash) is kept in `0600` files that `cy` will not read through a symlink, and nothing prints it.
+- Every grant, approval, token mint and secret delivery is in the audit log.
+
+What it does not protect today:
+
+- **On macOS, and on Linux without the NixOS module, agents run as the same user as cylinder.** Tiers, role checks and audit are advisory: a same-user process can read the root store or forge the passphrase hash. Secrets in the Keychain root are the exception, but a same-user program can still delete or replace that item.
+- **A job can read its own grant's token.** The credential helper answers anyone inside the workspace. In `user` mode that token is your user token for the box's App: valid for up to 8 hours on every repository the App is installed on and you can reach, and ending a grant cannot revoke it. Use `app-bot` mode when a job must hold no more than its repositories.
+- **`word` trusts the relay.** Against a compromised orchestrator `word` is the same as `auto`; use `strong` for what an orchestrator must not approve alone.
+- **Jobs on a NixOS box share one worker user**, so a job can read another grant's lease and act under it.
+- **Plugins run with your user's rights.** Installs are pinned by content hash and run no plugin code, but there is no sandbox.
+- **Signed manifests can be rolled back.** An older manifest with its older ciphertext, both genuinely signed by you, is still accepted. Protect the default branch.
+- **On macOS, delivered secret files sit on disk** under `$TMPDIR` until the job exits; after a crash they stay until the grant's next `cy run` or until its workspace is removed.
+- **Policy and secrets come from the default branch as last fetched** when the remote cannot be reached.
+
+The full threat model, and how to report a vulnerability privately, is in [SECURITY.md](SECURITY.md).
+
+## Roadmap
+
+In progress:
+
+- A signing script for cargo builds on macOS, and refusing the Keychain commands on an unhardened `cy`.
+- Refusing rolled-back secrets manifests, and refusing `cy exec` on a stale default branch.
+- `cy gc` removing secret files a killed `cy run` left behind.
+
+Planned:
+
+- `cy` setup for Linux without NixOS (users, sudo rules, config).
+- Isolating agent jobs from each other on Linux, and routing the remaining state-changing commands through `cy-priv`.
+- The Keychain root by default on macOS, so a fresh box never keeps its keys in a plain file.
+- Real agent separation and a tamper-proof Keychain item on macOS.
+- Keeping delivered secret files off disk on macOS.
+- Per-program secret binding on Linux, and allowing only approved code to start a bound program.
+- A plugin sandbox.
+- Approvals in a UI pop-up instead of the terminal, and `cy axi request` / `cy axi audit` for agents.
+- A central audit server across boxes.
 
 ## Development
 
@@ -255,16 +283,11 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) and plugin-source fixtures on 127.0.0.1 and real plugins, and need `git`, `openssl`, `ssh-keygen`, `sops` 3.10 or newer, `bun` and `python3` on `PATH`; no test needs the internet.
-After changing the protocol types or the SDKs, `CYLINDER_REGENERATE=1 cargo test -p cylinder-plugin-sdk --test generated` rewrites the generated SDK constants and the samples' vendored SDK copies.
-Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`; see `AGENTS.md`.
-
-## Security
-
-What cylinder protects, what it does not, and how to report a vulnerability: [SECURITY.md](SECURITY.md).
+The tests run a fake GitHub on 127.0.0.1 and need `git`, `openssl`, `ssh-keygen`, `sops` 3.10 or newer, `bun` and `python3` on `PATH`; none needs the internet.
+`nix build` builds and tests the package with the pinned toolchain.
+Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/` (see [AGENTS.md](AGENTS.md)); the [guide](docs/guide.md#development) has the details.
 
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in cylinder by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
-`plugins/axi/src/toon.rs` is a port of the TOON reference encoder and keeps its MIT notice in `plugins/axi/LICENSE-toon`.
