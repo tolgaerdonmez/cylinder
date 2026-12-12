@@ -2,7 +2,7 @@
 
 cylinder (`cy`) hands AI agents scoped GitHub tokens, secrets, Kubernetes credentials and SSH keys, so a person does not approve every password-manager prompt by hand.
 This document says what it defends against, what it does not, and how to report a vulnerability.
-The README's "Limits that are true today" list is a shorter, partial version; this file is the full one.
+The README's "Security model and limits" section is a shorter, partial version; this file is the full one.
 
 ## Reporting a vulnerability
 
