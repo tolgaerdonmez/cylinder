@@ -6,6 +6,7 @@ What cylinder protects and what it does not is in [SECURITY.md](../SECURITY.md).
 - [Set up a box](#set-up-a-box)
 - [Grants](#grants)
 - [Agent secrets](#agent-secrets)
+- [The Keychain on macOS](#the-keychain-on-macos)
 - [Programs bound to secrets](#programs-bound-to-secrets)
 - [Project policy](#project-policy)
 - [Linux boxes and remote boxes](#linux-boxes-and-remote-boxes)
@@ -64,7 +65,7 @@ In the default `user` mode the work shows on GitHub as the developer with the bo
 
 In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation; the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
 
-Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
+Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs an owner factor: on a Mac whose owner key is in the Keychain, Touch ID or the account password at the macOS prompt `cy approve g_…` shows; elsewhere the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
 
 Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)):
@@ -72,7 +73,7 @@ Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)
 - A job can read its own grant's GitHub token in plain text: `cy git-credential get` answers anyone inside the workspace for the granted repositories. In `user` mode that token is the box's user token: it works on every repository the box App is installed on and the developer can reach, not only the granted ones, and only the helper and the shim enforce the grant's repositories. Use `app-bot` mode when a job must not hold more than its repositories.
 - Separation on Linux needs the NixOS module (`cy-priv`, see [Linux boxes](#linux-boxes-and-remote-boxes)). Without it agents run as the same user as cylinder, as on macOS, and `cy doctor` says `separation: unknown`.
 - Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, the last fetched commit is used.
-- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store or forge the passphrase hash. Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
+- On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store, forge the passphrase hash or write the journal (so the Touch ID prompt guards what `cy` does, not cylinder's state). Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
 - Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 - Plugins run fully trusted, with the owner's user rights; there is no sandbox. Installs are pinned by content hash and run no plugin code, but an installed plugin can do anything the user can.
@@ -83,7 +84,7 @@ Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` 
 
 ## Agent secrets
 
-Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the owner's and each box's age recipient, and which boxes each secret file is encrypted to), a generated `.sops.yaml`, sops files in `secrets/` and a manifest signed with the owner's passphrase-sealed key (`cy secret owner-key init`; its public key goes into `[plugins.secrets-sops.config] owner_key` on every box).
+Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the owner's and each box's age recipient, and which boxes each secret file is encrypted to), a generated `.sops.yaml`, sops files in `secrets/` and a manifest signed with the owner key: on a Mac kept in the Keychain and used only after a Touch ID prompt (`cy keychain init`), elsewhere sealed with a passphrase (`cy secret owner-key init`). Its public key goes into `[plugins.secrets-sops.config] owner_key` on every box.
 `cy` reads a secret only from the default branch and only when the signed manifest covers its exact ciphertext; a job gets just the keys its `secret:<owner>/<repo>/<file>/<key>#read` capabilities name.
 
 `cy run` hands a grant's keys to its command: each as a `0400` file `$CYLINDER_SECRETS_DIR/<owner>/<repo>/<file>/<key>`, or as the variable the profile names in `secret_env`.
@@ -102,15 +103,38 @@ cy grant deploy-1 --profile deploy          # no repository: no GitHub App neede
 cy run --grant g_… --end-on-exit -- ./deploy.sh
 ```
 
+## The Keychain on macOS
+
+On a Mac the box's age identity and the owner signing key live in one Keychain item whose access list trusts only the current `cy` (by its code hash), and owner actions are confirmed in person instead of with a passphrase.
+
+```sh
+cy keychain init                          # fresh Mac: both keys created in the item; prints owner_key
+cy keychain migrate --owner-key           # Mac set up with files: moves age.key and the sealed owner key in (asks its passphrase once)
+cy keychain status                        # root, owner key (keychain/file/none), owner factor (presence/passphrase)
+cy keychain trust                         # after each cy update: one Keychain prompt (owner, on a terminal)
+```
+
+On such a box `cy approve` for a `strong` grant, `cy policy accept`, `cy ssh-keys register` and every use of the owner key (`cy secret set|allow`, `cy box add|remove`, `cy bind add|remove`, requests to remote boxes) show a LocalAuthentication prompt, `"cy" is trying to <action>`, that the owner confirms with Touch ID or the account password; the audit records the factor `macos-presence`.
+Without a GUI session, with `CYLINDER_NO_TTY` set, or after two minutes without an answer, nothing happens: approvals stay pending (exit 3) and owner writes change nothing. `--passphrase-file` is refused there.
+`cy keychain migrate` without `--owner-key` keeps a box on its passphrase, and nothing switches by itself; `cy doctor` reports the owner factor and, on a passphrase Mac, the command that moves it.
+A Mac that moved can still run `cy passphrase set`: the hash is then only sent to remote boxes it sets up, which keep the passphrase.
+
+What it does and does not do:
+
+- No other program can read or copy the keys, and no program can answer the prompt for the owner.
+- The check runs in `cy`'s own code (a file-based keychain item cannot demand Touch ID itself, and an ad-hoc signed `cy` cannot use the data-protection keychain), so it holds only for the hardened Nix build.
+- It is not agent separation: a same-user program can still write cylinder's journal, delete or replace the Keychain item, or run `cy` so that a prompt appears for something the owner did not start. Read the prompt before confirming it.
+- The owner key never leaves the item, so it has no backup: if the item is lost, create a new owner key and sign each project's manifest again.
+
 ## Programs bound to secrets
 
 On macOS some keys can be given to exactly one program, by the hash of its code (cdhash): a changed build or any other program gets nothing, and the grant path refuses those keys.
-This rests on three things together: the box's age identity and the owner key live in a Keychain item only the current `cy` can read (`cy keychain migrate`), `cy` starts the program itself and checks the running process before handing secrets over a pipe (`cy exec`), and both programs are signed with the hardened runtime (the nix build signs `cy`).
+This rests on three things together: the box's age identity and the owner key live in a Keychain item only the current `cy` can read ([the Keychain on macOS](#the-keychain-on-macos)), `cy` starts the program itself and checks the running process before handing secrets over a pipe (`cy exec`), and both programs are signed with the hardened runtime (the nix build signs `cy`).
 
 ```sh
-cy keychain migrate                       # once per box, on a terminal (owner)
+cy keychain init                          # once per box (or cy keychain migrate on an existing one)
 cy bind add portal-login --program ./result/bin/portal-login-helper \
-  --secret portal-login/username --secret portal-login/password   # shows the signature, asks the passphrase
+  --secret portal-login/username --secret portal-login/password   # shows the signature, then Touch ID
 git commit -am "bind portal-login" && git push
 cy exec acme/app portal-login                # the helper reads {"<file>/<key>": "<value>"} on fd 3
 cy keychain trust                         # after each cy update: one Keychain prompt (owner)
@@ -124,7 +148,7 @@ Debugger attach is left to macOS (both programs are hardened without `get-task-a
 
 ## Project policy
 
-A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs the owner's passphrase at a terminal).
+A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs Touch ID on a Mac whose owner key is in the Keychain, else the owner's passphrase at a terminal).
 
 ## Linux boxes and remote boxes
 
@@ -167,7 +191,7 @@ cy github rotate --box devbox --key ~/Downloads/ada-devbox.*.private-key.pem   #
 cy box remove devbox                                # recipient out of every file, its grants ended, its App listed for deletion
 ```
 
-Each of these is signed with the owner key (your passphrase), checked by the box against `ownerKey`, and accepted once within ten minutes; nothing of the App key or token is written on your machine.
+Each of these is signed with the owner key (Touch ID on a Mac whose owner key is in the Keychain, else your passphrase), checked by the box against `ownerKey`, and accepted once within ten minutes; nothing of the App key or token is written on your machine.
 Each box grants, renews and ends on its own.
 The VM test `nix build .#checks.x86_64-linux.linux-priv` checks the module on a Linux builder.
 

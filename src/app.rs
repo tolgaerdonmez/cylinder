@@ -10,6 +10,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::config::Config;
 use crate::github::GithubConfig;
 use crate::output::{CyError, CyResult};
+use crate::presence::{Presence, SystemPresence};
 use crate::privileged::client::{self, Client};
 use crate::rootstore::RootStore;
 use crate::state;
@@ -22,6 +23,8 @@ pub struct App {
     pub config: Config,
     /// The clock.
     pub clock: Arc<dyn Clock>,
+    /// How the owner confirms owner-only actions in person on a Mac with the Keychain owner key.
+    pub presence: Arc<dyn Presence>,
     journal: OnceLock<Arc<Journal>>,
     client: Option<Client>,
 }
@@ -76,9 +79,17 @@ impl App {
             state_dir: std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf()),
             config: Config::load(config_dir)?,
             clock,
+            presence: Arc::new(SystemPresence),
             journal: OnceLock::new(),
             client: None,
         })
+    }
+
+    /// The same context with another presence check (tests put a fixed answer here).
+    #[must_use]
+    pub fn with_presence(mut self, presence: Arc<dyn Presence>) -> Self {
+        self.presence = presence;
+        self
     }
 
     /// The context of `cy` on a privileged box: the config from `/etc/cylinder`, the state only

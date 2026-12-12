@@ -385,16 +385,21 @@ async fn ssh_keys_on(
         .decide(&host.ctx(), &name.register_capability())
         .await;
     decision.verdict = sshkeys::register_verdict(decision.verdict);
-    let hint = "registering keys on GitHub is `strong`: it needs the owner's passphrase at a \
-                terminal (`cy passphrase set` once, then `cy ssh-keys register` at a terminal)";
+    let passphrase_hint = "it needs the owner's passphrase at a terminal (`cy passphrase set` \
+                           once, then `cy ssh-keys register` at a terminal)";
+    let hint = |text: String| format!("registering keys on GitHub is `strong`: {text}");
     if decision.verdict != Verdict::Strong {
-        return Ok(pending(&decision, hint));
+        return Ok(pending(&decision, &hint(passphrase_hint.to_owned())));
     }
-    let Some(passphrase) = approve::read_tty_passphrase("cylinder owner passphrase: ")? else {
-        return Ok(pending(&decision, hint));
+    let factor = match approve::owner_factor(
+        app,
+        &format!("register the SSH keys of box {} on GitHub", name.as_str()),
+    )? {
+        approve::OwnerAnswer::Factor(f) => f,
+        answer => return Ok(pending(&decision, &hint(answer.hint(passphrase_hint)))),
     };
     let approval = Approval {
-        factor: Some(approve::passphrase_factor(app, &passphrase)?),
+        factor: Some(factor),
         quote: None,
     };
     let journal = app.journal()?;

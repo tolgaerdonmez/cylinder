@@ -619,7 +619,7 @@ fn a_swapped_item_never_receives_the_root() {
     std::fs::create_dir_all(&state).unwrap();
     // The ed25519 base point: a valid public key, nothing signs with it here.
     let owner = "5866666666666666666666666666666666666666666666666666666666666666";
-    let done = root::migrate(&state, Some(keychain.path.clone()), owner).unwrap();
+    let done = root::migrate(&state, Some(keychain.path.clone()), owner, None).unwrap();
     let State::Ready(mut loaded) = root::load(&state).unwrap() else {
         panic!("the migrated root does not load");
     };
@@ -737,7 +737,7 @@ fn migrate_never_adopts_a_planted_item() {
     let fresh = tmp.path().join("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
     plant(&fresh, &Identity::generate());
-    let err = root::migrate(&fresh, Some(keychain.path.clone()), owner)
+    let err = root::migrate(&fresh, Some(keychain.path.clone()), owner, None)
         .unwrap_err()
         .to_string();
     assert!(err.contains("never migrated"), "{err}");
@@ -753,7 +753,7 @@ fn migrate_never_adopts_a_planted_item() {
     std::fs::write(&key, identity.to_file().as_bytes()).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let account = plant(&state, &identity);
-    let done = root::migrate(&state, Some(keychain.path.clone()), owner).unwrap();
+    let done = root::migrate(&state, Some(keychain.path.clone()), owner, None).unwrap();
     assert_eq!(done.recipient, identity.recipient());
     assert!(!key.exists());
     let (ok, attrs) = run(

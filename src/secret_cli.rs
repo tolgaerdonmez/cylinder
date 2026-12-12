@@ -107,7 +107,8 @@ pub enum SecretCommand {
 /// `cy secret owner-key`.
 #[derive(Debug, Subcommand)]
 pub enum OwnerKeyCommand {
-    /// Create the owner signing key, sealed with a passphrase, and print its public key.
+    /// Create the owner signing key, sealed with a passphrase, and print its public key (Linux and
+    /// remote boxes; on a Mac `cy keychain init` keeps it in the Keychain instead).
     Init {
         /// Read the passphrase from the first line of this file instead of the terminal.
         #[arg(long)]
@@ -121,7 +122,8 @@ pub struct OwnerArgs {
     /// The checkout (default: the current directory).
     #[arg(long, default_value = ".")]
     pub(crate) repo_dir: PathBuf,
-    /// Read the owner passphrase from the first line of this file instead of the terminal.
+    /// Read the owner passphrase from the first line of this file instead of the terminal (not
+    /// on a Mac whose owner key is in the Keychain: it confirms with Touch ID instead).
     #[arg(long)]
     pub(crate) passphrase_file: Option<PathBuf>,
 }
@@ -134,13 +136,15 @@ pub(crate) fn config(owner: &crate::policy::Owner) -> Result<SecretsConfig, Erro
 }
 
 pub(crate) fn tools(app: &App, passphrase_file: Option<PathBuf>) -> Result<Tools, Error> {
-    Ok(Tools::new(
+    let mut tools = Tools::new(
         app.state_dir.clone(),
         config(&app.config.owner)?,
         PassphraseInput {
             file: passphrase_file,
         },
-    ))
+    );
+    tools.presence = app.presence.clone();
+    Ok(tools)
 }
 
 pub(crate) fn audit(
@@ -286,7 +290,7 @@ async fn box_add(
         (Some(r), None) => (r, None),
         (None, Some(host)) => {
             // The box makes its own identity (as `cylinder`) and answers with its recipient.
-            let key = tools.unseal()?;
+            let key = tools.unseal(&format!("sign a request to box {name}"))?;
             let host_rt = Host::start(app).await.map_err(|e| cy_error(&e))?;
             let answer = boxes::service(&host_rt).and_then(|b| {
                 boxes::send(app, &b, &key, name, host, Action::Receive(Box::default()))
@@ -353,7 +357,7 @@ async fn box_remove(app: &App, name: &str, owner: OwnerArgs, json: bool) -> Resu
     )?;
     let journal = app.journal().map_err(|e| cy_error(&e))?;
     if let Some(entry) = boxes::get(&journal, name).map_err(|e| cy_error(&e))? {
-        let key = tools.unseal()?;
+        let key = tools.unseal(&format!("sign a request to box {name}"))?;
         let host_rt = Host::start(app).await.map_err(|e| cy_error(&e))?;
         let ended = boxes::service(&host_rt).and_then(|b| {
             boxes::send(
