@@ -1,5 +1,7 @@
 //! Approvals (P-8, P-9): `word` by a relayed quote that contains the request's code, `strong` by
-//! the owner's passphrase read from `/dev/tty`.
+//! an owner factor: the owner's presence at a macOS prompt (Touch ID or the account password) on
+//! a Mac whose Keychain root holds the owner key, else the owner's passphrase read from
+//! `/dev/tty`.
 //!
 //! Against a compromised orchestrator `word` is equivalent to `auto`: whoever relays the quote
 //! could invent it. The code only binds a quote to one request.
@@ -13,8 +15,14 @@ use serde_json::json;
 use super::{KERNEL, State, get, result};
 use crate::app::App;
 use crate::kernel::{Approval, FactorRecord, Kernel, Requester, Verdict};
-use crate::output::{CyError, CyResult, EXIT_PENDING, Report};
+use crate::output::{CyError, CyResult, EXIT_PENDING, Outcome, Report};
+use crate::presence::{PresenceError, reason_text};
 use crate::redact::Secret;
+
+/// The factor recorded for a passphrase typed at a terminal.
+pub const PASSPHRASE_FACTOR: &str = "tty-passphrase";
+/// The factor recorded for the owner's presence at a macOS prompt.
+pub const PRESENCE_FACTOR: &str = "macos-presence";
 
 /// What the approver brings.
 pub enum Evidence {
@@ -70,7 +78,7 @@ pub fn read_tty_passphrase(prompt: &str) -> CyResult<Option<Secret>> {
 pub fn passphrase_factor(app: &App, passphrase: &Secret) -> CyResult<FactorRecord> {
     if app.rootstore().verify_passphrase(passphrase)? {
         Ok(FactorRecord {
-            factor: "tty-passphrase".to_owned(),
+            factor: PASSPHRASE_FACTOR.to_owned(),
             verified_at: app.clock.now_ms(),
         })
     } else {
@@ -78,6 +86,118 @@ pub fn passphrase_factor(app: &App, passphrase: &Secret) -> CyResult<FactorRecor
             "approval.wrong_passphrase",
             "the passphrase is wrong",
         ))
+    }
+}
+
+/// What asking the owner for a `strong` factor gave.
+pub enum OwnerAnswer {
+    /// The verified factor.
+    Factor(FactorRecord),
+    /// A passphrase box with no terminal to read it from.
+    NoTerminal,
+    /// A presence box where no prompt could be shown, and why.
+    NoPresence(String),
+}
+
+impl OwnerAnswer {
+    /// What the owner must do, for a pending report: `passphrase` is the passphrase box's text.
+    #[must_use]
+    pub fn hint(&self, passphrase: &str) -> String {
+        match self {
+            Self::NoPresence(why) => format!(
+                "it needs the owner at this Mac to confirm with Touch ID or the account password \
+                 ({why})"
+            ),
+            _ => passphrase.to_owned(),
+        }
+    }
+}
+
+/// Whether this box confirms owner-only actions with the owner's presence: its Keychain root
+/// holds the owner signing key. `cy-priv` and every other box use the passphrase.
+///
+/// # Errors
+///
+/// A malformed Keychain marker.
+pub fn uses_presence(app: &App) -> CyResult<bool> {
+    if app.is_privileged() {
+        return Ok(false);
+    }
+    crate::secrets::root::owner_in_keychain(&app.state_dir).map_err(crate::boxes::secret_error)
+}
+
+/// Asks the owner for a `strong` factor: the presence prompt with `reason` on a presence box,
+/// else the passphrase at the terminal.
+///
+/// # Errors
+///
+/// A wrong passphrase, the owner declined the prompt (`approval.not_confirmed`), or a
+/// terminal or marker error.
+pub fn owner_factor(app: &App, reason: &str) -> CyResult<OwnerAnswer> {
+    if uses_presence(app)? {
+        return match app.presence.confirm(reason) {
+            Ok(()) => Ok(OwnerAnswer::Factor(FactorRecord {
+                factor: PRESENCE_FACTOR.to_owned(),
+                verified_at: app.clock.now_ms(),
+            })),
+            Err(PresenceError::Declined(why)) => Err(CyError::new(
+                "approval.not_confirmed",
+                format!("the owner did not confirm ({why})"),
+            )),
+            Err(PresenceError::Unavailable(why)) => Ok(OwnerAnswer::NoPresence(why)),
+        };
+    }
+    match read_tty_passphrase("cylinder owner passphrase: ")? {
+        Some(passphrase) => passphrase_factor(app, &passphrase).map(OwnerAnswer::Factor),
+        None => Ok(OwnerAnswer::NoTerminal),
+    }
+}
+
+/// `cy approve <id>` without a quote: approves a pending `strong` grant with an owner factor,
+/// or leaves it pending (exit 3) when nobody can give one here.
+///
+/// # Errors
+///
+/// A grant that is not `strong` or not pending, a job approving, a wrong passphrase, or the
+/// owner declined the prompt.
+pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
+    if super::requester_from_env().0 == Requester::Job {
+        return Err(CyError::new("approval.job", "a job cannot approve grants"));
+    }
+    let g = get(&*app.journal()?, id)?;
+    if g.verdict != Verdict::Strong {
+        return Err(CyError::new(
+            "approval.quote_missing",
+            format!("grant `{id}` needs the owner's word: pass --quote with their answer"),
+        ));
+    }
+    if g.state != State::Pending {
+        return Err(CyError::new(
+            "approval.not_pending",
+            format!("grant `{id}` is {}", g.state.as_str()),
+        ));
+    }
+    let reason = format!("approve grant {id}: {}", reason_text(&g.summary, 300));
+    let pending = |reason: &str, text: String| {
+        Report::with(
+            Outcome::Pending,
+            json!({ "grant": id, "state": "pending", "needs": "strong", "reason": reason }),
+            text,
+        )
+    };
+    match owner_factor(app, &reason)? {
+        OwnerAnswer::Factor(factor) => approve(app, id, &Evidence::Factor(factor)),
+        OwnerAnswer::NoTerminal => Ok(pending(
+            "no terminal",
+            format!("grant {id} stays pending: a `strong` approval needs the owner at a terminal"),
+        )),
+        OwnerAnswer::NoPresence(why) => Ok(pending(
+            "no presence prompt",
+            format!(
+                "grant {id} stays pending: a `strong` approval needs the owner at this Mac to \
+                 confirm with Touch ID or the account password ({why})"
+            ),
+        )),
     }
 }
 

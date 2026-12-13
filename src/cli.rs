@@ -50,8 +50,9 @@ enum Command {
     },
     /// Request a grant, or manage one (`resume`, `end`, `list`, `show`).
     Grant(GrantArgs),
-    /// Approve a pending grant: `--quote` for `word`, the owner's passphrase at a terminal for
-    /// `strong`.
+    /// Approve a pending grant: `--quote` for `word`; for `strong`, the owner confirms with Touch
+    /// ID or the account password on a Mac whose owner key is in the Keychain, else types the
+    /// owner passphrase at a terminal.
     Approve {
         /// The grant.
         id: String,
@@ -59,7 +60,8 @@ enum Command {
         #[arg(long)]
         quote: Option<String>,
     },
-    /// Set the owner passphrase used for `strong` approvals (reads from the terminal).
+    /// Set the owner passphrase used for `strong` approvals on Linux and remote boxes (reads from
+    /// the terminal). A Mac whose owner key is in the Keychain uses Touch ID instead.
     Passphrase {
         #[command(subcommand)]
         action: PassphraseAction,
@@ -241,8 +243,9 @@ enum PolicyCommand {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// Accept the current default-branch content of a project's policy files (`strong`: the
-    /// owner's passphrase at a terminal).
+    /// Accept the current default-branch content of a project's policy files (`strong`: Touch ID
+    /// or the account password on a Mac whose owner key is in the Keychain, else the owner's
+    /// passphrase at a terminal).
     Accept {
         /// The project (`owner/repo`).
         project: String,
@@ -786,25 +789,11 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
 
 fn approve_command(app: &App, id: &str, quote: Option<String>) -> CyResult<Report> {
     let journal = app.journal()?;
-    let g = grant::get(&journal, id)?;
+    grant::get(&journal, id)?;
     if let Some(q) = quote {
         return approve::approve(app, id, &approve::Evidence::Quote(q));
     }
-    if g.verdict != crate::kernel::Verdict::Strong {
-        return Err(CyError::new(
-            "approval.quote_missing",
-            format!("grant `{id}` needs the owner's word: pass --quote with their answer"),
-        ));
-    }
-    let Some(passphrase) = approve::read_tty_passphrase("cylinder owner passphrase: ")? else {
-        return Ok(Report::with(
-            Outcome::Pending,
-            json!({ "grant": id, "state": "pending", "needs": "strong", "reason": "no terminal" }),
-            format!("grant {id} stays pending: a `strong` approval needs the owner at a terminal"),
-        ));
-    };
-    let factor = approve::passphrase_factor(app, &passphrase)?;
-    approve::approve(app, id, &approve::Evidence::Factor(factor))
+    approve::approve_strong(app, id)
 }
 
 fn passphrase_set(app: &App) -> CyResult<Report> {
@@ -821,6 +810,10 @@ fn passphrase_set(app: &App) -> CyResult<Report> {
         return Err(CyError::new("approval.weak", "use at least 8 characters"));
     }
     app.rootstore().set_passphrase(&first)?;
+    let note = approve::uses_presence(app)?.then_some(
+        "this Mac confirms owner actions with Touch ID or the account password; the passphrase is \
+         used only for remote boxes you set up from here",
+    );
     app.journal()?.store().write(|tx| {
         tx.audit(
             &cylinder_core::Cause::new(grant::KERNEL),
@@ -829,7 +822,13 @@ fn passphrase_set(app: &App) -> CyResult<Report> {
             &json!({}),
         )
     })?;
-    Ok(Report::ok(json!({ "set": true }), "owner passphrase set"))
+    Ok(Report::ok(
+        json!({ "set": true, "note": note }),
+        note.map_or_else(
+            || "owner passphrase set".to_owned(),
+            |n| format!("owner passphrase set\nnote: {n}"),
+        ),
+    ))
 }
 
 /// The remote box `cy github …` works for, with the owner key unsealed, or `None` for this box.
@@ -842,7 +841,11 @@ fn remote(
     let Some(host) = crate::boxes::remote_host(app, box_name, ssh)? else {
         return Ok(None);
     };
-    let key = crate::boxes::owner_key(app, passphrase_file)?;
+    let key = crate::boxes::owner_key(
+        app,
+        passphrase_file,
+        &format!("sign a request to box {box_name}"),
+    )?;
     Ok(Some(oauth::Remote { host, key }))
 }
 
@@ -1051,12 +1054,31 @@ fn doctor_report(
     if let Some(p) = &keychain.problem {
         warnings.push(format!("keychain root: {p}"));
     }
+    // On a Mac: how owner actions are confirmed, and how to stop needing a passphrase. Never
+    // switched here; the owner runs the command.
+    let mac = cfg!(target_os = "macos") && !app.is_privileged();
+    let owner_hint = (mac && keychain.owner_factor == "passphrase")
+        .then(|| match keychain.owner.as_str() {
+            "file" => Some(
+                "`cy keychain migrate --owner-key` moves the owner key into the Keychain; owner \
+                 actions are then confirmed with Touch ID or the account password instead of a \
+                 passphrase",
+            ),
+            "none" if keychain.root == "file" && !keychain.plain_file => Some(
+                "`cy keychain init` sets this Mac up with its keys in the Keychain and no \
+                 passphrase",
+            ),
+            _ => None,
+        })
+        .flatten();
     let app_info = app.rootstore().app().ok().flatten();
     let mut json = json!({
         "state_dir": app.state_dir,
         "healthy": healthy,
         "journal": report,
         "separation": separation,
+        "owner_factor": keychain.owner_factor,
+        "owner_hint": owner_hint,
         "keychain": keychain,
         "github": { "app": app_info, "online": github },
         "warnings": warnings,
@@ -1114,6 +1136,16 @@ fn doctor_report(
     refs("refused", &report.refused, &mut text);
     refs("failed", &report.failed, &mut text);
     let _ = writeln!(text, "separation: {separation}");
+    if mac {
+        let _ = writeln!(
+            text,
+            "owner: confirmed by {} (owner key: {})",
+            keychain.owner_factor, keychain.owner
+        );
+        if let Some(h) = owner_hint {
+            let _ = writeln!(text, "hint: {h}");
+        }
+    }
     if let Some(j) = &jobs {
         match &j.worker {
             Some(w) => {

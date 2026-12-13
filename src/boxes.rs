@@ -285,13 +285,33 @@ pub fn forget(journal: &Journal, name: &str, data: &serde_json::Value) -> CyResu
     Ok(())
 }
 
-/// The owner signing key, unsealed with the owner's passphrase (from `passphrase_file`, else the
-/// terminal).
+/// The owner signing key: from the Keychain root after the owner confirmed `purpose` in person
+/// when this machine keeps it there, else unsealed with the owner's passphrase (from
+/// `passphrase_file`, else the terminal).
 ///
 /// # Errors
 ///
-/// No key on this machine, no passphrase, or a wrong one.
-pub fn owner_key(app: &App, passphrase_file: Option<std::path::PathBuf>) -> CyResult<SigningKey> {
+/// No key on this machine, no passphrase, a wrong one, or the owner did not confirm.
+pub fn owner_key(
+    app: &App,
+    passphrase_file: Option<std::path::PathBuf>,
+    purpose: &str,
+) -> CyResult<SigningKey> {
+    if crate::secrets::root::owner_in_keychain(&app.state_dir).map_err(secret_error)? {
+        if passphrase_file.is_some() {
+            return Err(secret_error(crate::secrets::Error::Usage(
+                "this machine keeps the owner key in the Keychain and confirms it with Touch ID \
+                 or the account password; drop --passphrase-file"
+                    .to_owned(),
+            )));
+        }
+        return crate::secrets::root::owner_signing_confirmed(
+            &app.state_dir,
+            app.presence.as_ref(),
+            purpose,
+        )
+        .map_err(secret_error);
+    }
     let input = PassphraseInput {
         file: passphrase_file,
     };
