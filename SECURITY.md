@@ -78,7 +78,7 @@ Separating jobs from each other is not done yet.
 ### Secret files on disk on macOS
 
 macOS has no `tmpfs` for unprivileged users, so secret files delivered to a job sit on disk in the grant's workspace under `$TMPDIR`.
-They are removed when the job exits; after a crash or `kill -9` they stay on disk until the grant's next `cy run` or until its workspace is removed when the grant ends. Nothing removes them sooner, and `cy doctor` does not report them (#26).
+They are removed when the job exits; after a crash or `kill -9` they stay on disk until `cy gc` removes them, the grant's next `cy run`, or until its workspace is removed when the grant ends. `cy doctor` warns about them; nothing removes them automatically (#18).
 
 ### Plugins run with full authority
 

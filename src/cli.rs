@@ -15,6 +15,7 @@ use serde_json::json;
 use crate::app::App;
 use crate::bind_cli;
 use crate::commands;
+use crate::delivery;
 use crate::github::{Mode, oauth};
 use crate::grant::{self, NewGrant, approve};
 use crate::host::Host;
@@ -899,28 +900,42 @@ async fn github_command(app: &App, action: GithubAction) -> CyResult<Report> {
     }
 }
 
-/// The `cy gc` report.
+/// The `cy gc` report. Besides the journal's garbage collection, it removes the secrets
+/// directories no live `cy run` holds (left by a killed run).
 pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
     let m = maintenance.unwrap_or_default();
     let report = &m.gc;
-    let clean = report
-        .fibers
-        .iter()
-        .all(|f| f.missing.is_empty() && f.failed == 0 && f.refused == 0);
+    let secrets = delivery::sweep(&app.workspace_root(), |g| app.run_dir(g));
+    let clean = secrets.failed.is_empty()
+        && report
+            .fibers
+            .iter()
+            .all(|f| f.missing.is_empty() && f.failed == 0 && f.refused == 0);
     let json = json!({
         "state_dir": app.state_dir,
         "clean": clean,
         "gc": report,
         "reaped": m.reaped,
         "expired": m.expired,
+        "secrets": secrets,
     });
     let mut text = format!(
-        "gc: {} expired, {} resumed, {} recovered, {} reaped",
+        "gc: {} expired, {} resumed, {} recovered, {} reaped, {} secrets dir(s) removed",
         report.expired,
         report.resumed,
         report.recovered,
-        m.reaped.len()
+        m.reaped.len(),
+        secrets.removed.len()
     );
+    for f in &secrets.failed {
+        let _ = write!(
+            text,
+            "\n  {}: secrets dir {} not removed: {}",
+            f.grant,
+            f.path.display(),
+            f.error
+        );
+    }
     for f in &report.fibers {
         if !f.missing.is_empty() {
             let _ = write!(
@@ -1054,6 +1069,20 @@ fn doctor_report(
     if let Some(p) = &keychain.problem {
         warnings.push(format!("keychain root: {p}"));
     }
+    // Secrets directories a killed `cy run` left behind (on macOS they are on disk).
+    let leftover_secrets = delivery::leftovers(&app.workspace_root(), |g| app.run_dir(g));
+    if !leftover_secrets.is_empty() {
+        warnings.push(format!(
+            "{} secrets dir(s) left by a `cy run` that did not exit cleanly ({}); run `cy gc` to \
+             remove them",
+            leftover_secrets.len(),
+            leftover_secrets
+                .iter()
+                .map(|l| l.grant.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     // On a Mac: how owner actions are confirmed, and how to stop needing a passphrase. Never
     // switched here; the owner runs the command.
     let mac = cfg!(target_os = "macos") && !app.is_privileged();
@@ -1082,6 +1111,7 @@ fn doctor_report(
         "keychain": keychain,
         "github": { "app": app_info, "online": github },
         "warnings": warnings,
+        "leftover_secrets": leftover_secrets,
     });
     if let Some(j) = &jobs {
         json["jobs"] = json!(j.kind);
