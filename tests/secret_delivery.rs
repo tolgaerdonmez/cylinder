@@ -303,3 +303,78 @@ fn killed_wrapper_leaves_secrets_until_the_grant_ends() {
     assert_eq!(code, 0, "{out}{err}");
     assert!(!secrets.exists(), "ending the grant removes them");
 }
+
+#[test]
+fn gc_removes_secrets_a_killed_wrapper_left() {
+    let b = setup(DEPLOY);
+    let g = b.grant("deploy", 0)["grant"].as_str().unwrap().to_owned();
+    let secrets = b.ws.path().join(&g).join("secrets");
+    let (code, _, _) = b.cy(&[
+        "run",
+        "--grant",
+        &g,
+        "--",
+        "sh",
+        "-c",
+        "kill -9 $PPID; sleep 1",
+    ]);
+    assert_eq!(code, -1, "the wrapper was killed");
+    assert!(secrets.join("acme/app/agent/age-key").exists());
+
+    let doctor = |b: &Box| {
+        let (_, out, err) = b.cy(&["doctor", "--offline", "--json"]);
+        serde_json::from_str::<Value>(&out).unwrap_or_else(|e| panic!("{e}: {out}\n{err}"))
+    };
+    let v = doctor(&b);
+    assert_eq!(v["leftover_secrets"][0]["grant"], g.as_str(), "{v}");
+    assert!(
+        v["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("run `cy gc`")),
+        "{v}"
+    );
+    let (_, text, _) = b.cy(&["doctor", "--offline"]);
+    assert!(text.contains("run `cy gc` to remove them"), "{text}");
+    assert!(secrets.exists(), "doctor removes nothing");
+
+    let (code, out, err) = b.cy(&["gc", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["secrets"]["removed"][0]["grant"], g.as_str(), "{v}");
+    assert_eq!(v["clean"], true, "{v}");
+    assert!(!secrets.exists(), "gc removes them");
+    assert!(b.ws.path().join(&g).exists(), "the workspace stays");
+    assert_eq!(doctor(&b)["leftover_secrets"], serde_json::json!([]));
+
+    // The grant is still live: the next run delivers its secrets again.
+    let (code, out, err) = b.cy(&["run", "--grant", &g, "--", "sh", "-c", JOB]);
+    assert_eq!(code, 7, "{out}{err}");
+    assert_eq!(b.result("file"), FILE_VALUE);
+}
+
+#[test]
+fn gc_keeps_the_secrets_of_a_live_run() {
+    let b = setup(DEPLOY);
+    let g = b.grant("deploy", 0)["grant"].as_str().unwrap().to_owned();
+    let secrets = b.ws.path().join(&g).join("secrets");
+    let gc = b.results.path().join("gc.json");
+    // The job runs `cy gc` while its own run holds the secrets.
+    let script = format!(
+        "\"$CY\" gc --json > {}; test -e \"$CYLINDER_SECRETS_DIR/acme/app/agent/age-key\"",
+        gc.display()
+    );
+    let out = b
+        .env
+        .cy()
+        .env("CYLINDER_WORKSPACE_DIR", b.ws.path())
+        .env("CY", env!("CARGO_BIN_EXE_cy"))
+        .args(["run", "--grant", &g, "--", "sh", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(&gc).unwrap()).unwrap();
+    assert_eq!(v["secrets"]["removed"], serde_json::json!([]), "{v}");
+    assert!(!secrets.exists(), "the run removes them itself");
+}

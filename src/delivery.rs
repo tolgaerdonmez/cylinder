@@ -3,8 +3,9 @@
 //! Each key goes either into a `0400` file `<owner>/<repo>/<file>/<key>` under a fresh `0700`
 //! directory `<workspace>/secrets` (named to the child by [`ENV_DIR`]), or into an environment
 //! variable the grant's profile names in `secret_env`. The directory lives while the command runs:
-//! [`Dir`] removes it when dropped, `cy run` wipes a stale one first, and the grant's workspace
-//! removal takes it with it when the grant ends. On Linux it must be on `tmpfs` or `ramfs`.
+//! [`Dir`] removes it when dropped, `cy run` wipes a stale one first, `cy gc` removes every one
+//! no live `cy run` holds ([`sweep`]), and the grant's workspace removal takes it with it when
+//! the grant ends. On Linux it must be on `tmpfs` or `ramfs`; on macOS it is on disk.
 //!
 //! Values only travel from [`crate::secrets::Value`] into those files and the child's
 //! environment; nothing here formats a value into a message.
@@ -13,6 +14,8 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+
+use serde::Serialize;
 
 use crate::fsutil;
 use crate::kernel::Capability;
@@ -140,6 +143,121 @@ pub fn wipe(workspace: &Path) -> CyResult<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(io(&path)(e)),
     }
+}
+
+/// A secrets directory that no live `cy run` holds: the run that delivered it was killed before
+/// it could remove it (on macOS, where it is on disk, it stays there until `cy gc`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Leftover {
+    /// The grant whose workspace holds it.
+    pub grant: String,
+    /// The directory.
+    pub path: PathBuf,
+}
+
+/// A leftover secrets directory `cy gc` could not remove, with the reason.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotRemoved {
+    /// The grant whose workspace holds it.
+    pub grant: String,
+    /// The directory.
+    pub path: PathBuf,
+    /// Why it stays.
+    pub error: String,
+}
+
+/// What [`sweep`] did.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Swept {
+    /// The leftover directories removed.
+    pub removed: Vec<Leftover>,
+    /// The ones that stay.
+    pub failed: Vec<NotRemoved>,
+}
+
+/// What a grant's run lock says about the `cy run` that may hold its secrets directory.
+enum Run {
+    /// A `cy run` holds the lock: its directory is in use.
+    Live,
+    /// Nobody holds it; the lock, when it exists, is now held by this process.
+    Gone(Option<std::fs::File>),
+    /// The lock cannot be probed.
+    Unknown(std::io::Error),
+}
+
+/// Probes the existing run lock read only, never creating it (as the grant backstop does): a
+/// missing lock has no holder. `cy run` takes the lock before it creates the directory.
+fn probe(lock: &Path) -> Run {
+    match fsutil::try_lock_existing(lock) {
+        Ok(Some(held)) => Run::Gone(Some(held)),
+        Ok(None) => Run::Live,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Run::Gone(None),
+        Err(e) => Run::Unknown(e),
+    }
+}
+
+/// Every `<root>/<grant>/secrets` that is a directory itself (a link is never followed), sorted.
+fn candidates(root: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let grant = entry.file_name().to_str()?.to_owned();
+            let path = entry.path().join(DIR);
+            std::fs::symlink_metadata(&path)
+                .is_ok_and(|m| m.is_dir())
+                .then_some((grant, path))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The secrets directories under the workspace `root` that no live `cy run` holds: the run lock
+/// of each one's grant (in `run_dir(grant)`) is free or missing. A lock that cannot be probed is
+/// left out. Never removes anything.
+#[must_use]
+pub fn leftovers(root: &Path, run_dir: impl Fn(&str) -> PathBuf) -> Vec<Leftover> {
+    candidates(root)
+        .into_iter()
+        .filter(|(grant, _)| matches!(probe(&run_dir(grant).join("lock")), Run::Gone(_)))
+        .map(|(grant, path)| Leftover { grant, path })
+        .collect()
+}
+
+/// Removes the [`leftovers`] under the workspace `root`, each while holding its grant's run lock,
+/// so a `cy run` starting meanwhile gets `run.busy` instead of losing its files. A directory a
+/// live `cy run` holds is never touched.
+#[must_use]
+pub fn sweep(root: &Path, run_dir: impl Fn(&str) -> PathBuf) -> Swept {
+    let mut out = Swept::default();
+    for (grant, path) in candidates(root) {
+        let lock = run_dir(&grant).join("lock");
+        let _held = match probe(&lock) {
+            Run::Live => continue,
+            Run::Gone(held) => held,
+            Run::Unknown(e) => {
+                out.failed.push(NotRemoved {
+                    grant,
+                    path,
+                    error: format!("cannot probe the run lock {}: {e}", lock.display()),
+                });
+                continue;
+            }
+        };
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => out.removed.push(Leftover { grant, path }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => out.failed.push(NotRemoved {
+                grant,
+                path,
+                error: e.to_string(),
+            }),
+        }
+    }
+    out
 }
 
 /// A grant's secrets directory for one run; removed, with every file in it, when dropped.
@@ -306,6 +424,81 @@ mod tests {
                 .unwrap_err()
                 .contains("reserved")
         );
+    }
+
+    /// A workspace root with secrets directories for grants `live` (its run lock held by
+    /// `_live`), `dead` (lock free), `gone` (no lock) and `link` (a link, never followed),
+    /// and a workspace without secrets.
+    fn workspaces() -> (tempfile::TempDir, tempfile::TempDir, std::fs::File) {
+        let root = tempfile::tempdir().unwrap();
+        let runs = tempfile::tempdir().unwrap();
+        for g in ["live", "dead", "gone"] {
+            let key = root.path().join(g).join(DIR).join("acme/app/agent/key");
+            std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+            std::fs::write(&key, b"value").unwrap();
+        }
+        std::fs::create_dir_all(root.path().join("plain")).unwrap();
+        let elsewhere = root.path().join("dead").join("keep");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(root.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, root.path().join("link").join(DIR)).unwrap();
+        for g in ["live", "dead", "link"] {
+            std::fs::create_dir_all(runs.path().join(g)).unwrap();
+            std::fs::write(runs.path().join(g).join("lock"), b"").unwrap();
+        }
+        let live = fsutil::try_lock_existing(&runs.path().join("live/lock"))
+            .unwrap()
+            .unwrap();
+        (root, runs, live)
+    }
+
+    #[test]
+    fn leftovers_are_the_dirs_no_live_run_holds() {
+        let (root, runs, _live) = workspaces();
+        let run_dir = |g: &str| runs.path().join(g);
+        let found = leftovers(root.path(), run_dir);
+        let grants: Vec<&str> = found.iter().map(|l| l.grant.as_str()).collect();
+        assert_eq!(grants, ["dead", "gone"]);
+        assert_eq!(found[0].path, root.path().join("dead").join(DIR));
+        assert!(
+            root.path().join("dead").join(DIR).exists(),
+            "listing removes nothing"
+        );
+    }
+
+    #[test]
+    fn sweep_removes_only_leftovers() {
+        let (root, runs, live) = workspaces();
+        let run_dir = |g: &str| runs.path().join(g);
+        let swept = sweep(root.path(), run_dir);
+        let removed: Vec<&str> = swept.removed.iter().map(|l| l.grant.as_str()).collect();
+        assert_eq!(removed, ["dead", "gone"]);
+        assert!(swept.failed.is_empty(), "{:?}", swept.failed);
+        assert!(!root.path().join("dead").join(DIR).exists());
+        assert!(!root.path().join("gone").join(DIR).exists());
+        assert!(
+            root.path()
+                .join("live")
+                .join(DIR)
+                .join("acme/app/agent/key")
+                .exists(),
+            "a live run keeps its files"
+        );
+        assert!(
+            root.path().join("dead/keep").exists(),
+            "a link is never followed"
+        );
+        assert!(root.path().join("link").join(DIR).exists());
+        assert!(
+            fsutil::try_lock_existing(&runs.path().join("dead/lock"))
+                .unwrap()
+                .is_some(),
+            "the lock is released"
+        );
+        drop(live);
+        let again = sweep(root.path(), run_dir);
+        assert_eq!(again.removed.len(), 1, "the run has exited");
+        assert_eq!(leftovers(root.path(), run_dir), Vec::<Leftover>::new());
     }
 
     #[test]

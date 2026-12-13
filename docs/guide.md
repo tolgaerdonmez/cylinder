@@ -78,7 +78,7 @@ Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 - Plugins run fully trusted, with the owner's user rights; there is no sandbox. Installs are pinned by content hash and run no plugin code, but an installed plugin can do anything the user can.
 - Signed secrets manifests are not yet protected against rollback: an older manifest with its older ciphertext, both genuinely signed by the owner, is still accepted (for example to restore a revoked binding or an old secret). Protect the default branch.
-- On macOS, secret files delivered to a job sit on disk under `$TMPDIR` (Linux requires `tmpfs`). They are removed when the job exits; after a crash or `kill -9` they stay until the grant's next `cy run` or until its workspace is removed.
+- On macOS, secret files delivered to a job sit on disk under `$TMPDIR` (Linux requires `tmpfs`). They are removed when the job exits; after a crash or `kill -9` they stay until `cy gc` removes them (`cy doctor` warns about them), the grant's next `cy run`, or until its workspace is removed.
 
 Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` ends the grant when the worker exits, and a killed wrapper is noticed by the next `cy gc` (run it at boot) or any other non-hot `cy` command.
 
@@ -89,6 +89,7 @@ Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the own
 
 `cy run` hands a grant's keys to its command: each as a `0400` file `$CYLINDER_SECRETS_DIR/<owner>/<repo>/<file>/<key>`, or as the variable the profile names in `secret_env`.
 The directory is in the grant's workspace (on Linux it must be on `tmpfs`, as the default `$XDG_RUNTIME_DIR/cylinder` is), is created fresh for each run and removed when the command exits, and goes with the workspace when the grant ends.
+If `cy run` is killed, the directory stays: `cy doctor` warns about it and `cy gc` removes it (it never touches one a live `cy run` still holds).
 Values never appear in argv, the workspace `env` file, audit or `cy` output; audit records which keys went where (`grant.secrets.delivered`).
 Files under `agent/` are `auto` for the orchestrator (`secret:*/*/agent/*#read`); other secrets need the owner's word.
 
