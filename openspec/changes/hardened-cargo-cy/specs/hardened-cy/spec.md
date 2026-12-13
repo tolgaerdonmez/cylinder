@@ -21,7 +21,7 @@ The repository SHALL provide `scripts/sign-macos.sh`, which builds `cy` with `ca
 - **THEN** it has printed the signed `cy`'s path and cdhash, and that `cy`'s `cy doctor` prints `cy: hardened (cdhash …)`
 
 ### Requirement: Unhardened cy refuses the Keychain, bind and exec commands
-On macOS, `cy keychain init`, `cy keychain migrate`, `cy keychain trust`, `cy bind add`, `cy bind remove` and `cy exec` SHALL check the running `cy`'s own code (valid, hardened runtime with `CS_HARD` and `CS_KILL`, no `get-task-allow`, not debugged, no entitlement that re-opens injection) and SHALL refuse with exit 1 before reading or writing the Keychain, the manifest or any secret when it fails. The message SHALL name the command, the running `cy`'s path, the reason and `scripts/sign-macos.sh`.
+On macOS, `cy keychain init|migrate|trust`, `cy bind add|remove` and `cy exec` SHALL check the running `cy`'s own code (valid, hardened runtime with `CS_HARD` and `CS_KILL`, no `get-task-allow`, not debugged, no entitlement that re-opens injection) and SHALL refuse with exit 1 before reading or writing the Keychain, the manifest or any secret when it fails. The message SHALL name the command, the running `cy`'s path, the reason and `scripts/sign-macos.sh`.
 
 #### Scenario: Cargo-linked cy
 - **WHEN** a `cy` as cargo links it runs `cy keychain init`, `cy keychain migrate`, `cy keychain trust`, `cy bind add`, `cy bind remove` or `cy exec`
