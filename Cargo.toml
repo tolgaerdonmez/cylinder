@@ -20,6 +20,7 @@ name = "cylinder"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license = "MIT OR Apache-2.0"
 description = "Scoped keys, secrets and permissions for AI agents"
 publish = false
 

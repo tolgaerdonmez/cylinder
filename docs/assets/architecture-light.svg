@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="640" viewBox="0 0 1000 640" role="img" aria-labelledby="title-light desc-light">
+<title id="title-light">How cylinder hands an agent a GitHub token</title>
+<desc id="desc-light">The orchestrator asks cy for a grant, the owner approves when the rules ask for it, the agent runs inside the grant, git asks cy's credential helper for a token, cy mints it from the box's GitHub App, and git pushes to the project repository; cy reads policy and owner-signed encrypted secrets from the repository's default branch.</desc>
+<defs><marker id="ah-light" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#cf222e"/></marker><marker id="am-light" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker></defs>
+<rect x="470" y="14" width="240" height="96" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="590" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle">Owner (you)</text>
+<text x="590" y="66" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#59636e" text-anchor="middle">rules in policy.toml</text>
+<text x="590" y="88" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#59636e" text-anchor="middle">passphrase · signing key</text>
+<rect x="200" y="150" width="530" height="474" rx="14" fill="none" stroke="#818b98" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="218" y="176" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#59636e">Box: your Mac or Linux machine</text>
+<rect x="225" y="200" width="215" height="82" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="332" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle">Orchestrator</text>
+<text x="332" y="252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">the agent or script</text>
+<text x="332" y="270" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">that hands out work</text>
+<rect x="490" y="200" width="215" height="270" rx="10" fill="#fff1f0" stroke="#cf222e" stroke-width="2"/>
+<text x="597" y="232" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="20" font-weight="700" fill="#1f2328" text-anchor="middle">cy</text>
+<text x="597" y="262" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">kernel: auto · word ·</text>
+<text x="597" y="286" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">strong · deny</text>
+<text x="597" y="310" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">github-app plugin</text>
+<text x="597" y="334" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">secrets-sops plugin</text>
+<text x="597" y="358" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">credential helper</text>
+<text x="597" y="382" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">gh shim</text>
+<text x="597" y="406" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">journal · audit log</text>
+<rect x="225" y="330" width="215" height="270" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="332" y="360" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle">Agent job</text>
+<text x="332" y="380" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">inside the grant’s workspace</text>
+<rect x="245" y="398" width="175" height="34" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="332" y="420" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">git push</text>
+<rect x="245" y="442" width="175" height="34" rx="6" fill="#ffffff" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="332" y="464" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="400" fill="#1f2328" text-anchor="middle">gh pr create</text>
+<text x="332" y="502" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">0400 secret files</text>
+<text x="332" y="522" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">no GH_TOKEN in env</text>
+<text x="332" y="552" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">exit: grant ends,</text>
+<text x="332" y="572" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">workspace wiped, audited</text>
+<rect x="770" y="200" width="210" height="92" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="875" y="230" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle">GitHub App</text>
+<text x="875" y="252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">one per box</text>
+<text x="875" y="272" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">installed on chosen repos</text>
+<rect x="770" y="370" width="210" height="230" rx="10" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
+<text x="875" y="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#1f2328" text-anchor="middle">Project repository</text>
+<text x="875" y="420" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">default branch</text>
+<text x="788" y="450" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328">.cylinder/</text>
+<text x="800" y="472" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#59636e">policy.toml</text>
+<text x="800" y="494" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#59636e">recipients.toml</text>
+<text x="800" y="516" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#59636e">secrets/*.sops.json</text>
+<text x="800" y="538" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#59636e">secrets.manifest + .sig</text>
+<text x="875" y="580" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#59636e" text-anchor="middle">encrypted, signed by you</text>
+<path d="M440,236 L486,236" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#ah-light)"/>
+<circle cx="463" cy="218" r="11" fill="#cf222e"/><text x="463" y="222.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<path d="M590,110 L590,196" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#ah-light)"/>
+<circle cx="608" cy="130" r="11" fill="#cf222e"/><text x="608" y="134.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<text x="626" y="127" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e">approve, only when</text>
+<text x="626" y="142" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e">your rules ask</text>
+<path d="M332,282 L332,326" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#ah-light)"/>
+<circle cx="352" cy="304" r="11" fill="#cf222e"/><text x="352" y="308.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="368" y="309" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#59636e">cy run</text>
+<path d="M420,415 L486,415" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#ah-light)"/>
+<circle cx="453" cy="397" r="11" fill="#cf222e"/><text x="453" y="401.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<path d="M705,246 L766,246" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#ah-light)"/>
+<circle cx="736" cy="228" r="11" fill="#cf222e"/><text x="736" y="232.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">5</text>
+<path d="M440,520 L470,520 Q480,520 480,530 L480,592 Q480,602 490,602 L730,602 Q740,602 740,592 L740,548 Q740,540 750,540 L766,540" fill="none" stroke="#cf222e" stroke-width="2" marker-end="url(#ah-light)"/>
+<circle cx="560" cy="602" r="11" fill="#cf222e"/><text x="560" y="606.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#ffffff" text-anchor="middle">6</text>
+<text x="578" y="594" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e">push with that token</text>
+<path d="M770,450 L709,450" fill="none" stroke="#59636e" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#am-light)"/>
+<text x="736" y="440" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e">reads</text>
+</svg>
