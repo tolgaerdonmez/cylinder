@@ -31,7 +31,7 @@
 
 - `src/hardening.rs` (new) - `SelfCheck`, `check`, `require`, `SIGN_SCRIPT`, `ALLOW_VAR`.
 - `src/exec.rs` (modified) - `check_hardened` split out of `check_guest`.
-- `src/bind_cli.rs` (modified) - `require` first in `keychain migrate|trust`, `bind add|remove`, `exec`.
+- `src/bind_cli.rs` (modified) - `require` first in `keychain init|migrate|trust`, `bind add|remove`, `exec`.
 - `src/cli.rs` (modified) - doctor's `cy` field, line, warning and health.
 - `src/lib.rs` (modified) - the module.
 - `scripts/sign-macos.sh` (new) - build, link check, sign, verify.

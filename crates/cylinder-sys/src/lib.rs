@@ -6,7 +6,9 @@
 //! - [`codesign`]: the code signature of a file on disk or of a running process (cdhash, flags,
 //!   entitlements), read with Security.framework;
 //! - [`keychain`]: one generic-password item in a file-based keychain whose ACL trusts only the
-//!   calling program's cdhash.
+//!   calling program's cdhash;
+//! - [`presence`]: the owner's presence, confirmed at a `LocalAuthentication` prompt (Touch ID or
+//!   the account password).
 //!
 //! On other platforms the crate is empty.
 
@@ -16,5 +18,7 @@ mod cf;
 pub mod codesign;
 #[cfg(target_os = "macos")]
 pub mod keychain;
+#[cfg(target_os = "macos")]
+pub mod presence;
 #[cfg(target_os = "macos")]
 pub mod spawn;

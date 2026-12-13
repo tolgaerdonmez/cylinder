@@ -8,7 +8,7 @@
 //! [`SIGN_SCRIPT`] signs it the same way.
 //!
 //! So the commands that make the Keychain trust this `cy` or hand it bound secrets
-//! (`cy keychain migrate|trust`, `cy bind add|remove`, `cy exec`) refuse on a `cy` that is not
+//! (`cy keychain init|migrate|trust`, `cy bind add|remove`, `cy exec`) refuse on a `cy` that is not
 //! hardened, and `cy doctor` reports it. The refusal keeps the owner from trusting or relying on
 //! a `cy` that can be injected; it does not itself stop an injection (injected code runs before
 //! `cy` checks anything): the signature does.

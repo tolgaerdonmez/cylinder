@@ -26,6 +26,7 @@ pub mod kernel;
 pub mod output;
 pub mod plugins;
 pub mod policy;
+pub mod presence;
 pub mod privileged;
 pub mod project;
 pub mod redact;

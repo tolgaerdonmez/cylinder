@@ -18,6 +18,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ed25519_dalek::SigningKey;
 use serde::Serialize;
@@ -29,8 +30,9 @@ use super::recipients::{BoxEntry, Recipients, check_recipient};
 use super::sops::{self, FileInfo, Key, Sops};
 use super::{
     Error, MANIFEST_FILE, RECIPIENTS_FILE, Result, SIGNATURE_FILE, SOPS_CONFIG_FILE, SecretsConfig,
-    Value, check_box, check_file, check_key, secret_path,
+    Value, check_box, check_file, check_key, hex, secret_path,
 };
+use crate::presence::{Presence, SystemPresence};
 
 /// Writes `bytes` to `path` through a temporary file in the same directory and a rename.
 ///
@@ -62,8 +64,10 @@ pub struct Tools {
     pub state_dir: PathBuf,
     /// The `secrets-sops` settings from the owner config.
     pub config: SecretsConfig,
-    /// Where the owner's passphrase comes from.
+    /// Where the owner's passphrase comes from (boxes without the Keychain owner key).
     pub passphrase: PassphraseInput,
+    /// How the owner confirms signing on a box with the Keychain owner key.
+    pub presence: Arc<dyn Presence>,
     owner_identity: OnceCell<Identity>,
     signing: OnceCell<SigningKey>,
 }
@@ -77,6 +81,7 @@ impl Tools {
             state_dir,
             config,
             passphrase,
+            presence: Arc::new(SystemPresence),
             owner_identity: OnceCell::new(),
             signing: OnceCell::new(),
         }
@@ -145,20 +150,45 @@ impl Tools {
         }
     }
 
-    /// The owner signing key, unsealed with the owner's passphrase at most once per [`Tools`].
+    /// The owner signing key, at most once per [`Tools`]: from the Keychain root after the owner
+    /// confirmed `purpose` in person when the box keeps it there, else unsealed with the owner's
+    /// passphrase.
     ///
     /// # Errors
     ///
-    /// No key, a key that is not the configured one, or a wrong passphrase.
-    pub fn unseal(&self) -> Result<SigningKey> {
+    /// No key, a key that is not the configured one, a wrong passphrase, `--passphrase-file` on a
+    /// box with the Keychain owner key, or the owner did not confirm.
+    pub fn unseal(&self, purpose: &str) -> Result<SigningKey> {
         if let Some(key) = self.signing.get() {
             return Ok(key.clone());
         }
-        self.signing_public()?;
-        let passphrase = self
-            .passphrase
-            .read("Owner passphrase (signs the secrets manifest)", false)?;
-        let key = identity::unseal_owner_key(&self.state_dir, &passphrase)?;
+        let key = if super::root::owner_in_keychain(&self.state_dir)? {
+            if self.passphrase.file.is_some() {
+                return Err(Error::Usage(
+                    "this box keeps the owner key in the Keychain and confirms it with Touch ID \
+                     or the account password; drop --passphrase-file"
+                        .to_owned(),
+                ));
+            }
+            let key = super::root::owner_signing_key(&self.state_dir)?;
+            if let Some(configured) = &self.config.owner_key
+                && configured.trim() != hex(key.verifying_key().as_bytes())
+            {
+                return Err(Error::Failed(
+                    "the configured `owner_key` is not the owner key in this box's Keychain \
+                     root; manifests signed here would not verify"
+                        .to_owned(),
+                ));
+            }
+            super::root::confirm(self.presence.as_ref(), purpose)?;
+            key
+        } else {
+            self.signing_public()?;
+            let passphrase = self
+                .passphrase
+                .read("Owner passphrase (signs the secrets manifest)", false)?;
+            identity::unseal_owner_key(&self.state_dir, &passphrase)?
+        };
         let _ = self.signing.set(key.clone());
         Ok(key)
     }
@@ -363,7 +393,10 @@ impl Checkout {
 
     fn session<'a>(&'a self, tools: &'a Tools) -> Result<Session<'a>> {
         let recipients = self.recipients()?;
-        let signing = tools.unseal()?;
+        let signing = tools.unseal(&format!(
+            "sign the secrets manifest of {}",
+            recipients.project
+        ))?;
         let mut report = Report {
             project: recipients.project.clone(),
             ..Report::default()
@@ -575,7 +608,7 @@ impl Checkout {
     /// `recipients.toml` is missing or invalid.
     pub fn list(&self, tools: &Tools) -> Result<Listing> {
         let recipients = self.recipients()?;
-        let key = tools.config.owner_verifying_key().ok().or_else(|| {
+        let key = tools.owner_verifying_key().ok().or_else(|| {
             identity::owner_public_key(&tools.state_dir)
                 .ok()
                 .and_then(|p| identity::parse_verifying_key(&p).ok())
@@ -821,6 +854,13 @@ impl Session<'_> {
 ///
 /// A key exists, the passphrase is missing or mismatched, or the key cannot be written.
 pub fn owner_key_init(tools: &Tools) -> Result<String> {
+    if super::root::owner_in_keychain(&tools.state_dir)? {
+        return Err(Error::Failed(
+            "this box keeps its owner key in the Keychain (`cy keychain init`), confirmed with \
+             Touch ID or the account password; it needs no passphrase-sealed key"
+                .to_owned(),
+        ));
+    }
     let path = tools.state_dir.join(identity::OWNER_KEY_FILE);
     if path.exists() {
         return Err(Error::Failed(format!(

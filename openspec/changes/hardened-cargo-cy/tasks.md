@@ -3,7 +3,7 @@
 ## 1. Self check and refusal
 
 - [x] 1.1 Split `exec::check_hardened` out of `check_guest`; add `src/hardening.rs`; verify `cargo test --lib hardening exec::` passes
-- [x] 1.2 Refuse `cy keychain migrate|trust`, `cy bind add|remove` and `cy exec` on an unhardened `cy`; set the debug-only override in the test fixtures; verify `an_unhardened_cy_refuses_and_doctor_reports_it` passes
+- [x] 1.2 Refuse `cy keychain init|migrate|trust`, `cy bind add|remove` and `cy exec` on an unhardened `cy`; set the debug-only override in the test fixtures; verify `an_unhardened_cy_refuses_and_doctor_reports_it` passes
 
 ## 2. Doctor
 

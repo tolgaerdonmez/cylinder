@@ -27,7 +27,7 @@ scripts/sign-macos.sh ── cargo build --release ── otool -L (system libs 
                       └─ codesign --force --sign - --options runtime ── verify: adhoc, runtime,
                          no entitlements, cy --version, cy doctor says "cy: hardened"
 
-cy keychain migrate|trust, cy bind add|remove, cy exec
+cy keychain init|migrate|trust, cy bind add|remove, cy exec
   └─ hardening::require(<command>) ── codesign::of_self ── exec::check_hardened(seen, "this cy")
        ├─ hardened ─────────────► the command, unchanged
        └─ not hardened ─────────► exit 1: refusing `<command>`: this cy (<path>) is not hardened: <why> … scripts/sign-macos.sh
