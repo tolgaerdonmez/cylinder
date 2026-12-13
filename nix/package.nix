@@ -98,11 +98,27 @@ rustPlatform.buildRustPackage {
     rcodesign sign --code-signature-flags runtime "$cy"
   '';
   doInstallCheck = stdenv.hostPlatform.isDarwin;
-  # The signed binary must start (library validation passes) and carry the runtime flag.
+  # The signed binary must start (library validation passes), carry the runtime flag and pass
+  # its own hardening check.
   installCheckPhase = ''
     runHook preInstallCheck
     $out/bin/cy --version
     rcodesign print-signature-info $out/bin/cy | grep -q 'runtime'
+    # `cy` sees itself hardened, so its Keychain, bind and exec commands do not refuse.
+    report=$(CYLINDER_STATE_DIR=$TMPDIR/cy-state CYLINDER_CONFIG_DIR=$TMPDIR/cy-config \
+      $out/bin/cy doctor --offline 2>&1 || true)
+    if ! grep -q '^cy: hardened ' <<<"$report"; then
+      # With SIP off (GitHub's macOS runners) the kernel does not enforce the hardened runtime,
+      # so a runtime-signed `cy` never gets CS_HARD. Only there, and only for that reason, the
+      # signature checked above is accepted; with SIP on (or unknown) the check stays strict.
+      if /usr/bin/csrutil status 2>/dev/null | grep -q '^System Integrity Protection status: disabled\.$' &&
+        grep -q '^cy: not hardened (this cy lacks CS_HARD ' <<<"$report"; then
+        echo "SIP is off, so the kernel does not enforce the hardened runtime; the runtime-signed cy is accepted" >&2
+      else
+        echo "$report" >&2
+        exit 1
+      fi
+    fi
     runHook postInstallCheck
   '';
 

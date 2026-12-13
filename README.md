@@ -103,7 +103,7 @@ cargo install --locked --path .
 
 > [!WARNING]
 > On macOS a cargo-built `cy` is not signed with the hardened runtime, so other programs could inject code into it and read the Keychain keys or skip the Touch ID check.
-> It is fine for trying grants out; for the Keychain setup below, `cy bind` and `cy exec` use the Nix build.
+> It is fine for trying grants out; for the Keychain setup below, `cy bind` and `cy exec` use the Nix build or sign it with `scripts/sign-macos.sh` (see the [guide](docs/guide.md#build-state-and-configuration)): an unhardened `cy` refuses those commands.
 
 cylinder also needs `git`, and [sops](https://github.com/getsops/sops) 3.10 or newer for secrets.
 
@@ -246,7 +246,7 @@ What it protects, on every platform:
 What it does not protect today:
 
 - **On macOS, and on Linux without the NixOS module, agents run as the same user as cylinder.** Tiers, role checks and audit are advisory: a same-user process can read the root store, forge the passphrase hash or write cylinder's journal, and so mark a grant approved without any passphrase or prompt.
-- **The Keychain default does not separate agents from cylinder on a Mac.** It keeps your keys from being read and makes `cy` ask for Touch ID before it signs or approves, but a same-user program can still delete or replace the Keychain item (the box then stops working), change cylinder's state instead of asking `cy`, or run `cy` so that a prompt appears for something you did not start. The Touch ID check runs inside `cy`, so it holds only for the hardened Nix build. `cy doctor` says `separation: keychain-bound (secrets only)`.
+- **The Keychain default does not separate agents from cylinder on a Mac.** It keeps your keys from being read and makes `cy` ask for Touch ID before it signs or approves, but a same-user program can still delete or replace the Keychain item (the box then stops working), change cylinder's state instead of asking `cy`, or run `cy` so that a prompt appears for something you did not start. The Touch ID check runs inside `cy`, so it holds only for a hardened `cy` (the Nix build, or one signed with `scripts/sign-macos.sh`). `cy doctor` says `separation: keychain-bound (secrets only)`.
 - **The owner key in the Keychain has no backup.** It never leaves the item; if the item is lost, create a new owner key and sign each project's secrets again.
 - **A job can read its own grant's token.** The credential helper answers anyone inside the workspace. In `user` mode that token is your user token for the box's App: valid for up to 8 hours on every repository the App is installed on and you can reach, and ending a grant cannot revoke it. Use `app-bot` mode when a job must hold no more than its repositories.
 - **`word` trusts the relay.** Against a compromised orchestrator `word` is the same as `auto`; use `strong` for what an orchestrator must not approve alone.
@@ -262,7 +262,6 @@ The full threat model, and how to report a vulnerability privately, is in [SECUR
 
 In progress:
 
-- A signing script for cargo builds on macOS, and refusing the Keychain commands on an unhardened `cy`.
 - Refusing rolled-back secrets manifests, and refusing `cy exec` on a stale default branch.
 
 Planned:
