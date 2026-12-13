@@ -253,7 +253,7 @@ What it does not protect today:
 - **Jobs on a NixOS box share one worker user**, so a job can read another grant's lease and act under it.
 - **Plugins run with your user's rights.** Installs are pinned by content hash and run no plugin code, but there is no sandbox.
 - **Signed manifests can be rolled back.** An older manifest with its older ciphertext, both genuinely signed by you, is still accepted. Protect the default branch.
-- **On macOS, delivered secret files sit on disk** under `$TMPDIR` until the job exits; after a crash they stay until the grant's next `cy run` or until its workspace is removed.
+- **On macOS, delivered secret files sit on disk** under `$TMPDIR` until the job exits; after a crash they stay until `cy gc` removes them, the grant's next `cy run`, or until its workspace is removed.
 - **Policy and secrets come from the default branch as last fetched** when the remote cannot be reached.
 
 The full threat model, and how to report a vulnerability privately, is in [SECURITY.md](SECURITY.md).
@@ -263,7 +263,6 @@ The full threat model, and how to report a vulnerability privately, is in [SECUR
 In progress:
 
 - Refusing rolled-back secrets manifests, and refusing `cy exec` on a stale default branch.
-- `cy gc` removing secret files a killed `cy run` left behind.
 
 Planned:
 
