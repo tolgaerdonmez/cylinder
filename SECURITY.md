@@ -88,8 +88,9 @@ Install only plugins you would run as yourself.
 
 ### Manifest rollback and the default branch
 
-The owner's signature covers a manifest's content, not its age: `cy` does not remember which manifest it accepted last, so anyone who can push to a project's default branch can put back an older manifest the owner really signed, with its old ciphertext, and bring back a revoked binding or an old secret value (#21). Protect the default branch of every project that holds secrets.
-When the default branch cannot be fetched, `cy run` and `cy exec` use the last commit `cy` fetched, for policy as well as secrets, without refusing or warning.
+Every manifest carries a serial, and each box remembers the highest serial it accepted per project (in the Keychain root when the box has one, else in its state) and refuses an older manifest, even one the owner really signed.
+The first serial a box sees is trusted, so a box that never read a project accepts any manifest the owner signed, and deleting that record (on macOS any same-user program can delete the Keychain item) resets the box to first use. Protect the default branch of every project that holds secrets.
+When the default branch cannot be fetched, `cy` uses the last commit it fetched, for policy as well as secrets: `cy run` warns and records `stale`, and `cy exec` refuses.
 
 ### Relayed approvals
 

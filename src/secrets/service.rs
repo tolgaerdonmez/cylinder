@@ -4,7 +4,8 @@
 //! provider, [`SopsSecrets`], resolves the project's default-branch commit through
 //! `project-source`, verifies the owner-signed manifest with the pinned owner key, checks each
 //! needed file's ciphertext hash against it and decrypts the granted keys inside `cy` (the
-//! whole file's MAC is checked; sops runs only for the SSH host key). Keys a program binding
+//! whole file's MAC is checked; sops runs only for the SSH host key). A manifest older than the
+//! highest serial this box has accepted is refused ([`super::serials`]). Keys a program binding
 //! holds are refused here: only `cy exec` delivers them. It never runs `op`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +76,11 @@ pub struct SecretSet {
     pub project: ProjectId,
     /// The default-branch commit the values were read from.
     pub commit: String,
+    /// Why that commit may be out of date (the project could not be fetched), if it may.
+    pub stale: Option<String>,
+    /// The serial of the signed manifest the values were checked against (0 when no key was
+    /// read, or the manifest predates serials).
+    pub serial: u64,
     values: BTreeMap<String, Value>,
 }
 
@@ -194,6 +200,39 @@ impl Inner {
             .map_err(Error::Failed)
     }
 
+    /// The default branch's manifest at `commit`: signed by `owner_key`, for `project`, and
+    /// not older than the highest serial this box has accepted (recorded when newer).
+    async fn signed(
+        &self,
+        project: &ProjectId,
+        commit: &str,
+        owner_key: &VerifyingKey,
+    ) -> Result<manifest::Manifest> {
+        let source = &*self.source;
+        let text = Self::file(source, project, commit, MANIFEST_FILE)
+            .await?
+            .ok_or_else(|| {
+                Error::Failed(format!(
+                    "{project} has no signed secrets manifest on its default branch"
+                ))
+            })?;
+        let sig = Self::file(source, project, commit, SIGNATURE_FILE)
+            .await?
+            .ok_or_else(|| {
+                Error::Failed(format!("{project}: the secrets manifest is not signed"))
+            })?;
+        let signed = manifest::verify(&text, &sig, owner_key)
+            .map_err(|e| Error::Failed(format!("{project}: {e}")))?;
+        if signed.project != project.as_str() {
+            return Err(Error::Failed(format!(
+                "{project}: the secrets manifest is for `{}`",
+                signed.project
+            )));
+        }
+        super::serials::admit(&self.state_dir, project.as_str(), signed.serial)?;
+        Ok(signed)
+    }
+
     async fn read_inner(&self, project: &ProjectId, granted: &[Capability]) -> Result<SecretSet> {
         let mut wanted = BTreeSet::new();
         for c in granted {
@@ -209,10 +248,13 @@ impl Inner {
             .await
             .map_err(|e| Error::Failed(format!("cannot resolve {project}: {e}")))?;
         let commit = inputs.commit;
+        let stale = inputs.stale;
         if wanted.is_empty() {
             return Ok(SecretSet {
                 project: project.clone(),
                 commit,
+                stale,
+                serial: 0,
                 values: BTreeMap::new(),
             });
         }
@@ -228,26 +270,7 @@ impl Inner {
                 ))
             })?;
         let source = &*self.source;
-        let text = Self::file(source, project, &commit, MANIFEST_FILE)
-            .await?
-            .ok_or_else(|| {
-                Error::Failed(format!(
-                    "{project} has no signed secrets manifest on its default branch"
-                ))
-            })?;
-        let sig = Self::file(source, project, &commit, SIGNATURE_FILE)
-            .await?
-            .ok_or_else(|| {
-                Error::Failed(format!("{project}: the secrets manifest is not signed"))
-            })?;
-        let signed = manifest::verify(&text, &sig, owner_key)
-            .map_err(|e| Error::Failed(format!("{project}: {e}")))?;
-        if signed.project != project.as_str() {
-            return Err(Error::Failed(format!(
-                "{project}: the secrets manifest is for `{}`",
-                signed.project
-            )));
-        }
+        let signed = self.signed(project, &commit, owner_key).await?;
         refuse_bound(project, &wanted, &signed, root.as_ref())?;
         let key = match root {
             Some(root) => BoxKey::Age(root.identity),
@@ -289,6 +312,8 @@ impl Inner {
         Ok(SecretSet {
             project: project.clone(),
             commit,
+            stale,
+            serial: signed.serial,
             values,
         })
     }
@@ -334,6 +359,10 @@ pub struct Verification {
     pub commit: String,
     /// Why the inputs may be out of date.
     pub stale: Option<String>,
+    /// The signed manifest's serial (0 before serials), when it verifies.
+    pub serial: Option<u64>,
+    /// The highest serial this box has accepted for the project, when known.
+    pub seen: Option<u64>,
     /// Why the manifest is unusable, if it is.
     pub problem: Option<String>,
     /// The files the manifest names.
@@ -348,7 +377,8 @@ impl Verification {
     }
 }
 
-/// Resolves `project` and checks its signed manifest and the files it names with `owner_key`.
+/// Resolves `project` and checks its signed manifest and the files it names with `owner_key`,
+/// and its serial against `seen`, the highest this box has accepted (nothing is recorded).
 ///
 /// # Errors
 ///
@@ -357,6 +387,7 @@ pub async fn verify(
     source: &dyn ProjectSource,
     project: &ProjectId,
     owner_key: Option<&VerifyingKey>,
+    seen: Option<u64>,
 ) -> Result<Verification> {
     let inputs = source
         .resolve(project, false)
@@ -366,6 +397,8 @@ pub async fn verify(
         project: project.to_string(),
         commit: inputs.commit.clone(),
         stale: inputs.stale,
+        serial: None,
+        seen,
         problem: None,
         files: Vec::new(),
     };
@@ -397,6 +430,11 @@ pub async fn verify(
     match signed {
         Err(e) => out.problem = Some(e.to_string()),
         Ok(m) => {
+            out.serial = Some(m.serial);
+            if let Some(seen) = seen.filter(|s| m.serial < *s) {
+                out.problem =
+                    Some(super::serials::rollback(project.as_str(), m.serial, seen).to_string());
+            }
             for name in m.files.keys() {
                 let status = match Inner::file(source, project, &commit, &secret_path(name)).await?
                 {

@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod owner;
 pub mod recipients;
 pub mod root;
+pub mod serials;
 pub mod service;
 pub mod sops;
 pub mod sopsfile;

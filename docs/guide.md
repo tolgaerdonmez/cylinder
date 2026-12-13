@@ -77,7 +77,7 @@ Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)
 - Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 - Plugins run fully trusted, with the owner's user rights; there is no sandbox. Installs are pinned by content hash and run no plugin code, but an installed plugin can do anything the user can.
-- Signed secrets manifests are not yet protected against rollback: an older manifest with its older ciphertext, both genuinely signed by the owner, is still accepted (for example to restore a revoked binding or an old secret). Protect the default branch.
+- Rollback protection rests on each box's record of the highest manifest serial it accepted: the first serial a box sees is trusted, and deleting the record (or, on macOS, the Keychain item, which any same-user program can do) resets the box to first use. A box that never read a project accepts any manifest the owner signed. Protect the default branch anyway.
 - On macOS, secret files delivered to a job sit on disk under `$TMPDIR` (Linux requires `tmpfs`). They are removed when the job exits; after a crash or `kill -9` they stay until `cy gc` removes them (`cy doctor` warns about them), the grant's next `cy run`, or until its workspace is removed.
 
 Cleanup is driven by lifecycle events, never by a timer: `cy run --end-on-exit` ends the grant when the worker exits, and a killed wrapper is noticed by the next `cy gc` (run it at boot) or any other non-hot `cy` command.
@@ -103,6 +103,14 @@ secret_env = { OPENAI_API_KEY = "acme/ops/agent/openai" }   # the rest are files
 cy grant deploy-1 --profile deploy          # no repository: no GitHub App needed
 cy run --grant g_… --end-on-exit -- ./deploy.sh
 ```
+
+Every manifest carries a serial, one higher than the manifest it replaces; every owner command that signs (`cy secret set`, `cy secret allow`, `cy box add|remove`, `cy bind add|remove`) moves it forward with no extra step.
+Each box remembers the highest serial it has accepted per project (in the Keychain root when the box has one, else in `<state>/root/manifest-serials.json`; on a Linux privileged box in the `cylinder` user's state) and refuses an older manifest, even one the owner really signed: `rollback refused (secret.rollback): … has serial 5, older than serial 6 this box has already accepted`.
+So reverting `.cylinder/` on the default branch cannot bring back an old value or an old binding. To really go back to an old value, set it again: that signs a newer serial.
+The owner's commands also refuse a checkout whose manifest is older than what the box accepted (pull first). `cy secret verify` shows the serial and the highest the box accepted.
+A manifest written before serials (version 1 or 2) still reads, as serial 0, until the box has seen a serial manifest for that project; run `cy secret sign` once (it signs again with the next serial and changes nothing else) and push, so boxes start remembering. An older `cy` refuses the new manifests (version 3) rather than ignore the serial.
+
+`cy` reads the project's default branch, never the working copy. When it cannot fetch it, it falls back to the last fetched commit, which may be out of date: `cy run` then warns (`cy: warning: the secrets of … may be out of date`) and records `stale` in `grant.secrets.delivered`, and `cy exec` refuses until the origin is reachable.
 
 ## The Keychain on macOS
 

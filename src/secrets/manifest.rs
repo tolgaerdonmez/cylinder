@@ -28,9 +28,22 @@
 //! ```
 //!
 //! A binding names the only program (by its exact cdhash) that may receive those keys, through
-//! `cy exec`; the ordinary grant path refuses them. Without bindings the manifest stays
-//! `version = 1`, byte for byte what older `cy` wrote, so an older `cy` keeps reading it; an older
-//! `cy` refuses a version 2 manifest instead of ignoring its bindings.
+//! `cy exec`; the ordinary grant path refuses them.
+//!
+//! Every manifest this `cy` signs is `version = 3` and carries a `serial`, one higher than the
+//! manifest it replaces, with or without bindings:
+//!
+//! ```toml
+//! version = 3
+//! project = "acme/app"
+//! serial = 7
+//! ```
+//!
+//! Each box remembers the highest serial it has accepted per project ([`super::serials`]) and
+//! refuses an older one, so an older manifest that the owner really signed cannot be put back
+//! (rollback). Versions 1 and 2 (no serial) still parse, as serial 0: a box accepts them only
+//! until it has seen a serial manifest for that project. An older `cy` refuses version 3
+//! instead of ignoring the serial.
 //!
 //! `secrets.manifest.sig` holds the hex ed25519 signature over
 //! `"cylinder-secrets-manifest/1\n"` followed by the manifest's bytes. It is verified with the
@@ -185,6 +198,9 @@ fn quote(text: &str) -> String {
 pub struct Manifest {
     /// The project, `owner/repo`.
     pub project: String,
+    /// The rollback counter: one higher than the manifest this one replaced; 0 for a manifest
+    /// written before serials (versions 1 and 2), which encodes in its old form.
+    pub serial: u64,
     /// Secret file name → `sha256:<hex>` of its ciphertext.
     pub files: BTreeMap<String, String>,
     /// Program bindings by name.
@@ -196,6 +212,8 @@ pub struct Manifest {
 struct ManifestFile {
     version: u32,
     project: String,
+    #[serde(default)]
+    serial: Option<u64>,
     #[serde(default)]
     files: BTreeMap<String, String>,
     #[serde(default)]
@@ -220,6 +238,7 @@ impl Manifest {
     pub fn new(project: &str) -> Self {
         Self {
             project: project.to_owned(),
+            serial: 0,
             files: BTreeMap::new(),
             bindings: BTreeMap::new(),
         }
@@ -232,13 +251,23 @@ impl Manifest {
         self.bindings.values().find(|b| b.secrets.contains(&name))
     }
 
-    /// The manifest's text. Names and hashes are validated, so nothing needs escaping.
+    /// The manifest's text. Names and hashes are validated, so nothing needs escaping. A
+    /// manifest with a serial is version 3; one without (serial 0) keeps its old form.
     #[must_use]
     pub fn encode(&self) -> String {
-        let version = if self.bindings.is_empty() { 1 } else { 2 };
+        let version = match (self.serial, self.bindings.is_empty()) {
+            (0, true) => 1,
+            (0, false) => 2,
+            _ => 3,
+        };
+        let serial = if self.serial == 0 {
+            String::new()
+        } else {
+            format!("serial = {}\n", self.serial)
+        };
         let mut out = format!(
             "# Secret files the owner signed, by ciphertext hash. Written by cy; do not edit.\n\
-             version = {version}\nproject = \"{}\"\n\n[files]\n",
+             version = {version}\nproject = \"{}\"\n{serial}\n[files]\n",
             self.project
         );
         for (file, hash) in &self.files {
@@ -280,13 +309,26 @@ impl Manifest {
     pub fn parse(text: &str) -> Result<Self> {
         let file: ManifestFile = toml::from_str(text)
             .map_err(|e| Error::Failed(format!("malformed secrets manifest: {}", e.message())))?;
-        if !matches!(file.version, 1 | 2) {
-            return Err(Error::Failed(format!(
-                "unsupported secrets manifest version {}",
-                file.version
-            )));
-        }
-        if (file.version == 1) != file.binding.is_empty() {
+        let serial = match (file.version, file.serial) {
+            (1 | 2, None) => 0,
+            (1 | 2, Some(_)) => {
+                return Err(Error::Failed(
+                    "secrets manifest: a serial needs version 3".to_owned(),
+                ));
+            }
+            (3, Some(n)) if n > 0 => n,
+            (3, _) => {
+                return Err(Error::Failed(
+                    "secrets manifest: version 3 needs a serial of 1 or more".to_owned(),
+                ));
+            }
+            (v, _) => {
+                return Err(Error::Failed(format!(
+                    "unsupported secrets manifest version {v}"
+                )));
+            }
+        };
+        if file.version != 3 && (file.version == 1) != file.binding.is_empty() {
             return Err(Error::Failed(
                 "secrets manifest: bindings need version 2, and version 2 needs bindings"
                     .to_owned(),
@@ -316,6 +358,7 @@ impl Manifest {
         }
         Ok(Self {
             project: file.project,
+            serial,
             files: file.files,
             bindings,
         })
@@ -437,6 +480,43 @@ mod tests {
             "version = 2\nproject = \"a/b\"\n".to_owned(),
         ] {
             assert!(Manifest::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn serials_use_version_3_and_old_versions_still_parse() {
+        let mut m = Manifest::new("acme/app");
+        m.files.insert("agent".to_owned(), digest(b"c"));
+        let legacy = m.encode();
+        assert!(
+            legacy.contains("version = 1") && !legacy.contains("serial"),
+            "{legacy}"
+        );
+        assert_eq!(Manifest::parse(&legacy).unwrap().serial, 0);
+        m.serial = 7;
+        let (text, sig) = m.sign(&key(1));
+        assert!(
+            text.contains("version = 3\nproject = \"acme/app\"\nserial = 7\n"),
+            "{text}"
+        );
+        let parsed = verify(&text, &sig, &key(1).verifying_key()).unwrap();
+        assert_eq!(parsed, m);
+        // The serial is signed: changing it breaks the signature.
+        let bumped = text.replace("serial = 7", "serial = 8");
+        assert!(verify(&bumped, &sig, &key(1).verifying_key()).is_err());
+        // Version 3 with bindings, and without.
+        m.bindings.insert("login".to_owned(), binding("login"));
+        let text = m.encode();
+        assert!(text.contains("version = 3"), "{text}");
+        assert_eq!(Manifest::parse(&text).unwrap(), m);
+        for bad in [
+            "version = 3\nproject = \"a/b\"\n",
+            "version = 3\nproject = \"a/b\"\nserial = 0\n",
+            "version = 3\nproject = \"a/b\"\nserial = -1\n",
+            "version = 1\nproject = \"a/b\"\nserial = 2\n",
+            "version = 4\nproject = \"a/b\"\nserial = 2\n",
+        ] {
+            assert!(Manifest::parse(bad).is_err(), "{bad}");
         }
     }
 
