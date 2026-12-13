@@ -121,6 +121,10 @@ rustPlatform.buildRustPackage {
   meta = {
     inherit (manifest.package) description;
     mainProgram = "cy";
+    license = with lib.licenses; [
+      mit
+      asl20
+    ];
     platforms = lib.platforms.darwin ++ lib.platforms.linux;
   };
 }

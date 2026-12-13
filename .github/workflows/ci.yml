@@ -1,0 +1,163 @@
+# Checks for every pull request and every push to main (issue #25). No secrets are used.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # bash -eo pipefail, so a failing command in a pipe fails the step.
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  # Tools the test suite drives (see nix/package.nix, nativeCheckInputs), from the flake's nixpkgs.
+  TEST_TOOLS: nixpkgs#bun nixpkgs#git nixpkgs#openssh nixpkgs#openssl nixpkgs#python3 nixpkgs#sops
+
+jobs:
+  # Formatting and clippy (pedantic, -D warnings) on Linux and macOS: macOS compiles
+  # cylinder-sys and the macOS-only code paths, Linux the rest.
+  lint:
+    name: fmt + clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo fmt --check
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+  # The package build, which runs the whole workspace test suite in the nix sandbox. On macOS it
+  # also signs `cy` with the hardened runtime and checks the signed binary starts.
+  nix-build:
+    name: nix build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space (the nix build and its tests need more than the runner leaves)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: cachix/install-nix-action@v32
+      - name: nix build
+        run: nix build -L --no-link .#default
+
+  # The macOS keychain and code-signing tests (codehash-exec), which the nix sandbox skips
+  # (CYLINDER_SKIP_MACOS_SECURITY_TESTS): the plain `cargo test` a developer runs on a Mac.
+  macos-test:
+    name: cargo test (macos)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: System Integrity Protection
+        run: csrutil status
+      # GitHub's macOS runners run with SIP off, so the kernel does not enforce the hardened
+      # runtime (no CS_HARD, DYLD_INSERT_LIBRARIES works). These three tests need it enforced and
+      # run on a developer's Mac; the other codehash tests run here.
+      - name: cargo test --workspace
+        run: |
+          # shellcheck disable=SC2086 # TEST_TOOLS is a list of installables
+          nix shell $TEST_TOOLS -c cargo test --workspace -- \
+            --skip dyld_injection_is_blocked \
+            --skip an_updated_cy_waits_for_the_owner \
+            --skip the_approved_program_gets_its_secrets_only_over_the_pipe
+
+  # tests/k8s_apiserver.rs against a real etcd and kube-apiserver. Without
+  # CYLINDER_TEST_KUBE_BIN the test prints "skipped" and passes, so it gets its own job.
+  k8s-apiserver:
+    name: k8s api server test (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: etcd and the Kubernetes control plane from nixpkgs
+        run: |
+          mkdir -p "$RUNNER_TEMP/kube-bin"
+          # shellcheck disable=SC2016 # the inner bash expands it
+          nix shell nixpkgs#etcd nixpkgs#kubernetes -c bash -eo pipefail -c '
+            for b in etcd kube-apiserver kube-controller-manager kubectl; do
+              ln -s "$(command -v "$b")" "$RUNNER_TEMP/kube-bin/$b"
+            done'
+          ls -l "$RUNNER_TEMP/kube-bin"
+          echo "CYLINDER_TEST_KUBE_BIN=$RUNNER_TEMP/kube-bin" >> "$GITHUB_ENV"
+      - name: cargo test --test k8s_apiserver
+        run: |
+          # shellcheck disable=SC2086 # TEST_TOOLS is a list of installables
+          nix shell $TEST_TOOLS -c cargo test --test k8s_apiserver -- --nocapture 2>&1 | tee "$RUNNER_TEMP/k8s.log"
+          if grep -q '^skipped:' "$RUNNER_TEMP/k8s.log"; then
+            echo "::error::the k8s api server test was skipped"
+            exit 1
+          fi
+
+  # The NixOS VM test of the privileged interface and the worker user, and the module's
+  # evaluation check. GitHub's Linux runners expose /dev/kvm once its permissions are opened.
+  nixos-vm:
+    name: NixOS VM test (x86_64-linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Free disk space (the nix build and its tests need more than the runner leaves)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            system-features = nixos-test benchmark big-parallel kvm
+      - name: nix build .#checks.x86_64-linux.linux-priv
+        run: nix build -L --no-link .#checks.x86_64-linux.linux-priv
+      - name: nix build .#checks.x86_64-linux.worker-not-orchestrator
+        run: nix build -L --no-link .#checks.x86_64-linux.worker-not-orchestrator
+
+  # Every OpenSpec change validates, with the CLI version AGENTS.md pins.
+  specs:
+    name: openspec validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: openspec validate --all --strict
+        run: npx -y @fission-ai/openspec@1.14.3 validate --all --strict
