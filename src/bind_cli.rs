@@ -1,5 +1,6 @@
 //! `cy bind …`, `cy exec` and `cy keychain …`: programs bound to secrets by cdhash, and the
-//! Keychain root they rely on (the `codehash-exec` change).
+//! Keychain root they rely on (the `codehash-exec` change), which on a Mac also holds the owner
+//! signing key by default (the `keychain-default` change).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -11,10 +12,11 @@ use crate::exec::{self, Ran};
 use crate::host::Host;
 use crate::project::ProjectId;
 use crate::secret_cli::{OwnerArgs, audit, config, exit, print, print_report, tools};
+use crate::secrets::identity::{self, PassphraseInput};
 use crate::secrets::manifest::{self, Binding, Delivery, Manifest};
 use crate::secrets::owner::Checkout;
 use crate::secrets::root::{self, Pin, State};
-use crate::secrets::{self, Error, MANIFEST_FILE, SIGNATURE_FILE, Value, secret_path};
+use crate::secrets::{self, Error, MANIFEST_FILE, SIGNATURE_FILE, Value, hex, secret_path};
 
 /// Exit code of a refused `cy exec` (the program was killed before it ran).
 pub const EXIT_REFUSED: u8 = 4;
@@ -23,8 +25,9 @@ pub const EXIT_REFUSED: u8 = 4;
 #[derive(Debug, Subcommand)]
 pub enum BindCommand {
     /// Bind secret keys to one program by its exact cdhash, in the signed manifest (owner,
-    /// `strong`: shows the program's signature, then asks for the owner passphrase). Re-binding
-    /// a name replaces its cdhash.
+    /// `strong`: shows the program's signature, then asks the owner to confirm with Touch ID, or
+    /// for the owner passphrase on a box without the Keychain owner key). Re-binding a name
+    /// replaces its cdhash.
     Add {
         /// The binding name, `[a-z0-9-]`.
         name: String,
@@ -61,12 +64,29 @@ pub enum BindCommand {
 /// `cy keychain`.
 #[derive(Debug, Subcommand)]
 pub enum KeychainCommand {
+    /// Set up a fresh Mac: create this box's age identity and a new owner signing key directly in
+    /// a Keychain item only this `cy` can read. No passphrase: owner actions are then confirmed
+    /// with Touch ID or the account password. Prints the owner key for `owner_key`.
+    Init {
+        /// A keychain file instead of the login keychain.
+        #[arg(long)]
+        keychain: Option<PathBuf>,
+    },
     /// Move this box's age identity (or a new one) and the configured owner key into a Keychain
     /// item only this `cy` can read; removes `root/age.key` after the copy reads back (owner).
     Migrate {
         /// A keychain file instead of the login keychain.
         #[arg(long)]
         keychain: Option<PathBuf>,
+        /// Also move the passphrase-sealed owner signing key into the item (asks its passphrase
+        /// once); from then on owner actions are confirmed with Touch ID or the account password
+        /// instead of a passphrase.
+        #[arg(long)]
+        owner_key: bool,
+        /// With --owner-key: read the passphrase from the first line of this file instead of the
+        /// terminal.
+        #[arg(long, requires = "owner_key")]
+        passphrase_file: Option<PathBuf>,
     },
     /// After a `cy` update: approve this `cy` once at the Keychain prompt (on a terminal), then
     /// rewrite the item so only this `cy` is trusted (owner).
@@ -215,7 +235,7 @@ fn bind_add(
     );
     eprintln!(
         "Only this exact build (cdhash {}) will receive these keys, through `cy exec {project} \
-         {name}`; the owner passphrase approves it (strong).",
+         {name}`; the owner approves it (strong).",
         binding.cdhash
     );
     let tools = tools(app, owner.passphrase_file)?;
@@ -436,45 +456,12 @@ async fn exec_inner(app: &App, project: &str, name: &str) -> Result<u8, (u8, Str
 pub fn run_keychain(app: &App, command: KeychainCommand, json: bool) -> u8 {
     let dir = app.state_dir.as_path();
     exit(match command {
-        KeychainCommand::Migrate { keychain } => (|| {
-            let cfg = config(&app.config.owner)?;
-            let owner_key = cfg.owner_key.clone().ok_or_else(|| {
-                Error::Failed(format!(
-                    "set `owner_key` under [plugins.{}.config] first: the Keychain root stores \
-                     it so a changed owner config cannot swap it",
-                    secrets::PLUGIN
-                ))
-            })?;
-            let keychain = keychain.map(|k| std::path::absolute(&k).unwrap_or(k));
-            let done = root::migrate(dir, keychain, &owner_key)?;
-            audit(
-                dir,
-                "keychain.migrate",
-                &done.account,
-                &serde_json::json!({
-                    "keychain": done.keychain,
-                    "recipient": done.recipient,
-                    "trusted_cdhash": done.trusted_cdhash,
-                    "new_identity": done.new_identity,
-                    "removed": done.removed,
-                }),
-            )?;
-            print(json, &done, || {
-                println!("keychain: {}", done.keychain);
-                println!("account: {}", done.account);
-                println!("recipient: {}", done.recipient);
-                println!("owner key: {}", done.owner_key);
-                println!("trusted cdhash: {}", done.trusted_cdhash);
-                match &done.removed {
-                    Some(p) => println!("removed: {p}"),
-                    None => {
-                        println!(
-                            "note: a new identity was created; add this box with `cy box add`"
-                        );
-                    }
-                }
-            })
-        })(),
+        KeychainCommand::Init { keychain } => keychain_init(app, keychain, json),
+        KeychainCommand::Migrate {
+            keychain,
+            owner_key,
+            passphrase_file,
+        } => keychain_migrate(app, keychain, owner_key, passphrase_file, json),
         KeychainCommand::Trust => (|| {
             let done = root::trust(dir)?;
             audit(
@@ -511,6 +498,7 @@ pub fn run_keychain(app: &App, command: KeychainCommand, json: bool) -> u8 {
                 for p in &s.pinned {
                     println!("pinned binding: {p}");
                 }
+                println!("owner key: {} (confirmed by {})", s.owner, s.owner_factor);
                 println!("separation: {}", s.separation());
                 if let Some(p) = &s.problem {
                     println!("problem: {p}");
@@ -521,6 +509,175 @@ pub fn run_keychain(app: &App, command: KeychainCommand, json: bool) -> u8 {
             } else {
                 out
             }
+        }
+    })
+}
+
+const PRESENCE_NOTE: &str = "owner actions on this Mac (strong approvals, `cy policy accept`, \
+                             signing secrets) are now confirmed with Touch ID or the account \
+                             password; no passphrase";
+
+fn presence_note(app: &App) -> Option<String> {
+    app.presence.available().err().map(|why| {
+        format!(
+            "no Touch ID or password prompt can be shown in this session ({why}); owner actions \
+             wait until you run them at this Mac"
+        )
+    })
+}
+
+/// `cy keychain init`.
+fn keychain_init(app: &App, keychain: Option<PathBuf>, json: bool) -> Result<(), Error> {
+    let dir = app.state_dir.as_path();
+    let cfg = config(&app.config.owner)?;
+    if let Some(configured) = &cfg.owner_key {
+        return Err(Error::Failed(format!(
+            "the owner config already names an owner key ({}) that this box does not hold; \
+             `cy keychain init` would create another. Move a passphrase-sealed key with \
+             `cy keychain migrate --owner-key`, or remove `owner_key` to start a new one",
+            configured.trim()
+        )));
+    }
+    let keychain = keychain.map(|k| std::path::absolute(&k).unwrap_or(k));
+    let done = root::init(dir, keychain)?;
+    audit(
+        dir,
+        "keychain.init",
+        &done.account,
+        &serde_json::json!({
+            "keychain": done.keychain,
+            "recipient": done.recipient,
+            "owner_key": done.owner_key,
+            "trusted_cdhash": done.trusted_cdhash,
+        }),
+    )?;
+    let hint = format!(
+        "add to the owner config (cylinder.toml) on every box:\n[plugins.{}.config]\nowner_key = \
+         \"{}\"",
+        secrets::PLUGIN,
+        done.owner_key
+    );
+    let note = presence_note(app);
+    let out = serde_json::json!({
+        "keychain": done.keychain,
+        "account": done.account,
+        "recipient": done.recipient,
+        "owner_key": done.owner_key,
+        "trusted_cdhash": done.trusted_cdhash,
+        "owner_factor": "presence",
+        "hint": hint,
+        "note": note,
+    });
+    print(json, &out, || {
+        println!("keychain: {}", done.keychain);
+        println!("account: {}", done.account);
+        println!("recipient: {}", done.recipient);
+        println!("owner_key: {}", done.owner_key);
+        println!("trusted cdhash: {}", done.trusted_cdhash);
+        println!("{PRESENCE_NOTE}");
+        if let Some(n) = &note {
+            println!("note: {n}");
+        }
+        println!("{hint}");
+    })
+}
+
+/// `cy keychain migrate [--owner-key]`.
+fn keychain_migrate(
+    app: &App,
+    keychain: Option<PathBuf>,
+    move_owner: bool,
+    passphrase_file: Option<PathBuf>,
+    json: bool,
+) -> Result<(), Error> {
+    let dir = app.state_dir.as_path();
+    let cfg = config(&app.config.owner)?;
+    let sealed = dir.join(identity::OWNER_KEY_FILE).exists();
+    // Re-running `--owner-key` after the key moved finds no sealed file and keeps the item's key.
+    let signing = if move_owner && (sealed || !root::owner_in_keychain(dir)?) {
+        let passphrase = PassphraseInput {
+            file: passphrase_file,
+        }
+        .read(
+            "Owner passphrase (moves the owner signing key into the Keychain)",
+            false,
+        )?;
+        Some(identity::unseal_owner_key(dir, &passphrase)?)
+    } else {
+        None
+    };
+    let in_root = match root::load(dir)? {
+        State::Ready(r) => Some(r.owner_key),
+        _ => None,
+    };
+    let owner_key = match (&signing, cfg.owner_key.clone()) {
+        (Some(k), Some(configured)) if configured.trim() != hex(k.verifying_key().as_bytes()) => {
+            return Err(Error::Failed(
+                "the configured `owner_key` is not this box's owner signing key; nothing was \
+                 changed"
+                    .to_owned(),
+            ));
+        }
+        (Some(k), _) => hex(k.verifying_key().as_bytes()),
+        (None, Some(configured)) => configured,
+        (None, None) => in_root.ok_or_else(|| {
+            Error::Failed(format!(
+                "set `owner_key` under [plugins.{}.config] first: the Keychain root stores it so \
+                 a changed owner config cannot swap it",
+                secrets::PLUGIN
+            ))
+        })?,
+    };
+    let keychain = keychain.map(|k| std::path::absolute(&k).unwrap_or(k));
+    let done = root::migrate(dir, keychain, &owner_key, signing)?;
+    audit(
+        dir,
+        "keychain.migrate",
+        &done.account,
+        &serde_json::json!({
+            "keychain": done.keychain,
+            "recipient": done.recipient,
+            "trusted_cdhash": done.trusted_cdhash,
+            "new_identity": done.new_identity,
+            "removed": done.removed,
+            "owner_signing": done.owner_signing,
+            "removed_owner_key": done.removed_owner_key,
+        }),
+    )?;
+    let note = done.owner_signing.then(|| presence_note(app)).flatten();
+    let mut out = serde_json::to_value(&done).map_err(|e| Error::Failed(e.to_string()))?;
+    out["owner_factor"] = serde_json::json!(if done.owner_signing {
+        "presence"
+    } else {
+        "passphrase"
+    });
+    out["note"] = serde_json::json!(note);
+    print(json, &out, || {
+        println!("keychain: {}", done.keychain);
+        println!("account: {}", done.account);
+        println!("recipient: {}", done.recipient);
+        println!("owner key: {}", done.owner_key);
+        println!("trusted cdhash: {}", done.trusted_cdhash);
+        match &done.removed {
+            Some(p) => println!("removed: {p}"),
+            None if done.new_identity => {
+                println!("note: a new identity was created; add this box with `cy box add`");
+            }
+            None => {}
+        }
+        if let Some(p) = &done.removed_owner_key {
+            println!("removed: {p}");
+        }
+        if done.owner_signing {
+            println!("{PRESENCE_NOTE}");
+        } else if sealed {
+            println!(
+                "note: the owner key stays sealed with a passphrase; \
+                 `cy keychain migrate --owner-key` moves it into the Keychain"
+            );
+        }
+        if let Some(n) = &note {
+            println!("note: {n}");
         }
     })
 }

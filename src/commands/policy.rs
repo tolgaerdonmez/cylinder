@@ -420,12 +420,14 @@ fn file_diff(name: &str, old: Option<&str>, new: Option<&str>) -> Vec<String> {
 }
 
 /// `cy policy accept`: accepts the current default-branch content of a project's policy files.
-/// Accepting is `strong`: it needs the owner's passphrase at a terminal, and stays pending
-/// (exit 3) without one.
+/// Accepting is `strong`: it needs an owner factor (the owner's presence at a macOS prompt on a
+/// Mac with the Keychain owner key, else the passphrase at a terminal), and stays pending (exit 3)
+/// when nobody can give one here.
 ///
 /// # Errors
 ///
-/// A bad project name, unusable or possibly stale content, a config error or a wrong passphrase.
+/// A bad project name, unusable or possibly stale content, a config error, a wrong passphrase or
+/// a declined prompt.
 pub async fn accept(app: &App, project: &str) -> CyResult<Report> {
     let id = ProjectId::parse(project).map_err(policy_error)?;
     let (host, journal) = boot(app).await?;
@@ -464,28 +466,39 @@ pub async fn accept(app: &App, project: &str) -> CyResult<Report> {
     let outcome = if view.state() == ProjectState::Accepted {
         out.status = "already-accepted";
         Outcome::Ok
-    } else if let Some(passphrase) = approve::read_tty_passphrase("cylinder owner passphrase: ")? {
-        let approval = Approval {
-            factor: Some(approve::passphrase_factor(app, &passphrase)?),
-            quote: None,
-        };
-        acceptance::accept(
-            app.journal()?.store(),
-            &Cause::new(KERNEL),
-            &id,
-            &current,
-            &approval,
-        )
-        .map_err(CyError::internal)?;
-        out.status = "accepted";
-        Outcome::Ok
     } else {
-        out.hint = Some(
-            "accepting a project policy is `strong`: it needs the owner's passphrase at a \
-             terminal (`cy passphrase set` once, then `cy policy accept` at a terminal)"
-                .to_owned(),
+        let reason = format!(
+            "accept the policy of {id} at commit {}",
+            current.commit.chars().take(12).collect::<String>()
         );
-        Outcome::Pending
+        match approve::owner_factor(app, &reason)? {
+            approve::OwnerAnswer::Factor(factor) => {
+                let approval = Approval {
+                    factor: Some(factor),
+                    quote: None,
+                };
+                acceptance::accept(
+                    app.journal()?.store(),
+                    &Cause::new(KERNEL),
+                    &id,
+                    &current,
+                    &approval,
+                )
+                .map_err(CyError::internal)?;
+                out.status = "accepted";
+                Outcome::Ok
+            }
+            answer => {
+                out.hint = Some(format!(
+                    "accepting a project policy is `strong`: {}",
+                    answer.hint(
+                        "it needs the owner's passphrase at a terminal (`cy passphrase set` \
+                         once, then `cy policy accept` at a terminal)"
+                    )
+                ));
+                Outcome::Pending
+            }
+        }
     };
     let mut text = format!(
         "project: {} (commit {})\ncontent: {}\naccepted: {}\n",

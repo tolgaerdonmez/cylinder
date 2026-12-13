@@ -16,7 +16,7 @@ A behavior this document already lists under "What cylinder does not protect" is
 
 ## Actors
 
-- **Owner**: the person who sets cylinder up. Holds the owner passphrase, the owner signing key (sealed by that passphrase) and the owner's age identity (read from 1Password with `op`), and decides policy.
+- **Owner**: the person who sets cylinder up. Holds the owner signing key (on a Mac in the Keychain root, used after a Touch ID or account-password prompt; elsewhere sealed by the owner passphrase), the owner passphrase where one is used, and the owner's age identity (read from 1Password with `op`), and decides policy.
 - **Orchestrator**: the program that asks for grants and starts agent jobs, usually another agent acting for the owner. It relays approvals but is not trusted to invent them for `strong` actions.
 - **Job**: one agent process started with `cy run --grant …`, with the workspace of its grant.
 - **Box**: one machine running `cy`, with its own GitHub App, age identity and SSH keys.
@@ -30,7 +30,7 @@ What crosses each boundary, and what cylinder checks there:
 
 | Boundary | Checked by cylinder |
 |---|---|
-| Owner to cylinder | `strong` actions need the owner passphrase at a terminal (or, on a NixOS box, a request signed with the owner key); `word` actions need a relayed answer that contains a per-request code. |
+| Owner to cylinder | `strong` actions need the owner's presence at a macOS prompt (Touch ID or the account password) on a Mac whose owner key is in the Keychain, else the owner passphrase at a terminal (or, on a NixOS box, a request signed with the owner key); `word` actions need a relayed answer that contains a per-request code. |
 | Orchestrator to cylinder | Each grant is decided by the kernel against the owner's `policy.toml` and the project's accepted policy (`auto`, `word`, `strong`, `deny`). |
 | Job to cylinder | The credential helper and the `gh` shim answer only for the job's grant and only for the repositories it covers; secrets arrive only for the keys the grant names. |
 | Project repository to cylinder | Policy and secrets are read only from the default branch, fetched by `cy` itself (the caller's checkout, remotes and `GIT_*` variables are ignored). A project policy can loosen a verdict only after the owner accepted its exact content; a secret is read only when a manifest signed by the owner key covers its exact ciphertext. |
@@ -46,7 +46,8 @@ What crosses each boundary, and what cylinder checks there:
 - **Secret files on Linux stay in memory.** On Linux `cy run` refuses to write secret files to a directory that is not `tmpfs` or `ramfs`; files are `0400` and removed when the command exits.
 - **Root material at rest.** App keys, tokens and the passphrase hash are `0600` files that `cy` refuses to read through a symlink or with loose permissions.
 - **Separation on NixOS boxes.** With the NixOS module, root material and state belong to a dedicated `cylinder` user that orchestrators and jobs cannot read; jobs run as a separate worker user that is never an orchestrator and cannot grant, approve or end other grants.
-- **Programs bound to secrets on macOS.** Once the box uses the Keychain root (`cy keychain migrate`), the box identity and owner key live in a Keychain item only the current hardened `cy` can read, and a bound secret is handed, over a pipe, only to a running program whose code hash the owner approved. This relies on `cy` running with the macOS hardened runtime, which the Nix build gives it. A `cy` built with plain `cargo build` is not hardened and does not refuse the Keychain commands, so on such a build this protection does not hold; use the Nix build on a Mac (#15).
+- **Owner key and owner actions on macOS.** With the Keychain default (`cy keychain init`, or `cy keychain migrate --owner-key`) the owner signing key exists only in the Keychain item, and `cy` signs manifests and remote-box requests, approves `strong` grants and accepts project policy only after a LocalAuthentication prompt (Touch ID or the account password) that names the action. A same-user program can neither read the key nor answer the prompt. The check runs in `cy`'s own code, so it needs the hardened Nix build.
+- **Programs bound to secrets on macOS.** Once the box uses the Keychain root (`cy keychain init` or `cy keychain migrate`), the box identity and owner key live in a Keychain item only the current hardened `cy` can read, and a bound secret is handed, over a pipe, only to a running program whose code hash the owner approved. This relies on `cy` running with the macOS hardened runtime, which the Nix build gives it. A `cy` built with plain `cargo build` is not hardened and does not refuse the Keychain commands, so on such a build this protection does not hold; use the Nix build on a Mac (#15).
 - **Kubernetes roles that stay narrow.** Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`, `bind`, `impersonate` or `kube-system`, and every role token is re-checked against its declaration before its kubeconfig is written.
 - **An audit trail.** Grants, approvals, token mints, secret deliveries and plugin installs are recorded without values.
 
@@ -59,6 +60,7 @@ Any same-user process can read the state directory, the root store and the datab
 `cy doctor` says `separation: none`, and every grant result carries that warning.
 The exception is secrets once the box uses the Keychain root (`separation: keychain-bound (secrets only)`): a same-user program cannot read the Keychain item, but it can delete it or replace it with its own.
 Either one stops the box from decrypting (denial of service) and reveals nothing; but `cy` cannot tell a replaced item from its own, so a box whose recipient changed for an unknown reason must not be registered again.
+The Keychain default does not change this: its Touch ID prompt guards what `cy` itself does with the owner key and approvals. A same-user process can still write the journal to approve a grant, rewrite the Keychain marker so that `cy` falls back to a passphrase whose hash it also wrote, or run `cy` so that a prompt appears that the owner did not start; the prompt names the action, and an owner who confirms it without reading is out of scope. The owner key has no copy outside the Keychain item, so deleting the item also destroys the key.
 Debugger attach to the hardened `cy` is left to macOS and was not tested.
 
 ### Linux: separation needs the NixOS module
@@ -104,5 +106,5 @@ A role that can create pods can still start a pod that mounts any Secret or runs
 
 - An attacker with root on the box, or with the owner's user account on macOS (see above).
 - A compromised GitHub, Kubernetes API server, sops, git, `op` or other program cylinder runs from `PATH` outside `cy-priv`.
-- A malicious owner, or an owner who approves a `strong` request without reading it.
+- A malicious owner, or an owner who approves a `strong` request (or confirms a Touch ID prompt) without reading it.
 - Denial of service by a same-user process (deleting state or the Keychain item).
