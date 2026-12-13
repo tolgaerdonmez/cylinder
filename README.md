@@ -33,9 +33,10 @@ Today there are two common answers, and both are bad:
 
 - **Short-lived, narrowly scoped grants.** A grant names one job, the repositories it may touch and the access it needs, such as `github:acme/app#contents=write`. By default it lapses 24 hours after its last use and after 7 days at most, and `cy run --end-on-exit` ends it when the job exits.
 - **GitHub App tokens instead of your login.** Each machine (a *box*) has its own GitHub App, installed on the repositories you choose. Inside a job, git and `gh` get tokens from cylinder's credential helper and `gh` shim, which check the grant on every request; the job's environment holds no `GH_TOKEN`. In the default `user` mode the work shows as you with the App's badge, and every commit and pull request names the agent. `app-bot` mode mints installation tokens limited to the grant's repositories and revokes them when the grant ends.
-- **Approval levels.** Each capability gets a verdict from your rules: `auto` (granted at once), `word` (your orchestrator relays a summary and a code to you, and your reply must contain the code), `strong` (your passphrase, typed at a terminal) or `deny`. Anything no rule matches is `strong`, and writing to more than one repository or asking for a longer lifetime raises a grant to at least `word`.
+- **Approval levels.** Each capability gets a verdict from your rules: `auto` (granted at once), `word` (your orchestrator relays a summary and a code to you, and your reply must contain the code), `strong` (on a Mac, Touch ID or your account password at a macOS prompt; on Linux, your passphrase typed at a terminal) or `deny`. Anything no rule matches is `strong`, and writing to more than one repository or asking for a longer lifetime raises a grant to at least `word`.
 - **Encrypted secrets, signed by you.** Agent secrets live in the project repository as [sops](https://github.com/getsops/sops) files encrypted to each box's [age](https://age-encryption.org) key, listed in a manifest you sign. `cy` reads them only from the default branch and only when your signature covers the exact ciphertext, then gives a job just the keys its grant names, as `0400` files or environment variables.
-- **Secrets bound to one program (macOS).** `cy bind` ties secret keys to a program's code hash (cdhash). `cy exec` starts the program, checks the running process's code and hands it the secrets over a pipe; a rebuilt or different program gets nothing. The box's keys move into a Keychain item that only the current `cy` can read.
+- **Keys in the Keychain (macOS).** By default a Mac keeps the box's age identity and your owner signing key only in a Keychain item that only the current `cy` can read, never in a file, and you confirm owner actions with Touch ID instead of a passphrase.
+- **Secrets bound to one program (macOS).** `cy bind` ties secret keys to a program's code hash (cdhash). `cy exec` starts the program, checks the running process's code and hands it the secrets over a pipe; a rebuilt or different program gets nothing.
 - **An audit log.** Grants, approvals, token mints, pushes and secret deliveries go into a hash-chained log, never with their values.
 
 - **Modular.** Each kind of access comes from a provider: GitHub access is itself a built-in plugin, and Kubernetes kubeconfigs (view-only or owner-declared roles) and per-box SSH keys sit beside it. Plugins add providers and commands, in any language that speaks the `cylinder-plugin/1` protocol (SDKs for Rust, TypeScript and Python); each is pinned by content hash and installed only with your approval.
@@ -72,7 +73,7 @@ Follow the Quick start in its README: do every "Agent" step yourself
 and ask me only for the "You" steps.
 ```
 
-On a fresh machine the agent does the work. Besides confirming its proposed config, you are needed three times, each for something an agent must not do for you: twice in the browser and once at a terminal.
+On a fresh Mac the agent does the work. Besides confirming its proposed config, you are needed twice, both in the browser, for things an agent must not do for you. There is no passphrase: later, a `strong` approval asks for your Touch ID.
 
 | Step | Agent | You |
 |---|---|---|
@@ -80,9 +81,8 @@ On a fresh machine the agent does the work. Besides confirming its proposed conf
 | 2. Configure | proposes a box name, your commit identity (from `git config`) and your GitHub accounts, then writes `cylinder.toml` | confirm |
 | 3. GitHub App | runs `cy github setup` and gives you a local link | create the App, install it on your repositories, turn on the device flow |
 | 4. Log in | runs `cy github login` and gives you a code | enter the code on github.com |
-| 5. Passphrases | | type them at a terminal: `cy passphrase set`, and `cy secret owner-key init` |
-| 6. Keychain (macOS) | adds your owner key to the config and runs `cy keychain migrate` | |
-| 7. Check | runs `cy doctor` | |
+| 5. Keys (macOS) | runs `cy keychain init` and adds the owner key it prints to the config | |
+| 6. Check | runs `cy doctor` | |
 
 The steps in detail:
 
@@ -102,8 +102,8 @@ cargo install --locked --path .
 ```
 
 > [!WARNING]
-> On macOS a cargo-built `cy` is not signed with the hardened runtime, so other programs could inject code into it.
-> It is fine for grants; for `cy keychain`, `cy bind` and `cy exec` use the Nix build.
+> On macOS a cargo-built `cy` is not signed with the hardened runtime, so other programs could inject code into it and read the Keychain keys or skip the Touch ID check.
+> It is fine for trying grants out; for the Keychain setup below, `cy bind` and `cy exec` use the Nix build.
 
 cylinder also needs `git`, and [sops](https://github.com/getsops/sops) 3.10 or newer for secrets.
 
@@ -138,36 +138,34 @@ cy github login --box laptop
 
 *You:* open the address it prints and enter the code. This happens once per box.
 
-**5. Set your passphrases.** *You*, in a terminal (in Claude Code, prefix each with `!`):
+**5. Create the box's keys in the Keychain (macOS).** *Agent* runs:
 
 ```sh
-cy passphrase set           # approves strong grants
-cy secret owner-key init    # creates the key that signs agent secrets, sealed with a passphrase
+cy keychain init
 ```
 
-`cy` reads passphrases only from a terminal, so what they guard stays yours.
-`owner-key init` prints the owner key's public half as `owner_key = "…"`.
+It creates the box's age identity and the owner key that signs agent secrets inside a Keychain item that only this `cy` can read. Neither key is ever written to a file, and no passphrase is set.
+It prints the owner key's public half as `owner_key = "…"`; the agent adds that line under `[plugins.secrets-sops.config]` in `cylinder.toml`.
 
-**6. Move the box's keys into the Keychain (macOS).** *Agent* adds that line under `[plugins.secrets-sops.config]` in `cylinder.toml` and runs:
-
-```sh
-cy keychain migrate
-```
-
-The box's age identity and the owner key now live in a Keychain item that only this `cy` can read, instead of a plain file.
+From then on, the owner actions on this Mac (approving a `strong` grant, accepting a project policy, signing agent secrets) show a macOS prompt that you confirm with Touch ID or your account password.
+The prompt names what it approves: read it before you confirm. No prompt can appear without a logged-in GUI session (over SSH, say), so those actions wait until you are at the Mac.
 After each `cy` update, *you* run `cy keychain trust` once and approve the Keychain prompt.
 
-**7. Check the box.** *Agent* runs:
+> [!NOTE]
+> On Linux and remote boxes owner actions use a passphrase instead: *you* run `cy passphrase set` and `cy secret owner-key init` at a terminal ([guide](docs/guide.md#the-keychain-on-macos)).
+> A Mac set up with passphrases before keeps working as it is; `cy keychain migrate --owner-key` moves it to the Keychain, and `cy doctor` says so.
+
+**6. Check the box.** *Agent* runs:
 
 ```sh
 cy doctor
 ```
 
-It checks the journal, the audit chain, the App, the plugins and where the box's keys live.
+It checks the journal, the audit chain, the App, the plugins, where the box's keys live and how owner actions are confirmed.
 
 From here your orchestrator (the agent or script that hands out work) requests grants and runs agents in them.
 
-**8. Grant a job and run an agent in it.** The default profile asks for contents, pull-request and issue write access, which your orchestrator gets at once for one repository:
+**7. Grant a job and run an agent in it.** The default profile asks for contents, pull-request and issue write access, which your orchestrator gets at once for one repository:
 
 ```console
 $ cy grant fix-123 --repo acme/app --harness claude
@@ -181,7 +179,7 @@ $ cy run --grant g_b685b53ee1188b39 --end-on-exit -- claude
 
 Inside, `git push` and `gh pr create` work for `acme/app` and nothing else, each commit ends with `Agent: fix-123 (claude, laptop)`, and the grant ends when the agent exits.
 
-**9. Approve a wider grant.** Two repositories need your word: the orchestrator relays a summary and a code to you, and your reply must contain the code.
+**8. Approve a wider grant.** Two repositories need your word: the orchestrator relays a summary and a code to you, and your reply must contain the code.
 
 ```console
 $ cy grant wide-1 --repo acme/app --repo acme/lib
@@ -193,6 +191,8 @@ $ cy approve g_04993b53f14b0e6a --quote "yes 9YXUG7"
 $ cy grant resume g_04993b53f14b0e6a
 grant g_04993b53f14b0e6a: active
 ```
+
+A `strong` grant (anything no rule matches) waits for you instead: `cy approve g_…` shows the Touch ID prompt on the Mac.
 
 Next: [secrets for agents](docs/guide.md#agent-secrets), [policy rules](docs/guide.md#grants), [Linux boxes](docs/guide.md#linux-boxes-and-remote-boxes) and the [`cy axi` agent interface](docs/guide.md#agent-interface-cy-axi).
 
@@ -218,10 +218,10 @@ You do not need cylinder:
 | Command | What it does |
 |---|---|
 | `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`); `cy grant list\|show\|resume\|end` manage it. |
-| `cy approve <grant> [--quote "…"]` | Approve a pending grant: `--quote` with the owner's words for `word`, the passphrase at a terminal for `strong`. |
+| `cy approve <grant> [--quote "…"]` | Approve a pending grant: `--quote` with the owner's words for `word`; for `strong`, Touch ID or the account password at a macOS prompt (on Linux, the passphrase at a terminal). |
 | `cy run --grant <grant> [--end-on-exit] -- <cmd>` | Run a command in the grant's workspace: credential helper, `gh` shim, secret files. |
 | `cy bind add\|remove\|list`, `cy exec <owner/repo> <binding>` | Bind secret keys to one program by cdhash, then run it and hand it the secrets on a pipe (macOS). |
-| `cy keychain migrate\|trust\|status` | Move the box's age identity and owner key into a Keychain item only this `cy` can read; re-trust after a `cy` update. |
+| `cy keychain init\|migrate\|trust\|status` | Keep the box's age identity and owner key in a Keychain item only this `cy` can read: `init` on a fresh Mac, `migrate [--owner-key]` for one set up with files and passphrases; re-trust after a `cy` update. |
 | `cy secret init\|owner-key init\|set\|allow\|list\|verify`, `cy box identity\|add\|remove` | Manage sops-encrypted agent secrets, their signed manifest and which boxes can decrypt them. |
 | `cy doctor [--offline]`, `cy gc` | Report health (journal, audit chain, GitHub, plugins, separation); undo what crashed or expired. |
 | `cy github setup\|login\|import\|rotate\|status` | The box's GitHub App and user login. |
@@ -240,11 +240,14 @@ What it protects, on every platform:
 - A job gets tokens only for the repositories its grant covers; the helper and the shim refuse the rest.
 - Secrets come only from the default branch, only when your signature covers their exact ciphertext, and only the keys a grant names. Values never appear in argv, the workspace `env` file, audit records or `cy` output.
 - Root material (the App key, tokens, the passphrase hash) is kept in `0600` files that `cy` will not read through a symlink, and nothing prints it.
+- On a Mac set up with `cy keychain init`, the box identity and the owner signing key exist only in a Keychain item that only the current hardened `cy` can read, so another program cannot copy them. `cy` signs with the owner key, approves `strong` grants and accepts project policy only after you confirm a macOS prompt with Touch ID or your account password, and a program cannot answer that prompt for you.
 - Every grant, approval, token mint and secret delivery is in the audit log.
 
 What it does not protect today:
 
-- **On macOS, and on Linux without the NixOS module, agents run as the same user as cylinder.** Tiers, role checks and audit are advisory: a same-user process can read the root store or forge the passphrase hash. Secrets in the Keychain root are the exception, but a same-user program can still delete or replace that item.
+- **On macOS, and on Linux without the NixOS module, agents run as the same user as cylinder.** Tiers, role checks and audit are advisory: a same-user process can read the root store, forge the passphrase hash or write cylinder's journal, and so mark a grant approved without any passphrase or prompt.
+- **The Keychain default does not separate agents from cylinder on a Mac.** It keeps your keys from being read and makes `cy` ask for Touch ID before it signs or approves, but a same-user program can still delete or replace the Keychain item (the box then stops working), change cylinder's state instead of asking `cy`, or run `cy` so that a prompt appears for something you did not start. The Touch ID check runs inside `cy`, so it holds only for the hardened Nix build. `cy doctor` says `separation: keychain-bound (secrets only)`.
+- **The owner key in the Keychain has no backup.** It never leaves the item; if the item is lost, create a new owner key and sign each project's secrets again.
 - **A job can read its own grant's token.** The credential helper answers anyone inside the workspace. In `user` mode that token is your user token for the box's App: valid for up to 8 hours on every repository the App is installed on and you can reach, and ending a grant cannot revoke it. Use `app-bot` mode when a job must hold no more than its repositories.
 - **`word` trusts the relay.** Against a compromised orchestrator `word` is the same as `auto`; use `strong` for what an orchestrator must not approve alone.
 - **Jobs on a NixOS box share one worker user**, so a job can read another grant's lease and act under it.
@@ -267,12 +270,11 @@ Planned:
 
 - `cy` setup for Linux without NixOS (users, sudo rules, config).
 - Isolating agent jobs from each other on Linux, and routing the remaining state-changing commands through `cy-priv`.
-- The Keychain root by default on macOS, so a fresh box never keeps its keys in a plain file.
 - Real agent separation and a tamper-proof Keychain item on macOS.
 - Keeping delivered secret files off disk on macOS.
 - Per-program secret binding on Linux, and allowing only approved code to start a bound program.
 - A plugin sandbox.
-- Approvals in a UI pop-up instead of the terminal, and `cy axi request` / `cy axi audit` for agents.
+- Approvals in a pop-up on Linux too (macOS already uses a Touch ID prompt), and `cy axi request` / `cy axi audit` for agents.
 - A central audit server across boxes.
 
 ## Development

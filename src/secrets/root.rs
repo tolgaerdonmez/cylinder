@@ -22,15 +22,23 @@
 //! A `cy` with another cdhash (an update, or an old build) cannot read the item until the
 //! owner approves it once at a Keychain prompt with `cy keychain trust`, which then rewrites
 //! the item so only that `cy` is trusted.
+//!
+//! The item may also hold the owner signing key (the `keychain-default` change): `cy keychain
+//! init` creates it there on a fresh Mac, `cy keychain migrate --owner-key` moves a
+//! passphrase-sealed one in. The marker then says so (version 2), and the box confirms owner-only
+//! actions with the owner's presence ([`crate::presence`]) instead of a passphrase. The key never
+//! leaves the item, so it has no backup: losing the item means a new owner key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::identity::{self, Identity, read_private, write_private};
-use super::{Error, Result};
+use super::{Error, Result, hex, unhex};
+use crate::presence::{Presence, PresenceError};
 
 /// The marker file, relative to the state directory.
 pub const MARKER_FILE: &str = "root/keychain.json";
@@ -43,7 +51,7 @@ const STAGING: &str = ".next";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Location {
-    /// Marker format version (1).
+    /// Marker format version: 1, or 2 when the item holds the owner signing key.
     pub version: u32,
     /// The keychain file; `None` is the user's default (login) keychain.
     pub keychain: Option<PathBuf>,
@@ -51,6 +59,39 @@ pub struct Location {
     pub service: String,
     /// The item's account.
     pub account: String,
+    /// Whether the item holds the owner signing key: the box then confirms owner-only actions
+    /// with the owner's presence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_signing: bool,
+}
+
+impl Location {
+    fn new(state_dir: &Path, keychain: Option<PathBuf>, owner_signing: bool) -> Self {
+        let account = std::path::absolute(state_dir)
+            .unwrap_or_else(|_| state_dir.to_path_buf())
+            .display()
+            .to_string();
+        Self {
+            version: if owner_signing { 2 } else { 1 },
+            keychain,
+            service: SERVICE.to_owned(),
+            account,
+            owner_signing,
+        }
+    }
+
+    /// Whether `other` names the same item (ignoring what it holds).
+    fn same_item(&self, other: &Self) -> bool {
+        self.keychain == other.keychain
+            && self.service == other.service
+            && self.account == other.account
+    }
+
+    fn holding_owner(mut self, owner_signing: bool) -> Self {
+        self.owner_signing = owner_signing;
+        self.version = if owner_signing { 2 } else { 1 };
+        self
+    }
 }
 
 /// A binding this box approved, pinned so an older signed manifest cannot bring back another
@@ -71,6 +112,9 @@ struct Payload {
     kind: String,
     identity: String,
     owner_key: String,
+    /// The owner signing key's seed in hex (payload version 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner_signing: Option<String>,
     #[serde(default)]
     bound: BTreeMap<String, BTreeMap<String, Pin>>,
 }
@@ -83,6 +127,8 @@ pub struct Root {
     pub identity: Identity,
     /// The owner's ed25519 public key (hex) that signs manifests.
     pub owner_key: String,
+    /// The owner signing key itself, when this box holds it in the Keychain.
+    pub owner_signing: Option<Box<SigningKey>>,
     /// Project → binding name → pin.
     pub bound: BTreeMap<String, BTreeMap<String, Pin>>,
     /// Where it lives.
@@ -108,15 +154,19 @@ fn failed(e: impl std::fmt::Display) -> Error {
 impl Root {
     fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         let payload = Payload {
-            version: 1,
+            version: if self.owner_signing.is_some() { 2 } else { 1 },
             kind: KIND.to_owned(),
             identity: self.identity.expose().to_owned(),
             owner_key: self.owner_key.clone(),
+            owner_signing: self.owner_signing.as_ref().map(|k| hex(k.as_bytes())),
             bound: self.bound.clone(),
         };
-        serde_json::to_vec(&payload)
+        let out = serde_json::to_vec(&payload)
             .map(Zeroizing::new)
-            .map_err(failed)
+            .map_err(failed);
+        drop(Zeroizing::new(payload.identity));
+        drop(payload.owner_signing.map(Zeroizing::new));
+        out
     }
 
     fn decode(bytes: &[u8], location: Location) -> Result<Self> {
@@ -127,7 +177,13 @@ impl Root {
             )
         })?;
         let id_text = Zeroizing::new(payload.identity);
-        if payload.version != 1 || payload.kind != KIND {
+        let seed_text = payload.owner_signing.map(Zeroizing::new);
+        let known = match payload.version {
+            1 => seed_text.is_none(),
+            2 => seed_text.is_some(),
+            _ => false,
+        };
+        if !known || payload.kind != KIND {
             return Err(Error::Failed(
                 "the Keychain root item has an unknown format".to_owned(),
             ));
@@ -135,9 +191,33 @@ impl Root {
         let identity = Identity::parse(&id_text)
             .map_err(|e| Error::Failed(format!("the Keychain root item: {e}")))?;
         identity::parse_verifying_key(&payload.owner_key)?;
+        let owner_signing = match seed_text {
+            None => None,
+            Some(text) => {
+                let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
+                    unhex(&text)
+                        .map(Zeroizing::new)
+                        .and_then(|b| b.as_slice().try_into().ok())
+                        .ok_or_else(|| {
+                            Error::Failed(
+                                "the Keychain root's owner signing key is malformed".to_owned(),
+                            )
+                        })?,
+                );
+                let key = SigningKey::from_bytes(&seed);
+                if hex(key.verifying_key().as_bytes()) != payload.owner_key {
+                    return Err(Error::Failed(
+                        "the Keychain root's owner signing key does not match its owner key"
+                            .to_owned(),
+                    ));
+                }
+                Some(Box::new(key))
+            }
+        };
         Ok(Self {
             identity,
             owner_key: payload.owner_key,
+            owner_signing,
             bound: payload.bound,
             location,
         })
@@ -192,7 +272,7 @@ pub fn location(state_dir: &Path) -> Result<Option<Location>> {
     };
     let location: Location = serde_json::from_str(&text)
         .map_err(|e| Error::Failed(format!("{}: {e}", path.display())))?;
-    if location.version != 1 {
+    if location.version != if location.owner_signing { 2 } else { 1 } {
         return Err(Error::Failed(format!(
             "{}: unsupported version {}",
             path.display(),
@@ -297,12 +377,16 @@ pub struct Migrated {
     pub recipient: String,
     /// The owner key stored with it.
     pub owner_key: String,
+    /// Whether the item holds the owner signing key (owner actions use presence).
+    pub owner_signing: bool,
     /// The cdhash the item trusts.
     pub trusted_cdhash: String,
     /// Whether the identity is new (no plain file existed).
     pub new_identity: bool,
-    /// The plain file removed, if any.
+    /// The plain identity file removed, if any.
     pub removed: Option<String>,
+    /// The passphrase-sealed owner key file removed, if any.
+    pub removed_owner_key: Option<String>,
 }
 
 /// Whether a person is there to answer a Keychain prompt: stdin is a terminal and
@@ -315,27 +399,35 @@ pub fn interactive() -> bool {
 
 /// `cy keychain migrate`: moves (or creates) the box identity and the owner key into a
 /// Keychain item trusted only by this `cy`, verifies it reads back, writes the marker and only
-/// then removes `root/age.key`.
+/// then removes `root/age.key`. With `owner_signing` (`--owner-key`) the owner signing key moves
+/// in too and `root/owner-signing.json` is removed after the read-back; without it an owner key
+/// already in the item stays there.
 ///
 /// # Errors
 ///
-/// No valid owner key, an item already exists that this `cy` cannot use, or a Keychain or
-/// file error. Nothing is removed on error.
-pub fn migrate(state_dir: &Path, keychain: Option<PathBuf>, owner_key: &str) -> Result<Migrated> {
+/// No valid owner key, a signing key that is not `owner_key`, an item already exists that this
+/// `cy` cannot use, or a Keychain or file error. Nothing is removed on error.
+pub fn migrate(
+    state_dir: &Path,
+    keychain: Option<PathBuf>,
+    owner_key: &str,
+    owner_signing: Option<SigningKey>,
+) -> Result<Migrated> {
     identity::parse_verifying_key(owner_key)?;
-    let account = std::path::absolute(state_dir)
-        .unwrap_or_else(|_| state_dir.to_path_buf())
-        .display()
-        .to_string();
-    let location = Location {
-        version: 1,
-        keychain,
-        service: SERVICE.to_owned(),
-        account,
-    };
+    let owner_key = owner_key.trim().to_owned();
+    if let Some(k) = &owner_signing
+        && hex(k.verifying_key().as_bytes()) != owner_key
+    {
+        return Err(Error::Failed(
+            "the owner signing key is not the configured `owner_key`; nothing was changed"
+                .to_owned(),
+        ));
+    }
+    let moving_owner = owner_signing.is_some();
+    let place = Location::new(state_dir, keychain, false);
     let marked = self::location(state_dir)?;
     if let Some(existing) = &marked
-        && *existing != location
+        && !existing.same_item(&place)
     {
         return Err(Error::Failed(format!(
             "this box already uses the Keychain root in {}; run `cy keychain status`",
@@ -356,21 +448,24 @@ pub fn migrate(state_dir: &Path, keychain: Option<PathBuf>, owner_key: &str) -> 
     };
     let root = Root {
         identity,
-        owner_key: owner_key.trim().to_owned(),
+        owner_key,
+        owner_signing: owner_signing.map(Box::new),
         bound: BTreeMap::new(),
-        location: location.clone(),
+        location: place.clone(),
     };
-    let expected = match platform::read(&location, &location.account, interactive())? {
+    let written = match platform::read(&place, &place.account, interactive())? {
         Read::Missing => {
-            platform::create(&location, &location.account, &root.encode()?)?;
-            root.identity.recipient().to_owned()
+            platform::create(&place, &place.account, &root.encode()?)?;
+            root
         }
         Read::Found(bytes) => {
-            keep_existing(&bytes, &location, &root, plain.is_some(), marked.is_some())?
+            keep_existing(&bytes, &place, root, plain.is_some(), marked.is_some())?
         }
         Read::Denied(why) => return Err(untrusted(&why)),
     };
-    write_marker(state_dir, &location)?;
+    let expected = written.identity.recipient().to_owned();
+    let holds_owner = written.owner_signing.is_some();
+    write_marker(state_dir, &place.holding_owner(holds_owner))?;
     // Verify through the normal path, without prompts, before removing anything.
     let check = match load(state_dir)? {
         State::Ready(r) => r,
@@ -379,56 +474,60 @@ pub fn migrate(state_dir: &Path, keychain: Option<PathBuf>, owner_key: &str) -> 
         State::File => return Err(Error::Failed("the marker was not written".to_owned())),
     };
     let got_recipient = check.identity.recipient().to_owned();
-    if expected != got_recipient || check.owner_key != root.owner_key {
+    if expected != got_recipient
+        || check.owner_key != written.owner_key
+        || check.owner_signing.is_some() != holds_owner
+    {
         return Err(Error::Failed(
-            "the Keychain copy does not match; the plain file was kept".to_owned(),
+            "the Keychain copy does not match; the plain files were kept".to_owned(),
         ));
     }
+    let remove = |path: &Path| -> Result<Option<String>> {
+        std::fs::remove_file(path)
+            .map_err(|e| Error::Failed(format!("{}: {e}", path.display())))?;
+        Ok(Some(path.display().to_string()))
+    };
     let removed = if plain.is_some() {
-        std::fs::remove_file(&file)
-            .map_err(|e| Error::Failed(format!("{}: {e}", file.display())))?;
-        Some(file.display().to_string())
+        remove(&file)?
+    } else {
+        None
+    };
+    let owner_file = state_dir.join(identity::OWNER_KEY_FILE);
+    let removed_owner_key = if moving_owner && owner_file.exists() {
+        remove(&owner_file)?
     } else {
         None
     };
     Ok(Migrated {
-        keychain: platform::keychain_path(&location),
-        account: location.account,
+        keychain: platform::keychain_path(&check.location),
+        account: check.location.account.clone(),
         recipient: got_recipient,
         owner_key: check.owner_key,
+        owner_signing: holds_owner,
         trusted_cdhash: self_cdhash().unwrap_or_default(),
         new_identity,
         removed,
+        removed_owner_key,
     })
 }
 
 /// `migrate` found an item under the root's name: keep it only when this box can show it made
 /// it (`root/age.key` holds the same identity, or the marker exists), and then rewrite it with
-/// this `cy`'s ACL. Returns the recipient it holds.
+/// this `cy`'s ACL, adding the owner signing key being moved. Returns the root it wrote.
 fn keep_existing(
     bytes: &[u8],
     location: &Location,
-    root: &Root,
+    root: Root,
     from_plain: bool,
     marked: bool,
-) -> Result<String> {
+) -> Result<Root> {
     // A re-run after an interrupted or finished migration. Without the plain file and
     // without the marker nothing shows this box ever made the item: any same-user
     // program can create one under this name, with its own identity and an ACL it
     // chose, so adopting it would make its recipient this box's.
     let existing = Root::decode(bytes, location.clone())?;
     if !from_plain && !marked {
-        return Err(Error::Failed(format!(
-            "{} already has a cylinder item for this state directory, but this box \
-             never migrated to it, so cy cannot tell who created it; nothing was \
-             changed. If you did not create it, treat the box as tampered with. To \
-             start over with a new identity, delete it (`security \
-             delete-generic-password -s {} -a '{}'`) and run `cy keychain migrate` \
-             again",
-            platform::keychain_path(location),
-            location.service,
-            location.account
-        )));
+        return Err(planted(location));
     }
     if from_plain && existing.identity.recipient() != root.identity.recipient() {
         return Err(Error::Failed(
@@ -443,16 +542,175 @@ fn keep_existing(
         ));
     }
     // Whoever created the item chose its ACL: write a fresh one only this cy can read.
-    let keep = if from_plain { root } else { &existing };
+    let moving = root.owner_signing.clone();
+    let mut keep = if from_plain { root } else { existing };
+    keep.owner_signing = moving.or(keep.owner_signing);
     rewrite(location, &keep.encode()?)?;
-    Ok(existing.identity.recipient().to_owned())
+    Ok(keep)
+}
+
+fn planted(location: &Location) -> Error {
+    Error::Failed(format!(
+        "{} already has a cylinder item for this state directory, but this box never \
+         migrated to it, so cy cannot tell who created it; nothing was changed. If you did not \
+         create it, treat the box as tampered with. To start over with a new identity, delete it \
+         (`security delete-generic-password -s {} -a '{}'`) and run the command again",
+        platform::keychain_path(location),
+        location.service,
+        location.account
+    ))
+}
+
+/// What `cy keychain init` did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Initialized {
+    /// The keychain file.
+    pub keychain: String,
+    /// The item's account.
+    pub account: String,
+    /// The new box recipient.
+    pub recipient: String,
+    /// The new owner public key (hex), for `owner_key` in the owner config.
+    pub owner_key: String,
+    /// The cdhash the item trusts.
+    pub trusted_cdhash: String,
+}
+
+/// `cy keychain init`: on a fresh box, creates a new age identity and a new owner signing key
+/// directly in a Keychain item trusted only by this `cy`, reads it back and writes the marker
+/// (version 2). No key is ever written to a file and no passphrase is asked.
+///
+/// # Errors
+///
+/// The box already has a marker, `root/age.key` or `root/owner-signing.json`; an item for this
+/// state directory already exists; or a Keychain or file error.
+pub fn init(state_dir: &Path, keychain: Option<PathBuf>) -> Result<Initialized> {
+    if let Some(l) = self::location(state_dir)? {
+        return Err(Error::Failed(format!(
+            "this box already uses the Keychain root in {}; run `cy keychain status`",
+            platform::keychain_path(&l)
+        )));
+    }
+    if state_dir.join(identity::IDENTITY_FILE).exists() {
+        return Err(Error::Failed(format!(
+            "this box already has an age identity in {}; move it with `cy keychain migrate` \
+             (add --owner-key to move a passphrase-sealed owner key too)",
+            identity::IDENTITY_FILE
+        )));
+    }
+    if state_dir.join(identity::OWNER_KEY_FILE).exists() {
+        return Err(Error::Failed(format!(
+            "this box already has a passphrase-sealed owner key in {}; move it with \
+             `cy keychain migrate --owner-key`",
+            identity::OWNER_KEY_FILE
+        )));
+    }
+    let location = Location::new(state_dir, keychain, true);
+    let staging = format!("{}{STAGING}", location.account);
+    for account in [location.account.as_str(), staging.as_str()] {
+        if !matches!(platform::read(&location, account, false)?, Read::Missing) {
+            return Err(planted(&location));
+        }
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(seed.as_mut()).map_err(|e| Error::Failed(format!("no randomness: {e}")))?;
+    let signing = SigningKey::from_bytes(&seed);
+    let root = Root {
+        identity: Identity::generate(),
+        owner_key: hex(signing.verifying_key().as_bytes()),
+        owner_signing: Some(Box::new(signing)),
+        bound: BTreeMap::new(),
+        location: location.clone(),
+    };
+    let bytes = root.encode()?;
+    platform::create(&location, &location.account, &bytes)?;
+    // Read back before the marker exists, so a failure leaves the box as it was.
+    match platform::read(&location, &location.account, false)? {
+        Read::Found(b) if b.as_slice() == bytes.as_slice() => {}
+        _ => {
+            return Err(Error::Failed(
+                "the new Keychain item does not read back; nothing was set up".to_owned(),
+            ));
+        }
+    }
+    write_marker(state_dir, &location)?;
+    Ok(Initialized {
+        keychain: platform::keychain_path(&location),
+        account: location.account,
+        recipient: root.identity.recipient().to_owned(),
+        owner_key: root.owner_key.clone(),
+        trusted_cdhash: self_cdhash().unwrap_or_default(),
+    })
+}
+
+/// Whether this box keeps the owner signing key in the Keychain root (the marker says so), and
+/// so confirms owner-only actions with the owner's presence instead of a passphrase.
+///
+/// # Errors
+///
+/// A malformed marker.
+pub fn owner_in_keychain(state_dir: &Path) -> Result<bool> {
+    Ok(self::location(state_dir)?.is_some_and(|l| l.owner_signing))
+}
+
+/// The owner signing key from the Keychain root.
+///
+/// # Errors
+///
+/// The root cannot be read (no marker, untrusted, missing), or it does not hold the key.
+pub fn owner_signing_key(state_dir: &Path) -> Result<SigningKey> {
+    require(state_dir)?
+        .owner_signing
+        .map(|k| *k)
+        .ok_or_else(|| {
+            Error::Failed(
+            "the Keychain root does not hold the owner signing key although the marker says it \
+             does; run `cy keychain status`"
+                .to_owned(),
+        )
+        })
+}
+
+/// Asks the owner to confirm `reason` in person, as a secrets error: a declined prompt fails
+/// (exit 1), no prompt at all waits for the owner (exit 3).
+///
+/// # Errors
+///
+/// The owner did not confirm, or no prompt could be shown.
+pub fn confirm(presence: &dyn Presence, reason: &str) -> Result<()> {
+    presence.confirm(reason).map_err(|e| match e {
+        PresenceError::Declined(why) => Error::Failed(format!(
+            "the owner did not confirm ({why}); nothing was signed"
+        )),
+        PresenceError::Unavailable(why) => Error::Pending(format!(
+            "this needs the owner at this Mac to confirm with Touch ID or the account password \
+             ({why})"
+        )),
+    })
+}
+
+/// The owner signing key from the Keychain root, after the owner confirmed `reason` in person.
+///
+/// # Errors
+///
+/// As [`owner_signing_key`] and [`confirm`].
+pub fn owner_signing_confirmed(
+    state_dir: &Path,
+    presence: &dyn Presence,
+    reason: &str,
+) -> Result<SigningKey> {
+    let key = owner_signing_key(state_dir)?;
+    confirm(presence, reason)?;
+    Ok(key)
 }
 
 fn write_marker(state_dir: &Path, location: &Location) -> Result<()> {
     let path = state_dir.join(MARKER_FILE);
     let text = serde_json::to_string_pretty(location).map_err(failed)?;
     if path.exists() {
-        return super::owner::write_atomic(&path, text.as_bytes());
+        // Rewritten in place (a second migrate): still 0600, or the next read refuses it.
+        return crate::fsutil::write_atomic(&path, text.as_bytes(), 0o600)
+            .map_err(|e| Error::Failed(format!("{}: {e}", path.display())));
     }
     write_private(&path, text.as_bytes())
 }
@@ -548,6 +806,12 @@ pub struct Status {
     pub pinned: Vec<String>,
     /// Whether `root/age.key` still exists.
     pub plain_file: bool,
+    /// Where the owner signing key lives: `keychain`, `file` (`root/owner-signing.json`,
+    /// sealed with a passphrase) or `none`.
+    pub owner: String,
+    /// How owner-only actions are confirmed: `presence` (Touch ID or the account password) or
+    /// `passphrase`.
+    pub owner_factor: String,
     /// A problem, if any.
     pub problem: Option<String>,
 }
@@ -569,6 +833,8 @@ impl Status {
 #[must_use]
 pub fn status(state_dir: &Path) -> Status {
     let plain_file = state_dir.join(identity::IDENTITY_FILE).exists();
+    let owner_file = state_dir.join(identity::OWNER_KEY_FILE).exists();
+    let in_keychain = owner_in_keychain(state_dir).unwrap_or(false);
     let (cdhash, hardened) = match platform::self_signature() {
         Ok((c, h)) => (Some(c), Some(h)),
         Err(_) => (None, None),
@@ -582,6 +848,20 @@ pub fn status(state_dir: &Path) -> Status {
         recipient: None,
         pinned: Vec::new(),
         plain_file,
+        owner: if in_keychain {
+            "keychain"
+        } else if owner_file {
+            "file"
+        } else {
+            "none"
+        }
+        .to_owned(),
+        owner_factor: if in_keychain {
+            "presence"
+        } else {
+            "passphrase"
+        }
+        .to_owned(),
         problem: None,
     };
     match load(state_dir) {
@@ -606,6 +886,18 @@ pub fn status(state_dir: &Path) -> Status {
                      `cy keychain migrate`"
                         .to_owned(),
                 );
+            } else if in_keychain && root.owner_signing.is_none() {
+                out.problem = Some(
+                    "the marker says the Keychain root holds the owner signing key, but it does \
+                     not"
+                    .to_owned(),
+                );
+            } else if in_keychain && owner_file {
+                out.problem = Some(format!(
+                    "{} still exists next to the Keychain owner key; finish with \
+                     `cy keychain migrate --owner-key`",
+                    identity::OWNER_KEY_FILE
+                ));
             }
         }
         Ok(State::Untrusted(l, why)) => {
@@ -736,5 +1028,131 @@ mod platform {
 
     pub fn self_cdhash() -> std::result::Result<String, String> {
         self_signature().map(|(c, _)| c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn root(owner_signing: Option<SigningKey>) -> Root {
+        let key = owner_signing
+            .as_ref()
+            .map_or_else(|| SigningKey::from_bytes(&[7; 32]), Clone::clone);
+        Root {
+            identity: Identity::generate(),
+            owner_key: hex(key.verifying_key().as_bytes()),
+            owner_signing: owner_signing.map(Box::new),
+            bound: BTreeMap::new(),
+            location: Location::new(Path::new("/state"), None, false),
+        }
+    }
+
+    fn json(bytes: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(bytes).unwrap()
+    }
+
+    #[test]
+    fn payload_without_the_owner_key_stays_version_1() {
+        let r = root(None);
+        let bytes = r.encode().unwrap();
+        let v = json(&bytes);
+        assert_eq!(v["version"], 1);
+        assert!(v.get("owner_signing").is_none(), "{v}");
+        let back = Root::decode(&bytes, r.location.clone()).unwrap();
+        assert!(back.owner_signing.is_none());
+        assert_eq!(back.identity.recipient(), r.identity.recipient());
+    }
+
+    #[test]
+    fn payload_with_the_owner_key_is_version_2_and_round_trips() {
+        let key = SigningKey::from_bytes(&[9; 32]);
+        let r = root(Some(key.clone()));
+        let bytes = r.encode().unwrap();
+        assert_eq!(json(&bytes)["version"], 2);
+        let back = Root::decode(&bytes, r.location.clone()).unwrap();
+        assert_eq!(back.owner_signing.unwrap().as_bytes(), key.as_bytes());
+        assert_eq!(back.owner_key, r.owner_key);
+    }
+
+    #[test]
+    fn mismatched_or_mislabelled_owner_keys_are_refused() {
+        let r = root(Some(SigningKey::from_bytes(&[9; 32])));
+        let mut v = json(&r.encode().unwrap());
+        // Another key's seed under this public key.
+        v["owner_signing"] = serde_json::json!(hex(&[3; 32]));
+        let e = Root::decode(v.to_string().as_bytes(), r.location.clone())
+            .err()
+            .unwrap();
+        assert!(e.to_string().contains("does not match"), "{e}");
+        // Version 2 without a seed, version 1 with one.
+        let mut v2 = json(&r.encode().unwrap());
+        v2.as_object_mut().unwrap().remove("owner_signing");
+        assert!(Root::decode(v2.to_string().as_bytes(), r.location.clone()).is_err());
+        let mut v1 = json(&r.encode().unwrap());
+        v1["version"] = serde_json::json!(1);
+        assert!(Root::decode(v1.to_string().as_bytes(), r.location.clone()).is_err());
+    }
+
+    fn marker(dir: &Path, text: &str) {
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join(MARKER_FILE);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn the_marker_says_whether_the_owner_key_is_in_the_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!owner_in_keychain(dir.path()).unwrap());
+        marker(
+            dir.path(),
+            r#"{"version":1,"keychain":null,"service":"cylinder","account":"/s"}"#,
+        );
+        assert!(!owner_in_keychain(dir.path()).unwrap());
+        marker(
+            dir.path(),
+            r#"{"version":2,"keychain":null,"service":"cylinder","account":"/s","owner_signing":true}"#,
+        );
+        assert!(owner_in_keychain(dir.path()).unwrap());
+        // A version that does not match what the marker claims is refused, not guessed.
+        marker(
+            dir.path(),
+            r#"{"version":1,"keychain":null,"service":"cylinder","account":"/s","owner_signing":true}"#,
+        );
+        assert!(owner_in_keychain(dir.path()).is_err());
+        marker(
+            dir.path(),
+            r#"{"version":2,"keychain":null,"service":"cylinder","account":"/s"}"#,
+        );
+        assert!(owner_in_keychain(dir.path()).is_err());
+    }
+
+    #[test]
+    fn a_version_1_marker_is_written_as_before() {
+        let l = Location::new(Path::new("/state"), None, false);
+        assert_eq!(
+            serde_json::to_value(&l).unwrap(),
+            serde_json::json!({"version": 1, "keychain": null, "service": "cylinder", "account": "/state"})
+        );
+        let l2 = l.clone().holding_owner(true);
+        assert_eq!(serde_json::to_value(&l2).unwrap()["version"], 2);
+        assert!(l.same_item(&l2));
+    }
+
+    #[test]
+    fn confirm_maps_presence_to_exit_codes() {
+        use crate::presence::Fixed;
+        assert!(confirm(&Fixed::confirm(), "x").is_ok());
+        let declined = Fixed::new(Err(PresenceError::Declined("cancel".to_owned())));
+        assert_eq!(confirm(&declined, "x").unwrap_err().exit_code(), 1);
+        let none = Fixed::new(Err(PresenceError::Unavailable("no GUI".to_owned())));
+        let e = confirm(&none, "x").unwrap_err();
+        assert_eq!(e.exit_code(), 3);
+        assert!(e.to_string().contains("Touch ID"), "{e}");
     }
 }

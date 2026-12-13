@@ -115,7 +115,7 @@ pub mod flags {
     pub const CS_DEBUGGED: u32 = 0x1000_0000;
 }
 
-/// What `cy bind add` shows the owner about a program before the passphrase.
+/// What `cy bind add` shows the owner about a program before they approve it.
 #[derive(Debug, Clone, Serialize)]
 pub struct Inspection {
     /// The path as given.
