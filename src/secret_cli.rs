@@ -96,6 +96,12 @@ pub enum SecretCommand {
         #[arg(long, default_value = ".")]
         repo_dir: PathBuf,
     },
+    /// Sign the manifest again with the next serial, changing nothing else (owner). Run it once
+    /// to move a project whose manifest predates serials to rollback-protected manifests.
+    Sign {
+        #[command(flatten)]
+        owner: OwnerArgs,
+    },
     /// Check a project's default-branch manifest and files against the owner key, without
     /// decrypting.
     Verify {
@@ -184,6 +190,9 @@ pub(crate) fn print_report(json: bool, report: &Report) -> Result<(), Error> {
         };
         println!("written: {}", list(&report.written));
         println!("signed: {}", list(&report.signed));
+        if let Some(serial) = report.serial {
+            println!("serial: {serial}");
+        }
         if !report.unsigned.is_empty() {
             println!("unsigned: {}", list(&report.unsigned));
         }
@@ -210,6 +219,7 @@ fn report_audit(
         "signed": report.signed,
         "unsigned": report.unsigned,
         "rotate": report.rotate,
+        "serial": report.serial,
     });
     if let (Some(d), serde_json::Value::Object(e)) = (data.as_object_mut(), extra) {
         d.extend(e);
@@ -476,6 +486,12 @@ pub async fn run_secret(app: &App, command: SecretCommand, json: bool) -> u8 {
             )?;
             print_report(json, &report)
         })(),
+        SecretCommand::Sign { owner } => (|| {
+            let tools = tools(app, owner.passphrase_file)?;
+            let report = Checkout::new(owner.repo_dir).sign(&tools)?;
+            report_audit(dir, "secret.sign", &report, serde_json::json!({}))?;
+            print_report(json, &report)
+        })(),
         SecretCommand::Allow { file, boxes, owner } => (|| {
             let tools = tools(app, owner.passphrase_file)?;
             let report = Checkout::new(owner.repo_dir).allow(&tools, &file, &boxes)?;
@@ -536,7 +552,10 @@ async fn verify(app: &App, project: &str, json: bool) -> Result<(), Error> {
             (Ok(_), None) => Err(Error::Failed(
                 "no plugin provides `project-source`".to_owned(),
             )),
-            (Ok(_), Some(source)) => service::verify(&*source, &id, key.as_ref()).await,
+            (Ok(_), Some(source)) => {
+                let seen = secrets::serials::highest(&app.state_dir, id.as_str()).ok();
+                service::verify(&*source, &id, key.as_ref(), seen).await
+            }
         };
         host.stop().await;
         result
@@ -546,6 +565,12 @@ async fn verify(app: &App, project: &str, json: bool) -> Result<(), Error> {
         println!("project: {} (commit {})", result.project, result.commit);
         if let Some(stale) = &result.stale {
             println!("stale: {stale}");
+        }
+        if let Some(serial) = result.serial {
+            let seen = result.seen.map_or_else(String::new, |s| {
+                format!(" (this box has accepted up to {s})")
+            });
+            println!("serial: {serial}{seen}");
         }
         if let Some(p) = &result.problem {
             println!("manifest: {p}");

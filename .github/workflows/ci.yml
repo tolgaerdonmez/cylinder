@@ -92,7 +92,8 @@ jobs:
             --skip an_updated_cy_waits_for_the_owner \
             --skip the_approved_program_gets_its_secrets_only_over_the_pipe \
             --skip a_hardened_cy_passes_its_own_check \
-            --skip an_unhardened_cy_refuses_and_doctor_reports_it
+            --skip an_unhardened_cy_refuses_and_doctor_reports_it \
+            --skip exec_refuses_a_stale_or_rolled_back_manifest
 
   # tests/k8s_apiserver.rs against a real etcd and kube-apiserver. Without
   # CYLINDER_TEST_KUBE_BIN the test prints "skipped" and passes, so it gets its own job.

@@ -1,5 +1,6 @@
-//! The Keychain root: this box's age identity, the owner's public key and the bindings this box
-//! approved, held in one generic-password item of a macOS keychain whose ACL trusts only the
+//! The Keychain root: this box's age identity, the owner's public key, the bindings this box
+//! approved and the highest secrets-manifest serial it has seen per project, held in one
+//! generic-password item of a macOS keychain whose ACL trusts only the
 //! current `cy` (by cdhash).
 //!
 //! The item replaces `<state>/root/age.key`, which any program of the same user can read. A
@@ -112,11 +113,14 @@ struct Payload {
     kind: String,
     identity: String,
     owner_key: String,
-    /// The owner signing key's seed in hex (payload version 2).
+    /// The owner signing key's seed in hex (payload version 2, or 3 with serials).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner_signing: Option<String>,
     #[serde(default)]
     bound: BTreeMap<String, BTreeMap<String, Pin>>,
+    /// Version 3: project → highest manifest serial seen.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    serials: BTreeMap<String, u64>,
 }
 
 const KIND: &str = "cylinder-root";
@@ -131,6 +135,8 @@ pub struct Root {
     pub owner_signing: Option<Box<SigningKey>>,
     /// Project → binding name → pin.
     pub bound: BTreeMap<String, BTreeMap<String, Pin>>,
+    /// Project → the highest secrets-manifest serial this box has accepted.
+    pub serials: BTreeMap<String, u64>,
     /// Where it lives.
     pub location: Location,
 }
@@ -153,13 +159,22 @@ fn failed(e: impl std::fmt::Display) -> Error {
 
 impl Root {
     fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
+        // Version 1 for a plain root, 2 with the owner signing key, 3 once a serial is recorded:
+        // a root without serials reads as before, and an older `cy` refuses one with serials.
         let payload = Payload {
-            version: if self.owner_signing.is_some() { 2 } else { 1 },
+            version: if !self.serials.is_empty() {
+                3
+            } else if self.owner_signing.is_some() {
+                2
+            } else {
+                1
+            },
             kind: KIND.to_owned(),
             identity: self.identity.expose().to_owned(),
             owner_key: self.owner_key.clone(),
             owner_signing: self.owner_signing.as_ref().map(|k| hex(k.as_bytes())),
             bound: self.bound.clone(),
+            serials: self.serials.clone(),
         };
         let out = serde_json::to_vec(&payload)
             .map(Zeroizing::new)
@@ -179,8 +194,9 @@ impl Root {
         let id_text = Zeroizing::new(payload.identity);
         let seed_text = payload.owner_signing.map(Zeroizing::new);
         let known = match payload.version {
-            1 => seed_text.is_none(),
-            2 => seed_text.is_some(),
+            1 => seed_text.is_none() && payload.serials.is_empty(),
+            2 => seed_text.is_some() && payload.serials.is_empty(),
+            3 => !payload.serials.is_empty(),
             _ => false,
         };
         if !known || payload.kind != KIND {
@@ -219,6 +235,7 @@ impl Root {
             owner_key: payload.owner_key,
             owner_signing,
             bound: payload.bound,
+            serials: payload.serials,
             location,
         })
     }
@@ -451,6 +468,7 @@ pub fn migrate(
         owner_key,
         owner_signing: owner_signing.map(Box::new),
         bound: BTreeMap::new(),
+        serials: BTreeMap::new(),
         location: place.clone(),
     };
     let written = match platform::read(&place, &place.account, interactive())? {
@@ -620,6 +638,7 @@ pub fn init(state_dir: &Path, keychain: Option<PathBuf>) -> Result<Initialized> 
         owner_key: hex(signing.verifying_key().as_bytes()),
         owner_signing: Some(Box::new(signing)),
         bound: BTreeMap::new(),
+        serials: BTreeMap::new(),
         location: location.clone(),
     };
     let bytes = root.encode()?;
@@ -1046,7 +1065,33 @@ mod tests {
             owner_key: hex(key.verifying_key().as_bytes()),
             owner_signing: owner_signing.map(Box::new),
             bound: BTreeMap::new(),
+            serials: BTreeMap::new(),
             location: Location::new(Path::new("/state"), None, false),
+        }
+    }
+
+    #[test]
+    fn payload_with_serials_is_version_3_with_or_without_the_owner_key() {
+        for key in [None, Some(SigningKey::from_bytes(&[9; 32]))] {
+            let mut r = root(key.clone());
+            r.serials.insert("acme/app".to_owned(), 6);
+            let bytes = r.encode().unwrap();
+            assert_eq!(json(&bytes)["version"], 3);
+            let back = Root::decode(&bytes, r.location.clone()).unwrap();
+            assert_eq!(back.serials.get("acme/app"), Some(&6));
+            assert_eq!(
+                back.owner_signing.map(|k| *k.as_bytes()),
+                key.map(|k| *k.as_bytes())
+            );
+            // Serials under an older version are refused, as is version 3 without them.
+            for version in [1, 2] {
+                let mut v = json(&bytes);
+                v["version"] = serde_json::json!(version);
+                assert!(Root::decode(v.to_string().as_bytes(), r.location.clone()).is_err());
+            }
+            let mut v = json(&bytes);
+            v.as_object_mut().unwrap().remove("serials");
+            assert!(Root::decode(v.to_string().as_bytes(), r.location.clone()).is_err());
         }
     }
 

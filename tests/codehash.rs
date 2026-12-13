@@ -349,7 +349,7 @@ fn the_approved_program_gets_its_secrets_only_over_the_pipe() {
     );
     let manifest = b.env.text(".cylinder/secrets.manifest");
     let helper_hash = cdhash(&b.helper());
-    assert!(manifest.contains("version = 2"), "{manifest}");
+    assert!(manifest.contains("version = 3"), "{manifest}");
     assert!(manifest.contains(&helper_hash), "{manifest}");
     b.env.publish("bind login");
 
@@ -420,6 +420,64 @@ fn the_approved_program_gets_its_secrets_only_over_the_pipe() {
             .starts_with("keychain-bound (secrets only"),
         "{doctor}"
     );
+}
+
+/// `cy exec` refuses a default branch it could not fetch, and a manifest older than the serial
+/// it accepted, which it keeps in the Keychain root (not in a file another program could edit).
+#[test]
+fn exec_refuses_a_stale_or_rolled_back_manifest() {
+    if skip() {
+        return;
+    }
+    let b = Box::new();
+    b.bind(&b.helper());
+    b.env.publish("bind login");
+    let (code, out, err) = b.exec(&[]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let state = b.env.project.state();
+    assert!(
+        !state.join(cylinder::secrets::serials::FILE).exists(),
+        "the serial is kept in the Keychain root"
+    );
+    let manifest =
+        cylinder::secrets::manifest::Manifest::parse(&b.env.text(".cylinder/secrets.manifest"))
+            .unwrap();
+    let delivered = b
+        .audit()
+        .into_iter()
+        .find(|(a, _, _)| a == "exec.bound.delivered")
+        .expect("audited");
+    assert_eq!(delivered.2["serial"], manifest.serial);
+
+    // The origin cannot be reached: cy would read the last fetched commit, so it refuses.
+    let away = b.env.root().join("origin-away");
+    std::fs::rename(&b.env.project.origin, &away).unwrap();
+    let (code, out, err) = b.exec(&[]);
+    std::fs::rename(&away, &b.env.project.origin).unwrap();
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(out.is_empty(), "the program never ran: {out}");
+    assert!(err.contains("refusing `cy exec`"), "{err}");
+    assert!(err.contains("may be out of date"), "{err}");
+
+    // The owner signs again (the next serial); the box accepts it, then refuses the old one.
+    let old = [
+        ".cylinder/secrets.manifest",
+        ".cylinder/secrets.manifest.sig",
+    ]
+    .map(|p| (p, b.env.text(p)));
+    let report = b.env.owner(&["secret", "sign"], None);
+    assert_eq!(report["serial"], manifest.serial + 1, "{report}");
+    b.env.publish("sign again");
+    let (code, out, err) = b.exec(&[]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    for (path, text) in &old {
+        std::fs::write(b.env.work().join(path), text).unwrap();
+    }
+    b.env.publish("put the old manifest back");
+    let (code, out, err) = b.exec(&[]);
+    assert_eq!(code, 1, "{out}\n{err}");
+    assert!(out.is_empty(), "the program never ran: {out}");
+    assert!(err.contains("rollback refused"), "{err}");
 }
 
 #[test]
