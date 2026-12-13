@@ -82,15 +82,17 @@ jobs:
       - name: System Integrity Protection
         run: csrutil status
       # GitHub's macOS runners run with SIP off, so the kernel does not enforce the hardened
-      # runtime (no CS_HARD, DYLD_INSERT_LIBRARIES works). These three tests need it enforced and
-      # run on a developer's Mac; the other codehash tests run here.
+      # runtime (no CS_HARD, DYLD_INSERT_LIBRARIES works). These tests need it enforced and run
+      # unskipped on a developer's Mac; the other codehash tests run here.
       - name: cargo test --workspace
         run: |
           # shellcheck disable=SC2086 # TEST_TOOLS is a list of installables
           nix shell $TEST_TOOLS -c cargo test --workspace -- \
             --skip dyld_injection_is_blocked \
             --skip an_updated_cy_waits_for_the_owner \
-            --skip the_approved_program_gets_its_secrets_only_over_the_pipe
+            --skip the_approved_program_gets_its_secrets_only_over_the_pipe \
+            --skip a_hardened_cy_passes_its_own_check \
+            --skip an_unhardened_cy_refuses_and_doctor_reports_it
 
   # tests/k8s_apiserver.rs against a real etcd and kube-apiserver. Without
   # CYLINDER_TEST_KUBE_BIN the test prints "skipped" and passes, so it gets its own job.

@@ -132,6 +132,8 @@ impl Mac {
             .env("HOME", self.root().join("home"))
             .env("CYLINDER_NO_TTY", "1")
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            // `cy` as cargo links it is not hardened; debug builds may still run `cy keychain`.
+            .env("CYLINDER_TEST_ALLOW_UNHARDENED", "1")
             .current_dir(dir)
             .args(args)
             .stdin(Stdio::piped())

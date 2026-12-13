@@ -6,6 +6,10 @@
 //! `CYLINDER_NO_TTY=1` and no terminal, so no Keychain dialog can appear. Set
 //! `CYLINDER_SKIP_MACOS_SECURITY_TESTS` to skip them where `security` and `codesign` cannot work
 //! (the nix build user has no keychain).
+//!
+//! `cy` as cargo links it is not hardened, so these tests run it with
+//! `CYLINDER_TEST_ALLOW_UNHARDENED=1` (honored by debug builds only); the refusal without it is
+//! tested here too.
 
 #![cfg(target_os = "macos")]
 
@@ -20,6 +24,10 @@ use serde_json::Value;
 const USERNAME: &str = "PLANTEDboundUSERNAME0123";
 const PASSWORD: &str = "PLANTEDboundPASSWORD0123456789";
 const OTHER: &str = "PLANTEDunboundOTHER0123456789";
+/// Lifts the refusal of an unhardened `cy` (debug builds only); every `cy` here gets it.
+const ALLOW_UNHARDENED: &str = "CYLINDER_TEST_ALLOW_UNHARDENED";
+/// An `extra` entry that takes the override away again.
+const STRICT: (&str, &str) = (ALLOW_UNHARDENED, "");
 
 fn skip() -> bool {
     if std::env::var_os("CYLINDER_SKIP_MACOS_SECURITY_TESTS").is_some() {
@@ -222,6 +230,7 @@ impl Box {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("CYLINDER_WORKSPACE_DIR", self.ws.path())
             .env("RESULTS", self.results.path())
+            .env(ALLOW_UNHARDENED, "1")
             .current_dir(self.env.work())
             .stdin(std::process::Stdio::null());
         for (k, v) in extra {
@@ -602,6 +611,135 @@ fn an_updated_cy_waits_for_the_owner() {
     assert!(acl.contains(&cy_hash), "{acl}");
     let (code, out, err) = b.exec(&[]);
     assert_eq!(code, 0, "{out}\n{err}");
+}
+
+/// Without the test override the cargo-linked `cy` refuses every command that makes the
+/// Keychain trust it or hands it bound secrets, before it touches anything, and doctor reports
+/// it as a problem on a box that relies on it.
+#[test]
+fn an_unhardened_cy_refuses_and_doctor_reports_it() {
+    if skip() {
+        return;
+    }
+    let b = Box::new();
+    b.bind(&b.helper());
+    b.env.publish("bind login");
+    let acl = b.keychain.acl();
+    let kc = b.keychain.path.to_str().unwrap().to_owned();
+    let pass = b.env.root().join("passphrase");
+    let pass = pass.to_str().unwrap();
+    let helper = b.helper();
+    let helper = helper.to_str().unwrap();
+    let refused: [(&str, Vec<&str>); 6] = [
+        (
+            "cy keychain init",
+            vec!["keychain", "init", "--keychain", &kc],
+        ),
+        (
+            "cy keychain migrate",
+            vec!["keychain", "migrate", "--keychain", &kc],
+        ),
+        ("cy keychain trust", vec!["keychain", "trust"]),
+        ("cy exec", vec!["exec", "acme/app", "login"]),
+        (
+            "cy bind add",
+            vec![
+                "bind",
+                "add",
+                "other",
+                "--program",
+                helper,
+                "--secret",
+                "agent/other",
+                "--passphrase-file",
+                pass,
+            ],
+        ),
+        (
+            "cy bind remove",
+            vec!["bind", "remove", "login", "--passphrase-file", pass],
+        ),
+    ];
+    for (action, args) in refused {
+        let (code, out, err) = b.cy_with(None, &[STRICT], &args, false);
+        assert_eq!(code, 1, "{action}: {out}\n{err}");
+        assert!(
+            err.contains(&format!("refusing `{action}`: this cy (")),
+            "{action}: {err}"
+        );
+        assert!(err.contains("lacks the hardened runtime"), "{err}");
+        assert!(err.contains("scripts/sign-macos.sh"), "{err}");
+    }
+    // Nothing ran: the Keychain item is untouched, the binding is still there, nothing was
+    // delivered.
+    assert_eq!(b.keychain.acl(), acl);
+    assert!(
+        std::fs::read_dir(b.results.path())
+            .unwrap()
+            .next()
+            .is_none(),
+        "the probe ran"
+    );
+    let (code, out, err) = b.exec(&[]);
+    assert_eq!(code, 0, "the override still runs it: {out}\n{err}");
+
+    let (code, out, _) = b.cy_with(None, &[STRICT], &["doctor", "--offline", "--json"], false);
+    assert_eq!(code, 1, "{out}");
+    let doctor: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doctor["healthy"], false, "{doctor}");
+    assert_eq!(doctor["cy"]["hardened"], false, "{doctor}");
+    assert_eq!(
+        doctor["cy"]["cdhash"].as_str(),
+        Some(cdhash(Path::new(env!("CARGO_BIN_EXE_cy"))).as_str())
+    );
+    assert!(
+        doctor["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().starts_with("this cy is not hardened")),
+        "{doctor}"
+    );
+    let (_, text, _) = b.cy_with(None, &[STRICT], &["doctor", "--offline"], false);
+    assert!(
+        text.contains("\ncy: not hardened (this cy lacks the hardened runtime"),
+        "{text}"
+    );
+}
+
+/// The same `cy`, signed the way `scripts/sign-macos.sh` signs it (ad hoc, hardened runtime),
+/// passes its own check without the override.
+#[test]
+fn a_hardened_cy_passes_its_own_check() {
+    if skip() {
+        return;
+    }
+    let b = Box::new();
+    let hard = b.bin.path().join("cy");
+    hardened(Path::new(env!("CARGO_BIN_EXE_cy")), &hard, "cy");
+    let (ok, out) = run(hard.to_str().unwrap(), &["--version"]);
+    assert!(
+        ok,
+        "the hardened cy does not start (library validation refuses a non-system dylib?): {out}"
+    );
+    let (_, out, _) = b.cy_with(
+        Some(&hard),
+        &[STRICT],
+        &["doctor", "--offline", "--json"],
+        false,
+    );
+    let doctor: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doctor["cy"]["hardened"], true, "{doctor}");
+    assert_eq!(doctor["cy"]["problem"], Value::Null, "{doctor}");
+    assert_eq!(
+        doctor["cy"]["cdhash"].as_str(),
+        Some(cdhash(&hard).as_str())
+    );
+    // Not refused: it gets as far as the Keychain, which does not trust its cdhash yet and
+    // has no terminal to ask (exit 3).
+    let (code, _, err) = b.cy_with(Some(&hard), &[STRICT], &["keychain", "trust"], false);
+    assert_eq!(code, 3, "{err}");
+    assert!(!err.contains("refusing"), "{err}");
 }
 
 /// A same-user program swaps the root item for one any program can read, between `cy` loading
