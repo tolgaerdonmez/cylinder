@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.5, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.7, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -253,6 +253,8 @@ Every non-2xx response:
 | 403 | `pairing_rejected` | the owner said no on the Mac |
 | 429 | `rate_limited` | wait `retry_after_ms` |
 | 501 | `push_unavailable` | this hub has no push sender yet |
+| 405 | `invalid` | this path has no such method (a bug) |
+| 500 | `internal` | the hub failed; its log says why |
 
 ### 5.3 Operations
 
@@ -272,7 +274,7 @@ Every non-2xx response:
 | Devices | `GET /v1/devices`, `DELETE /v1/devices/self` |
 | Push target | `PUT /v1/devices/self/push`, `DELETE /v1/devices/self/push` |
 
-List paging is the same everywhere: results are newest first by `seq` (a number the hub gives every change); pass `before=<seq>` for the next page; `next_before` is `null` at the end; `limit` defaults to 50, at most 200.
+List paging is the same everywhere: results are newest first by `seq` (a number the hub gives every change); pass `before=<seq>` for the next page; `next_before` is `null` at the end; `limit` defaults to 50, at most 200. Treat `next_before` as opaque and pass it back unchanged: for `GET /v1/grants` it is not a plain `seq`, because that list is sorted by tier first.
 
 #### `GET /v1/info` (no auth)
 
@@ -358,7 +360,7 @@ List paging is the same everywhere: results are newest first by `seq` (a number 
 - `state`: `pending`; `submitted` (a device decided, the box has not confirmed yet); `approved`; `denied`; `expired`; `withdrawn` (the requester gave up).
 - `decidable`: whether **this** device's tiers cover the request. When `false`, say "this needs your Mac" instead of offering approve.
 - `signed` is present with `include=signed` (use it for the pending list: one call gives everything) and always in the detail call.
-- Default `state=pending`.
+- Default `state=pending`. It also lists `submitted` requests, which are still open; `pending` in `GET /v1/summary` counts only requests in state `pending`.
 
 #### `GET /v1/requests/{id}`
 
@@ -372,7 +374,8 @@ The row above with `signed`, plus:
 ```
 
 - `decided_by`: `device`; `owner-key` (`cy approve` or `cy deny` on the Mac, Touch ID, signed with the owner key); `local-presence` and `local-passphrase` (the older local paths: a prompt or a passphrase checked by the box itself, no signature); `quote` (the orchestrator relayed the owner's word); `requester` (withdrawn); `system` (expired).
-- `resolution.signed` is the stored signed decision (for `decided_by` `device` and `owner-key`): enough to verify the entry on the device.
+- `resolution.signed` is the stored signed decision (for `decided_by` `device` and `owner-key`): enough to verify the entry on the device. For `owner-key` the box hands it in; the hub keeps it only if it opens under the pinned owner key and names this request and its digest, else `resolution.signed` is `null`.
+- `resolution.decision` is `null` for `expired` and `withdrawn`: nobody decided.
 - `last_refusal`: `{ "code", "message", "at", "device" }` when a box refused a submitted decision; the request is then `pending` again or shows what the box says happened.
 
 #### `POST /v1/requests/{id}/decision`
@@ -409,7 +412,7 @@ Posting the same signed decision again returns the same `200` (safe to retry). T
   "next_before": 10100 }
 ```
 
-- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by a person; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal), `notable` (a `word` grant approved by a relayed quote; a job asked for more; policy denied a request; a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
+- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by a person; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by a relayed quote; a job got more without the owner being asked; policy denied a request; a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
 - `decided_by` on events: the values of 5.3 `resolution`, plus `policy` (granted or denied by policy alone, that is `auto` and `deny`).
 - Default `level=notable`: `attention` and `notable` events one by one, `routine` only as one rollup per box per hour. `level=routine` lists every event (use `box`, `from`, `to` to open one rollup). `level=attention` lists only those.
 - `box`, `job`, `profile`, `decided_by` and `action` are the stable grouping keys.
@@ -441,6 +444,7 @@ Counts of grants decided that day (hub's local date), per box.
 ```
 
 - Default `state=active`. Sorted `strong`, `word`, `auto`, then newest first.
+- `capabilities[].text`: the capability in plain words, as in a request (4.1).
 - `explanation`: the same object as in a request (4.1), or `null`: an automatic grant may carry one but does not have to.
 - `state`: `pending`, `approved`, `active`, `ended`, `expired`, `denied`, `failed`.
 - `ending: true`: a `grant.end` command waits for its box. `reported_at`: when the box last told the hub about this grant.
@@ -453,7 +457,7 @@ Body: a signed command. Response `200`:
 { "id": "cm_8d4b6n5h2k9q0v7c3m1x", "state": "applied", "at": 1797175401000, "message": null }
 ```
 
-`state`: `applied` (ended); `already_ended`; `queued` (a remote box has not fetched it yet: it applies at the box's next contact, within about a minute on a box with the sync timer); `refused` (`message` says why); `expired`. A `command` event follows a `queued` command. Posting the same command again returns its current state.
+`state`: `applied` (ended); `already_ended`; `queued` (a remote box has not fetched it yet: it applies at the box's next contact, within about a minute on a box with the sync timer); `refused` (`message` says why); `expired`. A `command` event follows a `queued` command. Posting the same command again returns its current state. As for a decision, the hub waits up to 3 seconds for the box before it answers `queued`.
 
 #### `GET /v1/events` (server-sent events)
 
@@ -469,6 +473,8 @@ data: {"time_ms":1797175400000}
 ```
 
 - `topic`: `request`, `grant`, `activity`, `command`, `roster`, `box`. Events are thin: fetch the object. `seq` is the same counter as in lists and `GET /v1/summary`, so a client that slept resumes from its last `seq` with no gap and no repeat.
+- In `data`, `box` is `null` for `roster`. For `activity`, `id` is the entry's `seq` as text and `state` is its level; routine entries are announced once per box sync, not one by one. For `roster`, `id` is the version as text and `state` is `published`. For `box`, `id` is its name and `state` is `fresh`.
+- The stream opens with a `ping`, before anything else, so that a client sees at once that it is open.
 - `event: reset`: the hub cannot replay from that id (it keeps 7 days): reload the lists.
 - `ping` every 20 seconds.
 - No stream available (widget, background)? `GET /v1/summary?since=…&wait=…` is the long-poll form.
@@ -594,7 +600,14 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
 
 ## Appendix: the box side (not used by apps)
 
-Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed by the box key: it hands in new requests, what happened to old ones, changed grants and new audit records, and receive decisions, commands and a newer roster. `PUT /v1/box/roster` publishes an owner-signed roster. Pairing offers are opened and confirmed through `/v1/box/pairings/{id}`. The full description is in the OpenSpec change `remote-approval` (`design.md`, spec `approval-hub`).
+Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed by the box key: it hands in new requests, what happened to old ones, changed grants and new audit records, and receive decisions, commands and a newer roster. `PUT /v1/box/roster` publishes an owner-signed roster. Pairing offers are opened, polled and rejected through `POST /v1/box/pairings/{id}`; a published roster confirms them.
+
+- The sync answer has `refused`: `[ { "request": "ar_…", "code": "rate_limited", "message": "…", "retry_after_ms": 60000 } ]`, the requests the hub did not take. `request` is `null` when the id cannot be read. With `retry_after_ms: null` the same request would be refused again, so the box does not send it again.
+- Decisions and commands are handed out in every sync until the box reports what became of them. A box that gets one it has handled already reports its result again.
+- A resolution carries `signed`, the signed decision, when `decided_by` is `owner-key`; otherwise the field is left out.
+- `limits.max_body_bytes` holds for client calls and for each request a box hands in. A sync body may have 8 MiB.
+
+The full description is in the OpenSpec change `remote-approval` (`design.md`, spec `approval-hub`).
 
 ## Change list
 
@@ -632,3 +645,11 @@ Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed 
   - The claim's `model` is unsigned and must not appear in the Touch ID prompt (5.3).
   - Vector file `box-pairing.json` (section 7).
 - 2026-12-22, 1.5: the plain text rule of section 3 covers every string and field name in the four signed bodies, unknown fields included, instead of a list of fields.
+- 2026-12-22, 1.6: grants carry `capabilities[].text`, the capability in plain words, like a request (5.3).
+- 2026-12-22, 1.7: confirmed readings from the hub. Additions and clarifications only.
+  - A box hands in the signed bytes of an owner-key decision; when the hub keeps them (5.3, appendix).
+  - The sync answer lists `refused` requests; decisions and commands repeat until the box reports them; body limits (appendix).
+  - `resolution.decision` is `null` for `expired` and `withdrawn`; `state=pending` also lists `submitted`; `next_before` is opaque (5.3).
+  - Events: what `box`, `id` and `state` hold per topic; the stream opens with a `ping` (5.3).
+  - Levels of a `word` grant approved by a device or the owner key and of a job's automatic grant (5.3).
+  - A command waits up to 3 seconds for its box, like a decision (5.3). Codes `500 internal` and `405 invalid` (5.2).
