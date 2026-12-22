@@ -235,6 +235,8 @@ pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
         Flag::value("--harness"),
         Flag::value("--max-ttl"),
         Flag::value("--mode"),
+        Flag::value("--what"),
+        Flag::value("--why"),
     ];
     let (opts, pos) = parse("grant", args, &flags, (1, Some(1)))?;
     let cy = cy?;
@@ -255,7 +257,7 @@ pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
     for repo in &repos {
         call.extend(["--repo", repo.as_str()]);
     }
-    for flag in ["--harness", "--max-ttl", "--mode"] {
+    for flag in ["--harness", "--max-ttl", "--mode", "--what", "--why"] {
         if let Some(value) = opts.one(flag) {
             call.extend([flag, value]);
         }

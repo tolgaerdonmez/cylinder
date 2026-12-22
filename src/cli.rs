@@ -49,7 +49,7 @@ enum Command {
         #[arg(long)]
         offline: bool,
     },
-    /// Request a grant, or manage one (`resume`, `end`, `list`, `show`).
+    /// Request a grant, or manage one (`wait`, `resume`, `end`, `list`, `show`).
     Grant(GrantArgs),
     /// Approve a pending grant: `--quote` for `word`; for `strong`, the owner confirms with Touch
     /// ID or the account password on a Mac whose owner key is in the Keychain, else types the
@@ -60,6 +60,14 @@ enum Command {
         /// The owner's words, relayed; must contain the request's code.
         #[arg(long)]
         quote: Option<String>,
+    },
+    /// Deny a pending grant. A job cannot.
+    Deny {
+        /// The grant.
+        id: String,
+        /// A note for the requester, shown as `owner says:` (at most 200 characters).
+        #[arg(long)]
+        note: Option<String>,
     },
     /// Set the owner passphrase used for `strong` approvals on Linux and remote boxes (reads from
     /// the terminal). A Mac whose owner key is in the Keychain uses Touch ID instead.
@@ -190,6 +198,13 @@ struct GrantArgs {
     /// `user` (dual identity) or `app-bot`.
     #[arg(long, value_parser = parse_mode)]
     mode: Option<Mode>,
+    /// What you will do with the access, for the owner (at most 160 characters). Required with
+    /// `--why` when the grant needs the owner's approval.
+    #[arg(long)]
+    what: Option<String>,
+    /// Why the task needs this access (at most 400 characters).
+    #[arg(long)]
+    why: Option<String>,
 }
 
 fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -202,6 +217,15 @@ fn parse_mode(s: &str) -> Result<Mode, String> {
 
 #[derive(Debug, Subcommand)]
 enum GrantAction {
+    /// Wait until a pending grant is decided, then issue it. Exits 0 with the grant, 4 when it
+    /// was denied and 3 when nobody answered in time.
+    Wait {
+        /// The grant.
+        id: String,
+        /// How long to wait, such as `90s` or `10m`.
+        #[arg(long, default_value = "10m", value_parser = crate::clock::parse_duration)]
+        timeout: i64,
+    },
     /// Issue an approved grant.
     Resume {
         /// The grant.
@@ -544,6 +568,7 @@ async fn dispatch(command: Command, json: bool) -> u8 {
 
 /// Runs a command on a privileged box: the workspace commands handle `cy-priv` themselves, the
 /// others become one `cy-priv` request; everything else is refused.
+#[allow(clippy::too_many_lines)] // one match over every command
 async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
     let Some(client) = app.client() else {
         return output::EXIT_ERROR;
@@ -610,6 +635,10 @@ async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
                 grant: id,
                 lease: None,
             },
+            Some(GrantAction::Wait { .. }) => {
+                let e = privileged::client::unsupported("cy grant wait");
+                return output::render_error(&e, json);
+            }
             None => Op::Grant {
                 subject: args.subject.unwrap_or_default(),
                 profile: args.profile,
@@ -617,6 +646,8 @@ async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
                 harness: args.harness,
                 max_ttl: args.max_ttl,
                 mode: args.mode,
+                what: args.what,
+                why: args.why,
             },
         }),
         Command::Approve { id, quote } => send(Op::Approve { grant: id, quote }),
@@ -697,6 +728,9 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
             redact::disable_core_dumps();
             approve_command(app, &id, quote)
         }
+        Command::Deny { id, note } => {
+            grant::deny(app, &id, grant::DecidedBy::Quote, note.as_deref())
+        }
         Command::Passphrase {
             action: PassphraseAction::Set,
         } => passphrase_set(app),
@@ -758,6 +792,9 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
 
 async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
     match args.action {
+        Some(GrantAction::Wait { id, timeout }) => {
+            grant::wait::wait(app, &id, timeout, &grant::wait::NoSync).await
+        }
         Some(GrantAction::Resume { id }) => grant::resume(app, &id).await,
         Some(GrantAction::End { id }) => {
             let host = Host::start(app).await?;
@@ -781,6 +818,8 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
                     max_ttl: args.max_ttl,
                     mode: args.mode,
                     requester: None,
+                    what: args.what,
+                    why: args.why,
                 },
             )
             .await

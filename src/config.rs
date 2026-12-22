@@ -12,6 +12,7 @@
 //! idle_ttl = "24h"
 //! max_ttl = "7d"
 //! pending_ttl = "1h"
+//! approved_ttl = "1h"
 //!
 //! [profiles.worker]
 //! capabilities = ["github:{repo}#contents=write", "github:{repo}#pull-requests=write"]
@@ -78,6 +79,8 @@ pub struct GrantsConfig {
     pub max_ttl: Option<String>,
     /// How long a pending request can be approved (default `1h`).
     pub pending_ttl: Option<String>,
+    /// How long an approved grant can be issued (default `1h`).
+    pub approved_ttl: Option<String>,
 }
 
 /// A grant profile: capability templates (`{repo}` expands to each requested repository).
@@ -284,6 +287,19 @@ impl Config {
     /// An unparsable duration.
     pub fn pending_ttl(&self) -> Result<i64, CyError> {
         Self::duration(self.grants.pending_ttl.as_ref(), HOUR, "grants.pending_ttl")
+    }
+
+    /// `[grants] approved_ttl` in milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// An unparsable duration.
+    pub fn approved_ttl(&self) -> Result<i64, CyError> {
+        Self::duration(
+            self.grants.approved_ttl.as_ref(),
+            HOUR,
+            "grants.approved_ttl",
+        )
     }
 
     /// The developer identity: `[identity]`, else git's global `user.name`/`user.email` (never
