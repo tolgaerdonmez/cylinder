@@ -1,0 +1,24 @@
+# Merged into project.yml when APPROVER_PUSH = YES.
+targets:
+  ApproverIOS:
+    settings:
+      CODE_SIGN_ENTITLEMENTS: ApproverIOS/ApproverIOS.push.entitlements
+    dependencies:
+      - target: ApproverNotificationService
+
+  ApproverNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ApproverNotificationService
+        excludes: ["Info.plist", "*.entitlements"]
+    settings:
+      SDKROOT: iphoneos
+      SKIP_INSTALL: YES
+      APPLICATION_EXTENSION_API_ONLY: YES
+      PRODUCT_BUNDLE_IDENTIFIER: $(APPROVER_BUNDLE_PREFIX).approver.notifications
+      INFOPLIST_FILE: ApproverNotificationService/Info.plist
+      CODE_SIGN_ENTITLEMENTS: ApproverNotificationService/ApproverNotificationService.entitlements
+    dependencies:
+      - package: CylinderApproverKit
+        products: [ApprovalProtocol, ApprovalKeys, HubClient, ApproverCore]
