@@ -218,7 +218,8 @@ cy approvals init --hub-url https://<mac>.<tailnet>.ts.net:<port> --local-url ht
 It prints your owner key as `ed25519:…`, which the hub needs next.
 Run it again with another `--hub-url` to move the hub; paired devices learn the new address while the old one still answers.
 
-**3. Start the hub as a login service.** `--local-box` is the `box` name from `cylinder.toml`; with it the hub runs `cy approvals sync` here as soon as you decide something.
+**3. Start the hub as a login service.** `cy-hub` comes with the Nix package, next to `cy`; with cargo, install it with `cargo install --locked --path crates/cylinder-hub`.
+`--local-box` is the `box` name from `cylinder.toml`; with it the hub runs `cy approvals sync` here as soon as you decide something.
 Try it in a terminal first:
 
 ```sh
@@ -414,7 +415,7 @@ You can still decide at the box with `cy approve` or `cy deny`.
 A command tries the hub for at most two seconds and then leaves it alone for five minutes, unless a request waits.
 
 `cy box remove devbox` also takes the box off the roster, so the hub and your devices stop taking its requests.
-To turn remote approvals off on a box, remove `/var/lib/cylinder/roster.json` there as root.
+To turn remote approvals off on such a box, remove `/var/lib/cylinder/roster.json` there as root; `cy approvals off` works only on your own machine and is refused there.
 
 ## Kubernetes
 

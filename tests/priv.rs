@@ -560,6 +560,37 @@ fn unrouted_commands_are_refused_on_a_privileged_box() {
     assert!(!b.root.join("home/.local").exists());
 }
 
+/// Turning approvals off belongs to the owner's machine. On a separated box `cy` refuses it before
+/// it asks anyone or touches anything, whoever calls it.
+#[test]
+fn approvals_off_is_refused_and_changes_nothing() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let waiting = pending(&b);
+    let files = ["roster.json", "approval.key"].map(|f| b.state().join(f));
+    let held = files.each_ref().map(|f| std::fs::read(f).unwrap());
+    let off = ["approvals", "off", "--remove-devices", "--without-hub"];
+    let refused = |who: &str| {
+        let (code, v, out) = b.json(&off);
+        assert_eq!(code, Some(1), "{who}: {}", show(&out));
+        assert_eq!(v["error"]["code"], "priv.unsupported", "{who}: {v}");
+        assert_eq!(files.each_ref().map(|f| std::fs::read(f).unwrap()), held);
+    };
+    refused("orchestrator");
+    let (_, v) = b.call(&json!({ "op": "sync-out" }));
+    let body = opened(&v["data"]["signed"]);
+    assert_eq!(body["requests"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(
+        opened(&body["requests"][0])["subject"]["grant"],
+        waiting.as_str()
+    );
+    b.become_worker();
+    refused("worker");
+}
+
 /// A fake worker command: records its arguments and environment, then runs the command.
 fn fake_worker(b: &PrivBox) -> std::path::PathBuf {
     let path = b.root.join("fake-sudo");
