@@ -47,11 +47,19 @@ struct AddDeviceView: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-        case .claimed(let name, let platform, let presence, let words, let replaces):
+        case .claimed(let name, let platform, let presence, let replaces):
             Text(verbatim: "“\(name)” wants to join").font(.headline)
-            Text("Go on only if this device shows the same six words. Confirm in the prompt of cy.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            SixWords(words: words)
+            Label {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Look at the device. cy asks up to three times; confirm only the words you see there, cancel the others.")
+                        .font(.title3.weight(.medium))
+                    Text("Some of the words are wrong on purpose. If none of them are on the device, cancel all: then somebody else opened your code.")
+                        .foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: platform == .ios ? "iphone" : "laptopcomputer").font(.title).foregroundStyle(.tint)
+            }
             Text(verbatim: "\(Wording.platform(platform)) · approves with \(Wording.presence(presence, on: platform))")
                 .font(.footnote).foregroundStyle(.secondary)
             if replaces != nil {
@@ -69,7 +77,7 @@ struct AddDeviceView: View {
             Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
             AsyncButton("Show the code") { await admin.addDevice() }.buttonStyle(.borderedProminent)
         case .starting, .offer: stop("Cancel")
-        case .claimed: stop("They differ, reject")
+        case .claimed: stop("Stop, do not add it")
         case .rejected, .expired, .failed:
             AsyncButton("Start again") { await admin.addDevice() }
             Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -94,7 +102,7 @@ struct AddDeviceView: View {
                 look: .neutral, symbol: "hand.raised", title: "Not paired",
                 lines: [
                     reason == "declined"
-                        ? "You said no. The new device keeps no keys."
+                        ? "You cancelled, or confirmed words that are not the device's. Nothing was added."
                         : "The new device did not pass the check (\(reason)). It cannot approve anything."
                 ])
         case .expired:

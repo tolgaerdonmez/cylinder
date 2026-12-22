@@ -33,7 +33,7 @@ On pairing the app SHALL create an auth key, a decide key that needs user presen
 - **THEN** the app explains that approvals need it and offers pairing with the device passcode as presence, stated as weaker, and never pairs as `none`
 
 ### Requirement: Six words computed on the device
-The app SHALL compute the six key-check words from its own public keys, SHALL show them until the hub answers the pairing, and SHALL NOT display words received from the hub.
+The app SHALL compute the six key-check words from its own public keys, SHALL show them until the hub answers the pairing, and SHALL NOT display words received from the hub. It SHALL say that the Mac asks up to three times, that some of the Mac's words are wrong on purpose, and that only the same words may be confirmed.
 
 #### Scenario: Words match the vector
 - **WHEN** the keys of `pairing.json` are used
@@ -58,11 +58,15 @@ An app that is already paired SHALL NOT act on a pairing link until the owner ha
 - **THEN** the app shows that it is already paired and makes no call to the address in the link
 
 ### Requirement: Adding an approver device is an explicit act on the Mac
-The Mac app SHALL start pairing a phone only from an explicit action in its Devices view, SHALL title the step "Add an approver device", SHALL show the QR code and the six words reported for the claiming device, and SHALL leave the confirmation to the owner-key prompt of `cy device pair`. When `cy` is not available it SHALL show the terminal command instead.
+The Mac app SHALL start pairing a phone only from an explicit action in its Devices view, SHALL title the step "Add an approver device", SHALL show the QR code, and SHALL leave the comparison and the confirmation to the prompts of `cy device pair`. It SHALL NOT show the device's six words, also when `cy` reports them, so that the owner can compare only with the device. When `cy` is not available it SHALL show the terminal command instead.
 
 #### Scenario: Pair a phone
 - **WHEN** the owner chooses "Pair a phone" and the phone claims the offer
-- **THEN** the Mac app shows the phone's name, platform, presence and six words next to the confirm and reject actions
+- **THEN** the Mac app shows the phone's name, platform and presence, and says to look at the phone and to confirm in `cy` only the words shown there
+
+#### Scenario: A cy that still reports the words
+- **WHEN** the `claimed` line of an older `cy` has six words
+- **THEN** pairing goes on and no screen of the Mac app shows them
 
 #### Scenario: cy not found
 - **WHEN** the Mac app cannot run `cy device pair --json`

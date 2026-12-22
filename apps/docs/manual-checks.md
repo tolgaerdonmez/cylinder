@@ -35,7 +35,7 @@ The key checks are in [signing.md](signing.md), "Checks by hand". With a release
 - [ ] A click on another app closes the panel. Closed with the item or Esc, the app that was in front has the keyboard again.
 - [ ] Settings, "Start at login" is off. Turned on, the app is in System Settings > General > Login Items and starts after a login. Turned off, it is gone from there.
 - [ ] Notifications turned off in System Settings: the app's settings say so and lead back there.
-- [ ] Boxes and devices, "Add an approver device" finds the installed `cy`, and an iPhone reads the QR code. The six words are the same on both, and `cy` asks for the owner key.
+- [ ] Boxes and devices, "Add an approver device" finds the installed `cy`, and an iPhone reads the QR code. The Mac app shows no words. `cy` asks up to three times: one set is the iPhone's, cancelling the others and confirming that one adds it. Confirming a wrong set adds nothing.
 - [ ] With Tailscale off on the Mac, the panel says within about five minutes that phones cannot reach it.
 - [ ] In a full screen app, a request's notification opens the panel or the window with that request.
 - [ ] VoiceOver reads the menu bar item with its count, and the panel from top to bottom.

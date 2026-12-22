@@ -1063,10 +1063,11 @@ public enum DeviceAdminPhase: Hashable, Sendable {
     case starting
     /// Show the link as a QR code.
     case offer(link: String, expiresAt: Date)
-    /// Compare the words with the device's screen, then confirm in the prompt of `cy`.
+    /// A device took the offer. `cy` now asks up to three times, each time with six words of which some
+    /// are wrong on purpose; the right ones are only on the device's own screen. There are none here, so
+    /// that no screen of this Mac can give them away.
     /// `replaces`: the device id of the same name that goes away.
-    case claimed(
-        name: String, platform: DevicePlatform, presence: DevicePresence, words: [String], replaces: String?)
+    case claimed(name: String, platform: DevicePlatform, presence: DevicePresence, replaces: String?)
     case confirmed(deviceID: String)
     case removing(name: String)
     case removed(name: String)

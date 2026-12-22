@@ -64,14 +64,12 @@ struct RealHubTests {
         guard case .offer(let link, _) = admin.phase else { throw CocoaError(.featureUnsupported) }
         await session.pairing.open(link: link, source: .pasted)
         let pairing = Task { await session.pairing.accept(deviceName: name, presence: .biometry) }
-        var claimed: [String]?
-        var shown: [String]?
-        await until("both sides show the words") {
-            if case .claimed(_, _, _, let words, _) = admin.phase { claimed = words }
-            if case .keyCheck(let words, _, _) = session.pairing.phase { shown = words }
-            return claimed != nil && shown != nil
+        var (isClaimed, isShown) = (false, false)
+        await until("the claim is on the Mac and the words are on the device") {
+            if case .claimed = admin.phase { isClaimed = true }
+            if case .keyCheck = session.pairing.phase { isShown = true }
+            return isClaimed && isShown
         }
-        #expect(claimed == shown)
         await adding.value
         await pairing.value
         #expect(session.pairing.phase == .paired)
