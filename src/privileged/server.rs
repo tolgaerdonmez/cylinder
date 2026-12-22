@@ -264,6 +264,7 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
                 }),
                 what,
                 why,
+                command: Vec::new(),
             };
             grant::request(app, new).await.map(Reply::Report)
         }

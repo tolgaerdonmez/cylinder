@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cylinder::clock::{DAY, HOUR, MINUTE, ManualClock};
 use cylinder::grant::wait::{NoSync, Syncer, wait};
-use cylinder::grant::{self, DecidedBy, NewGrant, State};
+use cylinder::grant::{self, DecidedBy, NewGrant, Scope, State};
 use cylinder::kernel::Requester;
 use cylinder::redact::Secret;
 use support::{Env, show};
@@ -447,6 +447,7 @@ fn device(max_ttl_ms: Option<i64>) -> grant::approve::Applied {
         decided_by: DecidedBy::Device,
         device: Some("dv_1".into()),
         max_ttl_ms,
+        scope: None,
         note: Some("ok for today".into()),
         audit: serde_json::json!({ "decision": { "sig": "abc" }, "verdict": "forged" }),
     }
@@ -518,6 +519,9 @@ fn an_older_database_gains_the_new_columns() {
         "decided_by",
         "device",
         "approved_until",
+        "scope",
+        "command",
+        "run_started_at",
     ];
     let conn = rusqlite::Connection::open(&db).unwrap();
     for column in columns {
@@ -1090,4 +1094,468 @@ fn a_child_is_capped_by_its_parent() {
         grant::get(&journal, &late).unwrap().max_expires_at,
         Some(ends)
     );
+}
+
+/// A child of `parent` for `acme/lib` with write access, approved with `scope` and issued.
+fn scoped_child(
+    app: &cylinder::app::App,
+    parent: &str,
+    scope: Option<Scope>,
+    command: &[&str],
+) -> String {
+    let new = NewGrant {
+        profile: "github-worker".into(),
+        command: command.iter().map(|a| (*a).to_owned()).collect(),
+        max_ttl: Some("3d".into()),
+        ..child_of(parent)
+    };
+    let child = id(&runtime().block_on(grant::request(app, new)).unwrap().json);
+    let applied = grant::approve::Applied {
+        scope,
+        ..device(None)
+    };
+    grant::approve::apply_factor(app, &child, applied).unwrap();
+    runtime().block_on(grant::resume(app, &child)).unwrap();
+    child
+}
+
+/// What git gets for `repo` with the lease of `grant`: the password, or what was said instead.
+fn credential(env: &Env, grant: &str, repo: &str) -> Result<String, String> {
+    let host = env.fake.url.trim_start_matches("http://").to_owned();
+    let out = env
+        .cy()
+        .args(["git-credential", "get", "--grant", grant])
+        .write_stdin(format!("protocol=http\nhost={host}\npath={repo}.git\n"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix("password=").map(str::to_owned))
+        .ok_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+fn worker(env: &Env) -> String {
+    id(&env.grant(&["w1", "--repo", "acme/app"], 0))
+}
+
+fn run_error(out: &std::process::Output) -> String {
+    let v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", show(out)));
+    v["error"]["code"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_named_command_is_stored() {
+    let env = Env::new();
+    let parent = worker(&env);
+    let ask = |command: &[&str]| {
+        env.cy()
+            .envs(env.workspace_env(&parent))
+            .args(["--json", "grant", "more", "--repo", "acme/lib"])
+            .args(support::EXPLAINED)
+            .arg("--")
+            .args(command)
+            .output()
+            .unwrap()
+    };
+    let out = ask(&["git", "push", "origin", "fix it"]);
+    assert_eq!(out.status.code(), Some(3), "{}", show(&out));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let command = serde_json::json!(["git", "push", "origin", "fix it"]);
+    assert_eq!(v["command"], command);
+    assert!(v["scope"].is_null(), "the owner has not picked yet");
+    assert_eq!(
+        records(&env, "grant.pending", &id(&v))[0]["command"],
+        command
+    );
+    let text = env.cy().args(["grant", "show", &id(&v)]).output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&text.stdout)
+            .contains("requester names the command: git push origin 'fix it'"),
+        "{}",
+        show(&text)
+    );
+    // Only a job has something to name one for.
+    let mut args = vec!["grant"];
+    args.extend(WIDE);
+    args.extend(support::EXPLAINED);
+    args.extend(["--", "true"]);
+    let (code, v, _) = env.json(&args);
+    assert_eq!(code, Some(2));
+    assert_eq!(v["error"]["code"], "grant.command_invalid");
+}
+
+#[test]
+fn a_command_with_a_line_break_is_refused() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let too_many = vec!["a"; 33];
+    for bad in [
+        &["git", "commit", "-m", "a\nb"][..],
+        &["git", "a\u{202e}b"],
+        &too_many,
+    ] {
+        let new = NewGrant {
+            command: bad.iter().map(|a| (*a).to_owned()).collect(),
+            ..child_of(&parent)
+        };
+        let e = runtime().block_on(grant::request(&app, new)).unwrap_err();
+        assert_eq!(e.code, "grant.command_invalid");
+    }
+    assert_eq!(grant::list(&app.journal().unwrap()).unwrap().len(), 1);
+}
+
+/// `cy approve` by the owner, with the passphrase; returns the grant's state too.
+fn approve_as_owner(
+    env: &Env,
+    grant: &str,
+    scope: Option<Scope>,
+) -> (cylinder::output::CyResult<cylinder::output::Report>, String) {
+    let app = env.app();
+    app.rootstore()
+        .set_passphrase(&Secret::new("correct horse battery"))
+        .unwrap();
+    let factor =
+        grant::approve::passphrase_factor(&app, &Secret::new("correct horse battery")).unwrap();
+    let evidence = grant::approve::Evidence::Factor(factor);
+    let r = grant::approve::approve_with(&app, grant, &evidence, scope);
+    let state = env.json(&["grant", "show", grant]).1["state"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (r, state)
+}
+
+#[test]
+fn cy_approve_takes_the_scope() {
+    let env = Env::new();
+    let parent = worker(&env);
+    let (_, v) = ask_as_job(&env, &parent, "more", "github-reader");
+    let g = id(&v);
+    // `word`, relayed: the flag of the command line.
+    let quote = format!("ok {}", v["code"].as_str().unwrap());
+    let (_, r, out) = env.json(&["approve", &g, "--quote", &quote, "--scope", "job"]);
+    assert_eq!(r["state"], "approved", "{}", show(&out));
+    assert_eq!(r["scope"], "job");
+    assert_eq!(records(&env, "grant.approved", &g)[0]["scope"], "job");
+    // `strong`, with an owner factor.
+    let (_, v) = ask_as_job(&env, &parent, "write", "github-worker");
+    let (r, _) = approve_as_owner(&env, &id(&v), Some(Scope::Job));
+    assert_eq!(r.unwrap().json["scope"], "job");
+    // Only a job's request has one.
+    let v = env.grant(&["w2", "--repo", "acme/app", "--repo", "acme/lib"], 3);
+    let (r, state) = approve_as_owner(&env, &id(&v), Some(Scope::Once));
+    assert_eq!(r.unwrap_err().code, "approval.constraints");
+    assert_eq!(state, "pending");
+    let (code, e, _) = env.json(&["approve", &id(&v), "--scope", "job"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(e["error"]["code"], "approval.constraints");
+    let (r, _) = approve_as_owner(&env, &id(&v), None);
+    assert!(r.unwrap().json["scope"].is_null());
+}
+
+#[test]
+fn cy_approve_without_a_terminal_takes_once() {
+    let env = Env::new();
+    let parent = worker(&env);
+    let (_, v) = ask_as_job(&env, &parent, "more", "github-reader");
+    let g = id(&v);
+    let quote = format!("ok {}", v["code"].as_str().unwrap());
+    let (_, r, _) = env.json(&["approve", &g, "--quote", &quote]);
+    assert_eq!(r["state"], "approved");
+    assert_eq!(r["scope"], "once");
+    assert_eq!(records(&env, "grant.approved", &g)[0]["scope"], "once");
+    let (_, v) = ask_as_job(&env, &parent, "write", "github-worker");
+    let (r, _) = approve_as_owner(&env, &id(&v), None);
+    assert_eq!(r.unwrap().json["scope"], "once");
+}
+
+#[test]
+fn an_automatic_child_is_for_one_run() {
+    let env = Env::new();
+    std::fs::write(
+        env.config.join("policy.toml"),
+        "[[rule]]\ncapability = \"github:*#*=read\"\nverdict = \"auto\"\nrequester = \"job\"\n",
+    )
+    .unwrap();
+    let parent = worker(&env);
+    let (code, v) = ask_as_job(&env, &parent, "more", "github-reader");
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["scope"], "once");
+}
+
+#[test]
+fn a_once_grant_is_capped() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let journal = app.journal().unwrap();
+    let life = |g: &str| {
+        let g = grant::get(&journal, g).unwrap();
+        g.max_expires_at.unwrap() - g.issued_at.unwrap()
+    };
+    let once = scoped_child(&app, &parent, None, &[]);
+    assert_eq!(life(&once), HOUR);
+    let job = scoped_child(&app, &parent, Some(Scope::Job), &[]);
+    assert_eq!(life(&job), 3 * DAY);
+}
+
+#[test]
+fn a_once_grant_runs_once() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let g = scoped_child(&app, &parent, Some(Scope::Once), &[]);
+    // A second run while the first one lives, from inside it.
+    let cy = assert_cmd::cargo::cargo_bin("cy");
+    let again = format!("'{}' --json run --grant {g} -- true", cy.display());
+    let out = env
+        .cy()
+        .args(["run", "--grant", &g, "--", "sh", "-c", &again])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert_eq!(run_error(&out), "grant.once.used");
+    // And of two that start together only one marks the run.
+    let g = scoped_child(&app, &parent, Some(Scope::Once), &[]);
+    let journal = app.journal().unwrap();
+    let record = grant::get(&journal, &g).unwrap();
+    let start = || grant::scope::start_run(&journal, &record, &["true".into()], 1);
+    start().unwrap();
+    assert_eq!(start().unwrap_err().code, "grant.once.used");
+}
+
+#[test]
+fn a_once_grant_ends_with_its_run() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    // Whatever the exit, although nobody said --end-on-exit; also when nothing could start.
+    for (command, code) in [
+        (&["true"][..], 0),
+        (&["sh", "-c", "exit 7"], 7),
+        (&["/does/not/exist"], 1),
+    ] {
+        let g = scoped_child(&app, &parent, None, &[]);
+        let out = env
+            .cy()
+            .args(["run", "--grant", &g, "--"])
+            .args(command)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{}", show(&out));
+        assert_eq!(env.json(&["grant", "show", &g]).1["state"], "ended");
+        assert!(!env.ws.join(&g).exists());
+    }
+    assert_eq!(env.json(&["grant", "show", &parent]).1["state"], "active");
+}
+
+#[test]
+fn a_once_grant_mints_only_while_it_runs() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let g = scoped_child(&app, &parent, None, &[]);
+    let refused = credential(&env, &g, "acme/lib").unwrap_err();
+    assert!(refused.contains("grant.once.not_running"), "{refused}");
+    // Holding the lock is not enough: no run has started.
+    let lock = env.state.join("run").join(&g).join("lock");
+    let held = cylinder::fsutil::lock(&lock).unwrap();
+    let refused = credential(&env, &g, "acme/lib").unwrap_err();
+    assert!(refused.contains("grant.once.not_running"), "{refused}");
+    drop(held);
+    // Inside the run git gets its token.
+    let cy = assert_cmd::cargo::cargo_bin("cy");
+    let host = env.fake.url.trim_start_matches("http://").to_owned();
+    let script = format!(
+        "printf 'protocol=http\\nhost={host}\\npath=acme/lib.git\\n' | \
+         '{}' git-credential get --grant \"$CYLINDER_GRANT\"",
+        cy.display()
+    );
+    let out = env
+        .cy()
+        .args(["run", "--grant", &g, "--", "sh", "-c", &script])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("password="),
+        "{}",
+        show(&out)
+    );
+    // A run whose wrapper died: started, nobody holds the lock, a token in the cache or not.
+    let g = scoped_child(&app, &parent, None, &[]);
+    let journal = app.journal().unwrap();
+    let record = grant::get(&journal, &g).unwrap();
+    let held = cylinder::fsutil::lock(&env.state.join("run").join(&g).join("lock")).unwrap();
+    grant::scope::start_run(&journal, &record, &["true".into()], 1).unwrap();
+    credential(&env, &g, "acme/lib").unwrap();
+    drop(held);
+    let refused = credential(&env, &g, "acme/lib").unwrap_err();
+    assert!(refused.contains("grant.once.not_running"), "{refused}");
+    env.json(&["gc"]);
+    assert_eq!(env.json(&["grant", "show", &g]).1["state"], "ended");
+}
+
+#[test]
+fn a_once_grant_runs_the_named_command() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let named = ["sh", "-c", "echo ran as $CYLINDER_GRANT"];
+    // Without a command, and with the same one.
+    for given in [&[][..], &named[..]] {
+        let g = scoped_child(&app, &parent, None, &named);
+        let mut cmd = env.cy();
+        cmd.args(["run", "--grant", &g]);
+        if !given.is_empty() {
+            cmd.arg("--").args(given);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!("ran as {g}")
+        );
+        let started = records(&env, "grant.run.started", &g);
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0]["command"], serde_json::json!(named));
+        assert_eq!(started[0]["named"], true);
+    }
+    // Without a named command there is nothing to start by itself.
+    let g = scoped_child(&app, &parent, None, &[]);
+    let out = env
+        .cy()
+        .args(["--json", "run", "--grant", &g])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", show(&out));
+    assert_eq!(run_error(&out), "run.no_command");
+}
+
+#[test]
+fn another_command_is_refused() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let g = scoped_child(&app, &parent, None, &["echo", "fix"]);
+    let out = env
+        .cy()
+        .args(["--json", "run", "--grant", &g, "--", "echo", "other"])
+        .output()
+        .unwrap();
+    assert_eq!(run_error(&out), "run.command_differs");
+    // The run is not used.
+    let out = env.cy().args(["run", "--grant", &g]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+}
+
+#[test]
+fn an_extension_is_served_through_the_parents_lease() {
+    let env = Env::app_bot();
+    let app = env.app();
+    let parent = worker(&env);
+    let refused = credential(&env, &parent, "acme/lib").unwrap_err();
+    assert!(refused.contains("does not cover acme/lib"), "{refused}");
+    let child = scoped_child(&app, &parent, Some(Scope::Job), &[]);
+    let token = credential(&env, &parent, "acme/lib").unwrap();
+    let minted = records(&env, "lease.minted", &child);
+    assert_eq!(minted.len(), 1);
+    assert_eq!(minted[0]["parent"], parent.as_str());
+    // The job's own repository is still served by its own grant, with another token.
+    assert_ne!(credential(&env, &parent, "acme/app").unwrap(), token);
+    assert_eq!(records(&env, "lease.minted", &parent).len(), 1);
+    // gh takes the same way.
+    let seen = env.dir.path().join("gh-token");
+    env.fake_bin(
+        "gh",
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$GH_TOKEN\" > '{}'\n",
+            seen.display()
+        ),
+    );
+    let out = env
+        .cy()
+        .args(["gh-shim", "--grant", &parent, "--"])
+        .args(["pr", "list", "-R", "acme/lib"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), token);
+    // Ended alone, it serves nothing more.
+    env.json(&["grant", "end", &child]);
+    assert!(credential(&env, &parent, "acme/lib").is_err());
+    credential(&env, &parent, "acme/app").unwrap();
+}
+
+#[test]
+fn an_extension_leaves_the_parent_unchanged() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let journal = app.journal().unwrap();
+    let before = grant::get(&journal, &parent).unwrap();
+    let expiry = || {
+        let fiber = before.fiber_id.as_deref().unwrap();
+        journal.fiber(fiber).unwrap().expires_at
+    };
+    let expires = expiry();
+    scoped_child(&app, &parent, Some(Scope::Job), &[]);
+    credential(&env, &parent, "acme/lib").unwrap();
+    assert_eq!(grant::get(&journal, &parent).unwrap(), before);
+    assert_eq!(expiry(), expires);
+}
+
+#[test]
+fn a_once_child_is_not_an_extension() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let g = scoped_child(&app, &parent, Some(Scope::Once), &[]);
+    let refused = credential(&env, &parent, "acme/lib").unwrap_err();
+    assert!(refused.contains("does not cover acme/lib"), "{refused}");
+    // Also not while its run lives.
+    let journal = app.journal().unwrap();
+    let _held = cylinder::fsutil::lock(&env.state.join("run").join(&g).join("lock")).unwrap();
+    let record = grant::get(&journal, &g).unwrap();
+    grant::scope::start_run(&journal, &record, &["true".into()], 1).unwrap();
+    assert!(credential(&env, &parent, "acme/lib").is_err());
+}
+
+#[test]
+fn the_result_says_how_to_run_a_once_grant() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = worker(&env);
+    let shown = |g: &str| env.json(&["grant", "show", g]).1;
+    let named = scoped_child(&app, &parent, None, &["echo", "fix"]);
+    let v = shown(&named);
+    assert_eq!(v["scope"], "once");
+    assert_eq!(v["command"], serde_json::json!(["echo", "fix"]));
+    let help = v["help"].as_str().unwrap();
+    assert!(
+        help.contains(&format!("`cy run --grant {named}`")),
+        "{help}"
+    );
+    let any = scoped_child(&app, &parent, None, &[]);
+    let v = shown(&any);
+    let help = v["help"].as_str().unwrap();
+    assert!(
+        help.contains(&format!("`cy run --grant {any} -- <command>`")),
+        "{help}"
+    );
+    let job = scoped_child(&app, &parent, Some(Scope::Job), &[]);
+    let v = shown(&job);
+    assert_eq!(v["scope"], "job");
+    let help = v["help"].as_str().unwrap();
+    assert!(help.contains("own workspace now reach acme/lib"), "{help}");
+    let (_, list, _) = env.json(&["grant", "list"]);
+    let listed = list["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["grant"] == named.as_str())
+        .unwrap();
+    assert_eq!(listed["scope"], "once");
+    assert_eq!(listed["command"], serde_json::json!(["echo", "fix"]));
 }

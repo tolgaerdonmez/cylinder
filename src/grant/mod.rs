@@ -9,6 +9,7 @@
 use std::fmt::Write as _;
 pub mod approve;
 pub mod child;
+pub mod scope;
 pub mod wait;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use self::scope::{Scope, covering};
 use crate::app::App;
 use crate::clock::rfc3339;
 use crate::fsutil;
@@ -330,6 +332,12 @@ pub struct Grant {
     pub device: Option<String>,
     /// An approved grant must be issued before this.
     pub approved_until: Option<i64>,
+    /// What the approval covers; only a job's request has a scope.
+    pub scope: Option<Scope>,
+    /// The command the job named: its own words, recorded and not checked.
+    pub command: Option<Vec<String>>,
+    /// When the one run of a `once` grant started.
+    pub run_started_at: Option<i64>,
 }
 
 /// The prompt stored with a grant that needed an approval; `None` for other grants and for those
@@ -342,7 +350,7 @@ pub fn stored_prompt(grant: &Grant) -> Option<StoredPrompt> {
 const COLUMNS: &str = "id, subject, profile, requester, state, request, verdict, summary, code, \
                        quote, factor, error, fiber_id, lease_hash, created_at, pending_until, \
                        issued_at, max_expires_at, last_used_at, end_on_exit, explanation, prompt, note, \
-                       decided_by, device, approved_until";
+                       decided_by, device, approved_until, scope, command, run_started_at";
 
 fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, String)> {
     let request: String = r.get(5)?;
@@ -394,6 +402,11 @@ fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, String)> {
             decided_by: r.get(23)?,
             device: r.get(24)?,
             approved_until: r.get(25)?,
+            scope: r.get::<_, Option<String>>(26)?.map(|s| scope::parse(&s)),
+            command: r
+                .get::<_, Option<String>>(27)?
+                .and_then(|c| serde_json::from_str(&c).ok()),
+            run_started_at: r.get(28)?,
         },
         request,
     ))
@@ -709,16 +722,7 @@ fn unexplained(new: &NewGrant, verdict: Verdict) -> CyError {
         (None, _) => "`--what` is missing",
         _ => "`--why` is missing",
     };
-    let word = |s: &str| {
-        let plain = s
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b));
-        if plain && !s.is_empty() {
-            s.to_owned()
-        } else {
-            workspace::sh_quote(s)
-        }
-    };
+    let word = scope::shell_word;
     let mut call = format!(
         "cy grant {} --profile {}",
         word(&new.subject),
@@ -752,6 +756,9 @@ fn unexplained(new: &NewGrant, verdict: Verdict) -> CyError {
             "The release build fails on empty input and the fix belongs in this repository"
         )
     );
+    if !new.command.is_empty() {
+        let _ = write!(call, " -- {}", scope::shell(&new.command));
+    }
     CyError::new(
         "grant.explanation_missing",
         format!(
@@ -817,6 +824,8 @@ pub struct NewGrant {
     pub what: Option<String>,
     /// Why it needs this access.
     pub why: Option<String>,
+    /// The program and arguments a job says it needs the access for; empty for none.
+    pub command: Vec<String>,
     /// Who asks; default [`requester_from_env`].
     pub requester: Option<(Requester, Option<String>)>,
     /// The process that called `cy-priv`, for `requester.observed`.
@@ -950,6 +959,7 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         .filter(|_| grant.state == State::Active)
         .and_then(|f| app.journal().ok()?.fiber(f).ok()?.expires_at);
     let warnings: Vec<&str> = separation_warning().into_iter().collect();
+    let help = scope::help(grant);
     let json = json!({
         "grant": grant.id,
         "state": grant.state,
@@ -973,6 +983,9 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "decided_by": grant.decided_by,
         "device": grant.device,
         "note": grant.note,
+        "scope": grant.scope,
+        "command": grant.command,
+        "help": help,
         "workspace": workspace,
         "env": workspace.as_ref().map(|w| w.join("env")),
         "expires_at": expires_at.map(rfc3339),
@@ -989,6 +1002,9 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     next_step(&mut text, grant, needs);
     if pending {
         let _ = write!(text, "\nto wait for the answer: cy grant wait {}", grant.id);
+    }
+    if let Some(help) = &help {
+        let _ = write!(text, "\n{help}");
     }
     if let Some(note) = &grant.note {
         let _ = write!(text, "\nowner says: {}", quoted(note));
@@ -1012,6 +1028,13 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     }
     // Agent text comes last, after everything cylinder says itself.
     if let Some(explanation) = grant.explanation.as_ref().filter(|_| pending) {
+        if let Some(command) = &grant.command {
+            let _ = write!(
+                text,
+                "\nrequester names the command: {}",
+                scope::shell(command)
+            );
+        }
         let _ = write!(text, "\n{explanation}");
     }
     Report::with(outcome, json, text)
@@ -1086,6 +1109,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let box_name = app.box_name()?;
     let mode = new.mode.unwrap_or(app.github_config()?.mode);
     let (requester, parent) = new.requester.clone().unwrap_or_else(requester_from_env);
+    let command = scope::named_command(new.command.clone(), parent.as_ref())?;
     let capabilities = expand(&profile, &repos);
     if capabilities.is_empty() {
         return Err(
@@ -1142,6 +1166,11 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         .collect();
     verdict = verdict.stricter(policy::grant_floor(&parsed, max_ttl, policy_max));
     let reason = policy::grant_floor_reason(&parsed, max_ttl, policy_max);
+    // What a rule grants a job at once is as narrow as an approval that names no scope.
+    let scope = (verdict == Verdict::Auto && parent.is_some()).then_some(Scope::Once);
+    if scope.is_some() {
+        max_ttl = max_ttl.min(app.config.once_ttl()?);
+    }
     let needs_owner = matches!(verdict, Verdict::Word | Verdict::Strong);
     if needs_owner && explanation.is_none() {
         host.stop().await;
@@ -1198,6 +1227,10 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         return Err(e);
     }
     let text = serde_json::to_string(&request).map_err(CyError::internal)?;
+    let command = command
+        .map(|c| serde_json::to_string(&c))
+        .transpose()
+        .map_err(CyError::internal)?;
     let stored = journal.store().write(|tx| {
         if let Some(parent) = &request.parent
             && let Err(e) = child::admit(tx.conn(), parent)?
@@ -1207,8 +1240,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         tx.conn().execute(
             "INSERT INTO grants (id, subject, profile, requester, state, request, verdict, summary,
                                  code, error, created_at, decided_at, pending_until, explanation,
-                                 prompt, decided_by, approved_until)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                 prompt, decided_by, approved_until, scope, command)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18, ?19)",
             params![
                 id,
                 new.subject,
@@ -1227,6 +1261,8 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 prompt,
                 decided_by.map(DecidedBy::as_str),
                 approved_until,
+                scope.map(Scope::as_str),
+                command,
             ],
         )?;
         let action = match state {
@@ -1264,6 +1300,8 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 "code": code,
                 "reason": denial,
                 "explanation": explanation,
+                "command": new.command,
+                "scope": scope,
                 "decided_by": decided_by,
             }),
         )?;
@@ -1896,6 +1934,7 @@ pub fn list_report(app: &App) -> CyResult<Report> {
             json!({
                 "grant": g.id, "state": g.state, "subject": g.subject, "verdict": g.verdict,
                 "repos": g.request.repos, "created_at": rfc3339(g.created_at),
+                "scope": g.scope, "command": g.command,
             })
         })
         .collect();
@@ -1906,12 +1945,17 @@ pub fn list_report(app: &App) -> CyResult<Report> {
             .iter()
             .map(|g| {
                 format!(
-                    "{}  {:<8}  {:<7}  {}  {}",
+                    "{}  {:<8}  {:<7}  {}  {}{}",
                     g.id,
                     g.state.as_str(),
                     g.verdict.to_string(),
                     g.subject,
-                    g.request.repos.join(",")
+                    g.request.repos.join(","),
+                    match g.scope {
+                        Some(Scope::Once) => "  (one run)",
+                        Some(Scope::Job) => "  (until the job ends)",
+                        None => "",
+                    }
                 )
             })
             .collect::<Vec<_>>()

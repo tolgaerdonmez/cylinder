@@ -8,7 +8,7 @@ use cylinder_core::{Cause, Journal};
 use rusqlite::{Connection, params};
 use serde_json::json;
 
-use super::{KERNEL, NewGrant, State, get, live, load};
+use super::{Grant, KERNEL, NewGrant, State, get, live, load};
 use crate::output::{CyError, CyResult};
 
 /// How many requests of one parent may be pending or approved at a time.
@@ -115,6 +115,20 @@ pub(super) fn open_children(journal: &Journal, parent: &str) -> CyResult<Vec<Str
         let ids = stmt.query_map(params![parent], |r| r.get(0))?;
         Ok(ids.collect::<Result<_, _>>()?)
     })?)
+}
+
+/// The active children of `parent` with scope `job`, the newest approval first.
+pub(super) fn extensions(journal: &Journal, parent: &str) -> CyResult<Vec<Grant>> {
+    let ids: Vec<String> = journal.store().read(|conn| {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id FROM grants
+             WHERE json_extract(request, '$.parent') = ?1 AND state = 'active' AND scope = 'job'
+             ORDER BY decided_at DESC, created_at DESC, id",
+        )?;
+        let ids = stmt.query_map([parent], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    })?;
+    ids.iter().map(|id| get(journal, id)).collect()
 }
 
 /// The grants that are not over although the grant they were made from is.

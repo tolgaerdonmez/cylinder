@@ -13,7 +13,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{
-    DecidedBy, State, audit_decision, clean_note, decide_pending, get, not_pending, object, result,
+    DecidedBy, Scope, State, audit_decision, clean_note, decide_pending, get, not_pending, object,
+    result, scope,
 };
 use crate::app::App;
 use crate::kernel::{Approval, FactorRecord, Kernel, Requester, Verdict};
@@ -149,7 +150,7 @@ pub fn owner_factor(app: &App, reason: &str) -> CyResult<OwnerAnswer> {
             Err(PresenceError::Unavailable(why)) => Ok(OwnerAnswer::NoPresence(why)),
         };
     }
-    match read_tty_passphrase("cylinder owner passphrase: ")? {
+    match read_tty_passphrase(&format!("{reason}\ncylinder owner passphrase: "))? {
         Some(passphrase) => passphrase_factor(app, &passphrase).map(OwnerAnswer::Factor),
         None => Ok(OwnerAnswer::NoTerminal),
     }
@@ -157,8 +158,24 @@ pub fn owner_factor(app: &App, reason: &str) -> CyResult<OwnerAnswer> {
 
 /// What the prompt for a decision about a grant says: cylinder's summary, then the requester's
 /// words, marked as such.
-fn decision_reason(verb: &str, g: &super::Grant) -> String {
-    let mut reason = format!("{verb} grant {}: {}", g.id, reason_text(&g.summary, 300));
+fn decision_reason(verb: &str, g: &super::Grant, scope: Option<Scope>) -> String {
+    let covers = match scope {
+        Some(Scope::Once) => " for one run",
+        Some(Scope::Job) => " until the job ends",
+        None => "",
+    };
+    let mut reason = format!(
+        "{verb} grant {}{covers}: {}",
+        g.id,
+        reason_text(&g.summary, 300)
+    );
+    if let Some(command) = &g.command {
+        let _ = write!(
+            reason,
+            "; requester names the command: {}",
+            reason_text(&scope::shell(command), 200)
+        );
+    }
     if let Some(explanation) = &g.explanation {
         let _ = write!(reason, "; {explanation}");
     }
@@ -167,7 +184,12 @@ fn decision_reason(verb: &str, g: &super::Grant) -> String {
 
 /// The owner key and the open request of `g`, when this machine can sign a decision about it: its
 /// Keychain root holds the owner key and the grant has a request. The owner is asked first.
-fn signed_here(app: &App, g: &super::Grant, verb: &str) -> CyResult<Option<SignHere>> {
+fn signed_here(
+    app: &App,
+    g: &super::Grant,
+    verb: &str,
+    scope: Option<Scope>,
+) -> CyResult<Option<SignHere>> {
     if g.state != State::Pending || !uses_presence(app)? {
         return Ok(None);
     }
@@ -177,7 +199,7 @@ fn signed_here(app: &App, g: &super::Grant, verb: &str) -> CyResult<Option<SignH
     // Read the key first: no prompt for something that cannot be signed.
     let key = crate::secrets::root::owner_signing_key(&app.state_dir)
         .map_err(crate::boxes::secret_error)?;
-    match app.presence.confirm(&decision_reason(verb, g)) {
+    match app.presence.confirm(&decision_reason(verb, g, scope)) {
         Ok(()) => Ok(Some(SignHere::Yes(Box::new(key), request))),
         Err(PresenceError::Declined(why)) => Err(CyError::new(
             "approval.not_confirmed",
@@ -208,7 +230,7 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
     super::sweep(app)?;
     let note = clean_note(note)?;
     let g = get(&*app.journal()?, id)?;
-    let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny")? else {
+    let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny", None)? else {
         return super::deny(app, id, DecidedBy::Quote, note.as_deref());
     };
     crate::approval::owner::decide(
@@ -233,6 +255,43 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
 /// A `word` grant without a request, a grant that is not pending, a job approving, a wrong
 /// passphrase, or the owner declined the prompt.
 pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
+    approve_here(app, id, None)
+}
+
+/// Reads one line from the owner's terminal; `None` without one, as for a passphrase.
+fn ask_scope(g: &super::Grant) -> CyResult<Scope> {
+    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
+        return Ok(Scope::Once);
+    }
+    let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return Ok(Scope::Once);
+    };
+    let mut writer = &tty;
+    let _ = write!(
+        writer,
+        "{}\napprove for one run, or until the job ends? [once/job, default once] ",
+        decision_reason("approve", g, None)
+    );
+    let _ = writer.flush();
+    let mut line = String::new();
+    std::io::BufReader::new(&tty)
+        .read_line(&mut line)
+        .map_err(CyError::internal)?;
+    // Anything but the wide answer is the narrow one.
+    Ok(scope::parse(line.trim()))
+}
+
+/// [`approve_strong`] with the scope the owner picked for a job's request. Without one the owner
+/// is asked at the terminal; without a terminal it is `once`.
+///
+/// # Errors
+///
+/// As [`approve_strong`], and `approval.constraints` for a scope on another grant.
+pub fn approve_here(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
@@ -255,7 +314,28 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
             ),
         )
     };
-    match signed_here(app, &g, "approve")? {
+    scope::chosen(&g, scope)?;
+    let mut scope = scope;
+    // The signed decision of the owner key does not carry a scope yet, so it stays `once`.
+    let signs = g.state == State::Pending
+        && uses_presence(app)?
+        && crate::approval::open_request(app, id)?.is_some();
+    if signs && scope == Some(Scope::Job) {
+        return Err(CyError::new(
+            "approval.constraints",
+            "the owner key cannot sign `--scope job` on this box yet",
+        )
+        .hint("approve on a paired device, or without `--scope` for one run"));
+    }
+    let approvable = g.state == State::Pending && g.verdict == Verdict::Strong;
+    if g.request.parent.is_some() && scope.is_none() {
+        scope = Some(if signs || !approvable {
+            Scope::Once
+        } else {
+            ask_scope(&g)?
+        });
+    }
+    match signed_here(app, &g, "approve", scope)? {
         Some(SignHere::Yes(key, request)) => {
             crate::approval::owner::decide(
                 app,
@@ -278,8 +358,8 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
     if g.state != State::Pending {
         return Err(not_pending(&g));
     }
-    match owner_factor(app, &decision_reason("approve", &g))? {
-        OwnerAnswer::Factor(factor) => approve(app, id, &Evidence::Factor(factor)),
+    match owner_factor(app, &decision_reason("approve", &g, scope))? {
+        OwnerAnswer::Factor(factor) => approve_with(app, id, &Evidence::Factor(factor), scope),
         OwnerAnswer::NoTerminal => Ok(pending(
             "no terminal",
             format!("grant {id} stays pending: a `strong` approval needs the owner at a terminal"),
@@ -295,6 +375,20 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
 /// A job approving, a grant that is not pending, an expired request, a quote without the code,
 /// or missing or wrong evidence for the verdict.
 pub fn approve(app: &App, id: &str, evidence: &Evidence) -> CyResult<Report> {
+    approve_with(app, id, evidence, None)
+}
+
+/// [`approve`] with the scope the owner picked; none is `once` for a job's request.
+///
+/// # Errors
+///
+/// As [`approve`], and `approval.constraints` for a scope on a grant that is no job's request.
+pub fn approve_with(
+    app: &App,
+    id: &str,
+    evidence: &Evidence,
+    scope: Option<Scope>,
+) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
@@ -308,6 +402,7 @@ pub fn approve(app: &App, id: &str, evidence: &Evidence) -> CyResult<Report> {
                 decided_by: DecidedBy::Quote,
                 device: None,
                 max_ttl_ms: None,
+                scope,
                 note: None,
                 audit: Value::Null,
             },
@@ -324,6 +419,7 @@ pub fn approve(app: &App, id: &str, evidence: &Evidence) -> CyResult<Report> {
                 },
                 device: None,
                 max_ttl_ms: None,
+                scope,
                 note: None,
                 audit: Value::Null,
             },
@@ -342,6 +438,8 @@ pub struct Applied {
     pub device: Option<String>,
     /// Shortens the grant's maximum lifetime.
     pub max_ttl_ms: Option<i64>,
+    /// What the approval covers; none is `once` for a job's request.
+    pub scope: Option<Scope>,
     /// The owner's note to the requester; one line of at most 200 characters.
     pub note: Option<String>,
     /// More fields for the audit record (an object), such as the signed decision.
@@ -353,7 +451,8 @@ pub struct Applied {
 ///
 /// # Errors
 ///
-/// A grant that is not pending, an expired request, or a lifetime that is not shorter.
+/// A grant that is not pending, an expired request, a lifetime that is not shorter, or a scope on
+/// a grant that is not a job's request.
 pub fn apply_factor(app: &App, id: &str, applied: Applied) -> CyResult<Report> {
     commit(app, id, None, applied)
 }
@@ -366,12 +465,14 @@ fn commit(app: &App, id: &str, quote: Option<&str>, applied: Applied) -> CyResul
         decided_by,
         device,
         max_ttl_ms,
+        scope,
         note,
         audit,
     } = applied;
     let factor = quote.is_none().then_some(factor);
     let note = clean_note(note.as_deref())?;
     let approved_ttl = app.config.approved_ttl()?;
+    let once_ttl = app.config.once_ttl()?;
     let grant =
         decide_pending(app, id, |tx, grant, now| {
             let approval = Approval {
@@ -408,6 +509,13 @@ fn commit(app: &App, id: &str, quote: Option<&str>, applied: Applied) -> CyResul
                 }
                 request.max_ttl_ms = max;
             }
+            let scope = match scope::chosen(grant, scope) {
+                Ok(scope) => scope,
+                Err(e) => return Ok(Err(e)),
+            };
+            if scope == Some(Scope::Once) {
+                request.max_ttl_ms = request.max_ttl_ms.min(once_ttl);
+            }
             let request = match serde_json::to_string(&request) {
                 Ok(text) => text,
                 Err(e) => return Ok(Err(CyError::internal(e))),
@@ -415,8 +523,8 @@ fn commit(app: &App, id: &str, quote: Option<&str>, applied: Applied) -> CyResul
             tx.conn().execute(
                 "UPDATE grants SET state = 'approved', quote = ?1, factor = ?2, decided_at = ?3,
                                decided_by = ?4, device = ?5, note = ?6, request = ?7,
-                               approved_until = ?8
-             WHERE id = ?9",
+                               approved_until = ?8, scope = ?9
+             WHERE id = ?10",
                 params![
                     quote,
                     factor,
@@ -426,6 +534,7 @@ fn commit(app: &App, id: &str, quote: Option<&str>, applied: Applied) -> CyResul
                     note,
                     request,
                     now + approved_ttl,
+                    scope.map(Scope::as_str),
                     id
                 ],
             )?;
@@ -441,6 +550,7 @@ fn commit(app: &App, id: &str, quote: Option<&str>, applied: Applied) -> CyResul
             data["device"] = json!(device);
             data["note"] = json!(note);
             data["max_ttl_ms"] = json!(max_ttl_ms);
+            data["scope"] = json!(scope);
             audit_decision(tx, "grant.approved", id, decided_by, data)?;
             Ok(Ok(()))
         })?;

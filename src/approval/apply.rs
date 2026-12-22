@@ -254,6 +254,7 @@ fn commit(app: &App, request: &str, grant: &str, accepted: AcceptedDecision) -> 
                 decided_by,
                 device,
                 max_ttl_ms: decision.max_ttl_ms(),
+                scope: decision.scope(),
                 note: decision.note.clone(),
                 audit,
             },

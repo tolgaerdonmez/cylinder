@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use crate::app::App;
 use crate::cache;
-use crate::grant::{State, Targets};
+use crate::grant::{self, State, Targets};
 use crate::output::{self, CyError, CyResult};
 use crate::redact::{self, Secret};
 
@@ -230,8 +230,22 @@ async fn job(app: &App, grant_id: &str, args: &[String]) -> CyResult<Job> {
     }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
-    let owner = resolve_owner(grant_id, grant.request.targets(), args, repo_from_cwd())?;
-    let entry = cache::token(app, &journal, &grant, &owner).await?;
+    let cwd_repo = repo_from_cwd();
+    // The extension the call is for, if the job has one there.
+    let org = org_from_args(args);
+    let repo = org
+        .is_none()
+        .then(|| repo_from_args(args).or_else(|| cwd_repo.clone()))
+        .flatten();
+    let serving = match (org, repo.as_deref()) {
+        (None, None) => grant.clone(),
+        (org, repo) => {
+            let owner = org.or_else(|| repo?.split('/').next()).unwrap_or_default();
+            grant::covering(&journal, &grant, owner, repo, app.clock.now_ms())?
+        }
+    };
+    let owner = resolve_owner(&serving.id, serving.request.targets(), args, cwd_repo)?;
+    let entry = cache::token(app, &journal, &serving, &owner).await?;
     Ok(Job {
         subject: grant.subject,
         harness: grant.request.harness,
@@ -364,7 +378,8 @@ pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> Cy
     }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
-    if !grant
+    let serving = grant::covering(&journal, &grant, owner, None, app.clock.now_ms())?;
+    if !serving
         .request
         .owners()
         .iter()
@@ -372,7 +387,7 @@ pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> Cy
     {
         return Err(refused());
     }
-    let entry = cache::token(app, &journal, &grant, owner).await?;
+    let entry = cache::token(app, &journal, &serving, owner).await?;
     output::secret_out(&format!("{}\n", entry.token.expose()));
     Ok(())
 }

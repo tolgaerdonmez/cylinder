@@ -112,7 +112,7 @@ A child's maximum lifetime and its approval deadline SHALL not pass the parent's
 
 #### Scenario: A child never outlives its parent
 - **WHEN** a child is issued while its parent has two hours left
-- **THEN** the child's maximum expiry is not later than the parent's
+- **THEN** the child's maximum expiry is not later than the parent's, and for a grant for one run not later than `once_ttl` after it was issued either
 
 ### Requirement: A job on a cy-priv box can ask, wait and withdraw
 On a box with `cy-priv`, a job SHALL be able to request a child grant, wait for it, show it and withdraw it by presenting the lease of its own grant. These operations SHALL be refused for a lease that does not belong to the named parent. Approving and denying SHALL stay closed to jobs. Orchestrators SHALL be able to wait and deny.

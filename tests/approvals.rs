@@ -371,6 +371,7 @@ async fn a_failed_transaction_leaves_both_sides_pending() {
         decided_by: DecidedBy::Device,
         device: Some(w.phone.id()),
         max_ttl_ms: None,
+        scope: None,
         note: None,
         audit: json!({ "decision": w.phone.approve(&request, w.clock_now()) }),
     };
