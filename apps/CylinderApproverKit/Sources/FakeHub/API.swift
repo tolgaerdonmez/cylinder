@@ -27,6 +27,11 @@ public enum FakeScene: String, Sendable, CaseIterable {
     /// permission, false claims, a list row that lies, a kind this app does not know, and direction
     /// characters, which make a request unreadable.
     case hostile
+    /// A running job asks for more (contract 1.9): with a command, without one, and with a command
+    /// written to mislead. A box takes the picked scope.
+    case jobAsks = "job-asks"
+    /// The same on a hub of before contract 1.9: it refuses a decision that names a scope.
+    case jobAsksOldHub = "job-asks-old-hub"
     /// A newer roster adds an approver device.
     case newDevice = "new-device"
     /// 8000 activity rows.

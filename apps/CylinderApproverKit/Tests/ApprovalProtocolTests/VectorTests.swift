@@ -9,10 +9,14 @@ struct VectorSource {
     let folder: URL
     let isShared: Bool
 
+    /// Added with the contract version this package speaks.
+    static let newestFile = "request-grant-job.json"
+
     static func find(repository: URL, package: URL) -> VectorSource {
         let shared = repository.appending(path: "crates/cylinder-approval/vectors/v1")
-        // Only the folder counts. A file that is missing in it must fail, not fall back.
-        let isShared = FileManager.default.fileExists(atPath: shared.path)
+        // The crate's folder counts from contract 1.9 on. Then any other file that is missing in it
+        // must fail, not fall back.
+        let isShared = FileManager.default.fileExists(atPath: shared.appending(path: newestFile).path)
         return VectorSource(
             folder: isShared ? shared : package.appending(path: "Tests/Vectors/provisional"), isShared: isShared)
     }
@@ -25,7 +29,7 @@ struct VectorSource {
         print(
             source.isShared
                 ? "test vectors: shared, \(source.folder.path)"
-                : "test vectors: the shared vectors are missing, using the provisional ones in the package")
+                : "test vectors: the shared vectors are missing or older, using the provisional ones in the package")
         return source
     }()
 
@@ -34,7 +38,7 @@ struct VectorSource {
 
 @Suite struct VectorTests {
     private static let signedFiles = [
-        "request-grant.json", "decision-approve.json", "decision-deny.json", "command-grant-end.json", "roster.json",
+        "request-grant.json", "request-grant-job.json", "decision-approve.json", "decision-approve-scope.json", "decision-deny.json", "command-grant-end.json", "roster.json",
         "box-pairing.json",
     ]
 
@@ -52,6 +56,8 @@ struct VectorSource {
         #expect(try source.load("a.json")["from"] as? String == "provisional")
 
         try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
+        #expect(!VectorSource.find(repository: root, package: package).isShared, "older than this package")
+        try Data("{}".utf8).write(to: shared.appending(path: VectorSource.newestFile))
         source = VectorSource.find(repository: root, package: package)
         #expect(source.isShared)
         #expect(throws: (any Error).self) { try source.load("a.json") }

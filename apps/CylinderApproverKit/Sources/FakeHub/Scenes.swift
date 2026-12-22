@@ -61,6 +61,10 @@ extension FakeHub {
         case .decidedElsewhere, .submittedThenRefused:
             pend(.docsTypo, expiresIn: 41)
             pend(.parserFix, expiresIn: 52)
+        case .jobAsks, .jobAsksOldHub:
+            pend(.trickyCommand, expiresIn: 27)
+            pend(.jobAnyRun, expiresIn: 41)
+            pend(.jobPush, expiresIn: 52)
         case .busyDay:
             pend(.renameBranch, expiresIn: 58)
             pend(.docsTypo, expiresIn: 41)

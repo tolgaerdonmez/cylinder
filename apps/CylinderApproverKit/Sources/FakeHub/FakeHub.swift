@@ -433,13 +433,13 @@ actor FakeHub: FakeHubControlling {
     }
 
     /// The end of a request: its row, its grant, the feed and the stream.
-    func settle(_ index: Int, as state: RequestState, _ resolution: Resolution, maxTtlMs: Int64? = nil) {
+    func settle(_ index: Int, as state: RequestState, _ resolution: Resolution, constraints: DecisionConstraints? = nil) {
         let request = requests[index]
         requests[index].row = request.row.with(
             seq: emit(.request, request.row.box, request.row.id, state.rawValue), state: state,
             resolution: .some(resolution))
         guard let body = request.body else { return }
-        if state == .approved, let grant = FakeGrant(body, resolution: resolution, maxTtlMs: maxTtlMs) {
+        if state == .approved, let grant = FakeGrant(body, resolution: resolution, constraints: constraints) {
             add(grant)
         }
         log(resolved(body, as: state, resolution))
@@ -469,7 +469,7 @@ actor FakeHub: FakeHubControlling {
             Resolution(
                 decision: resolution.decision, decidedBy: .device, device: resolution.device, at: resolution.at,
                 note: resolution.note, confirmedByBox: true, signed: requests[index].decision),
-            maxTtlMs: decision?.constraints?.maxTtlMs)
+            constraints: decision?.constraints)
     }
 
     /// Hands a decision or a command to its box, now or when the box next asks.
@@ -591,6 +591,8 @@ struct FakeGrant {
     var lastUsedAt: UnixMs?
     let idleTtlMs: Int64
     let maxTtlMs: Int64
+    var scope: GrantScope?
+    var command: [String]?
 
     var ref: GrantRef { GrantRef(box: box, id: id) }
     var idleExpiresAt: UnixMs { (lastUsedAt ?? issuedAt) + .milliseconds(idleTtlMs) }
@@ -600,15 +602,20 @@ struct FakeGrant {
 
 extension FakeGrant {
     /// What a box makes from an approved request. `nil` for a request without a grant.
-    init?(_ request: ApprovalRequest, resolution: Resolution, maxTtlMs: Int64?) {
+    init?(_ request: ApprovalRequest, resolution: Resolution, constraints: DecisionConstraints?) {
         guard let subject = request.subject else { return nil }
+        // No scope where scopes are offered counts as one run.
+        let scope = subject.scopes == nil ? nil : constraints?.scope ?? .once
+        var limits = [constraints?.maxTtlMs ?? subject.maxTtlMs]
+        if scope == .once, let once = subject.onceTtlMs { limits.append(once) }
         self.init(
             box: request.box, id: subject.grant, tier: request.tier, title: request.title,
             explanation: request.prompt.explanation, job: request.requester.job, harness: request.requester.harness,
             profile: subject.profile, repos: subject.repos, requester: request.requester.role,
             parent: request.requester.parentGrant, decidedBy: resolution.decidedBy, device: resolution.device,
             capabilities: request.prompt.capabilities, createdAt: request.createdAt, issuedAt: resolution.at,
-            idleTtlMs: subject.idleTtlMs, maxTtlMs: maxTtlMs ?? subject.maxTtlMs)
+            idleTtlMs: subject.idleTtlMs, maxTtlMs: limits.min()!, scope: scope,
+            command: subject.command)
     }
 }
 

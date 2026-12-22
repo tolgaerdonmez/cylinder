@@ -124,6 +124,27 @@ public struct Fixtures: Sendable {
             repos: ["acme/docs"], maxHours: 24, expiresIn: 41)
     }
 
+    /// A running job asks for more: the owner picks one run or until the job ends.
+    public var jobRequest: RequestModel {
+        let base = request(
+            id: "ar_9q0v7c3m1x8d4b6n5h2k", box: "devbox", tier: .strong, severity: .high,
+            title: "github-worker on acme/lib", explanation: Self.explanation, job: "fix-empty-input",
+            parentGrant: "g_7c1e", observed: ObservedRequester(uid: 1001, user: "worker", via: "lease"),
+            capabilities: [Self.contentsWrite], risks: [(.warn, "write access: github:acme/lib#contents=write")],
+            profile: "github-worker", repos: ["acme/lib"], maxHours: 5, expiresIn: 52,
+            command: ["git", "commit", "-m", "Fix the parser: accept empty input"])
+        return base.with(
+            scopes: ScopeOffer(choices: [.once, .job], onceLimit: .seconds(3600), jobLimit: .seconds(5 * 3600)))
+    }
+
+    /// The same behind a hub that cannot carry a pick.
+    public var jobRequestOnOldHub: RequestModel {
+        jobRequest.with(
+            id: "ar_9q0v7c3m1x8d4b6n5h2m",
+            scopes: ScopeOffer(
+                choices: [.once], onceLimit: .seconds(3600), jobLimit: .seconds(5 * 3600), isSent: false))
+    }
+
     /// Agent text with markup, a line break, control and direction characters.
     public var hostileTextRequest: RequestModel {
         request(
@@ -180,6 +201,7 @@ public struct Fixtures: Sendable {
             ("strong", strongRequest), ("word", wordRequest), ("long", longRequest), ("advisory", advisoryRequest),
             ("hostile text", hostileTextRequest), ("unverified", unverifiedRequest),
             ("unreadable", unreadableRequest), ("unknown kind", unknownKindRequest),
+            ("from a job", jobRequest), ("from a job, old hub", jobRequestOnOldHub),
             ("not decidable", notDecidableRequest), ("refused before", refusedBeforeRequest),
         ]
     }
@@ -194,7 +216,8 @@ public struct Fixtures: Sendable {
         id: String, box: String, enforced: Bool = true, kind: RequestKind = .grant, tier: Tier, severity: Severity,
         title: String, explanation: Explanation, job: String?, parentGrant: String? = nil,
         observed: ObservedRequester?, role: RequesterRole = .job, capabilities: [RequestedCapability],
-        risks: [(RiskLevel, String)], profile: String?, repos: [String], maxHours: Int64, expiresIn: Double
+        risks: [(RiskLevel, String)], profile: String?, repos: [String], maxHours: Int64, expiresIn: Double,
+        command: [String]? = nil
     ) -> RequestModel {
         let presets: [Duration] = [.seconds(3600), .seconds(4 * 3600), .seconds(24 * 3600)]
         let content = RequestContent(
@@ -207,7 +230,7 @@ public struct Fixtures: Sendable {
             grant: kind == .grant
                 ? GrantSubject(
                     grant: "g_91ab", profile: profile, repos: repos, mode: "user", idleTtlMs: 3_600_000,
-                    maxTtlMs: maxHours * 3_600_000) : nil,
+                    maxTtlMs: maxHours * 3_600_000, command: command) : nil,
             createdAt: later(expiresIn - 60), expiresAt: later(expiresIn))
         return RequestModel(
             id: id, box: box, boxIsEnforced: enforced, content: content, failure: nil, isSupported: kind == .grant,
@@ -298,6 +321,27 @@ public struct Fixtures: Sendable {
                     repos: ["acme/app"], decidedBy: .policy, device: nil, minutesOld: Double(index * 7),
                     maxHours: 24)
             }
+    }
+
+    /// What two approvals of `jobRequest` made, for a list that shows them under their parent.
+    public var jobGrants: [GrantModel] {
+        func made(_ id: String, _ scope: GrantScope, _ command: AgentCommand?, maxHours: Double) -> GrantModel {
+            let base = grant(
+                id, tier: .strong, title: "github-worker on acme/lib", explanation: Self.explanation, job: "fix-123",
+                profile: "github-worker", repos: ["acme/lib"], decidedBy: .device, device: "phone", minutesOld: 4,
+                maxHours: maxHours)
+            return GrantModel(
+                id: base.id, state: base.state, tier: base.tier, title: base.title, summary: base.summary,
+                explanation: base.explanation, claimedJob: base.claimedJob, claimedHarness: base.claimedHarness,
+                requester: base.requester, profile: base.profile, repos: base.repos, mode: base.mode,
+                capabilities: base.capabilities, decidedBy: base.decidedBy, deviceName: base.deviceName,
+                parent: GrantRef(box: "devbox", id: "g_91ab"), children: [], createdAt: base.createdAt,
+                lastUsedAt: base.lastUsedAt, idleExpiresAt: base.idleExpiresAt, maxExpiresAt: base.maxExpiresAt,
+                ending: nil, reportedAt: base.reportedAt, scope: scope, command: command)
+        }
+        return [
+            made("g_91ac", .once, jobRequest.content?.command, maxHours: 1), made("g_91ad", .job, nil, maxHours: 5),
+        ]
     }
 
     public var allGrantEndings: [(name: String, ending: GrantEnding)] {
@@ -504,14 +548,14 @@ extension RequestModel {
     /// A copy with some facts changed, for fixtures.
     public func with(
         id: String? = nil, failure: VerificationFailure? = nil, decidability: Decidability? = nil,
-        lastRefusal: BoxRefusal? = nil
+        lastRefusal: BoxRefusal? = nil, scopes: ScopeOffer? = nil
     ) -> RequestModel {
         RequestModel(
             id: id ?? self.id, box: box, boxIsEnforced: boxIsEnforced, content: content,
             failure: failure ?? self.failure, isSupported: isSupported,
             decidability: decidability ?? self.decidability, shorterLifetimes: shorterLifetimes,
             lastRefusal: lastRefusal ?? self.lastRefusal, rawJSON: rawJSON, digest: digest,
-            boxKeyFingerprint: boxKeyFingerprint)
+            boxKeyFingerprint: boxKeyFingerprint, scopes: scopes ?? self.scopes)
     }
 }
 #endif

@@ -118,6 +118,7 @@ public final class FixtureDecision: DecisionProviding {
     public var notice: DecisionNotice?
     public var revision = 0
     public var confirmed: Set<Int> = []
+    public var scope: GrantScope?
     /// Play an offline hub or a lost key.
     public var isConnected = true
     public var mustPairAgain = false
@@ -137,6 +138,7 @@ public final class FixtureDecision: DecisionProviding {
         self.request = request
         self.phase = phase
         self.notice = notice
+        scope = request?.scopes?.preselected
     }
 
     public func reload() async {}
@@ -157,10 +159,18 @@ public final class FixtureDecision: DecisionProviding {
         if isConfirmed { confirmed.insert(capability) } else { confirmed.remove(capability) }
     }
 
+    public func pick(_ scope: GrantScope, of shown: RequestModel) {
+        guard phase == .open, shown == request, shown.scopes?.choices.contains(scope) ?? false else { return }
+        self.scope = scope
+    }
+
     public func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {
-        guard readiness == .ready, shown == request else { return }
+        guard readiness == .ready, shown == request, shown.allows(options, picked: scope) else { return }
         approvals.append(options)
-        phase = .decidedHere(fixtures.approvedReceipt)
+        let receipt = fixtures.approvedReceipt
+        phase = .decidedHere(
+            DecisionReceipt(
+                decision: receipt.decision, at: receipt.at, digest: receipt.digest, grant: receipt.grant, scope: scope))
     }
 
     public func deny(_ shown: RequestModel, note: String?) async {
@@ -238,7 +248,8 @@ extension GrantModel {
             claimedJob: claimedJob, claimedHarness: claimedHarness, requester: requester, profile: profile,
             repos: repos, mode: mode, capabilities: capabilities, decidedBy: decidedBy, deviceName: deviceName,
             parent: parent, children: children, createdAt: createdAt, lastUsedAt: lastUsedAt,
-            idleExpiresAt: idleExpiresAt, maxExpiresAt: maxExpiresAt, ending: ending, reportedAt: reportedAt)
+            idleExpiresAt: idleExpiresAt, maxExpiresAt: maxExpiresAt, ending: ending, reportedAt: reportedAt,
+            scope: scope, command: command)
     }
 }
 

@@ -86,7 +86,7 @@ Everything an app believes about a request goes through this module. It reads as
 - `Decision.approve` does not look at the clock or at this device's tiers (`RosterDevice.mayDecide`). The caller does.
 - `AgentText` is always one line without control or direction characters. A signed body with such a character in any text or field name is unreadable, so labels, risk lines and capability strings of a verified request have none; those of the hub's unsigned lists may.
 
-**Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
+**Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder is there and has the files of contract 1.9, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
 
 ## ApproverCore
 
@@ -103,6 +103,8 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 | Boxes, devices, tiers and hub addresses come from the owner's roster; the hub adds counts and times | `RosterProviding` |
 | Keys go when the owner says so or signed a roster without this device. A hub's `device_revoked` only stops the app and asks: `Connection.saysDeviceWasRemoved`, `forgetPairing` | `SessionProviding` |
 
+- **A running job asks for more** (contract 1.9): `RequestModel.scopes` says what the owner may pick, `nil` when there is nothing to pick. Show `DecisionProviding.scope` as picked, change it with `pick`, offer the lifetimes of `lifetimes(for:)`, and approve with `ApprovalOptions(scope: decision.scope)`; options that differ from the pick approve nothing. A hub without `features.scope` would refuse a scope, so the offer is then "Only this run" alone (`isSent` false) and the decision names none, which a box takes as one run.
+- **The command** (`RequestContent.command`, `GrantModel.command`) is the agent's text, and nobody checks what runs. `AgentCommand.arguments` has one text for each argument, quoted so that `rm "a b"` never looks like `rm a b`; `text` joins them. Show it whole, never cut.
 - **On screen**: call `setOnScreen(true)` when a request appears and `false` when it goes. Without it approve stays off.
 - **Foreground**: on iPhone, `setForeground(false)` only for the scene phase `background`; Face ID makes a scene `inactive`. On the Mac, `true` once at launch.
 - **One by one**: `PendingProviding.queue`, `postpone`, `bringBack`. **What agents hold**: `GrantsProviding.counts`, `automaticByProfile`, `endingWith`.
@@ -139,6 +141,8 @@ It listens on 127.0.0.1 only. For an app that reaches it under another address, 
 | `too-old` | The hub speaks only `cylinder-hub/2` |
 | `forged-request` | Five requests that no box signed as they are listed; each fails another check |
 | `hostile` | Signed by a box, and misleading: friendly words for an admin permission, false claims, a list row that lies, an unknown kind, and two with direction characters, which are unreadable |
+| `job-asks` | A running job asks for more: with a command, without one, and with a command written to mislead. The owner picks the scope |
+| `job-asks-old-hub` | The same on a hub that refuses a decision with a scope |
 | `new-device` | A device `kitchen tablet` joins: one second after the scene starts, or ten after the first pairing |
 | `busy-day` | 8000 activity rows in the last ten hours, 35 grants, four requests |
 

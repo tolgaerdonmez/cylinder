@@ -105,6 +105,33 @@ public struct RequestContent: Hashable, Sendable {
     }
 }
 
+extension RequestContent {
+    /// The command a job says it needs the access for. The agent's words: nobody checks what runs.
+    public var command: AgentCommand? { grant?.command.map(AgentCommand.init) }
+}
+
+/// What the owner may pick for a request of a running job (contract 1.9).
+public struct ScopeOffer: Hashable, Sendable {
+    /// In the order to show them, never empty. Only scopes this app knows.
+    public let choices: [GrantScope]
+    /// With `once` the grant ends with its run, after this time at the latest.
+    public let onceLimit: Duration
+    /// With `job` it ends with the job's grant, after this time at the latest.
+    public let jobLimit: Duration
+    /// `false`: the hub is too old to carry a pick, so `once` is the only choice, and the decision
+    /// goes without a scope. The box takes that as one run.
+    public let isSent: Bool
+    public init(choices: [GrantScope], onceLimit: Duration, jobLimit: Duration, isSent: Bool = true) {
+        self.choices = choices
+        self.onceLimit = onceLimit
+        self.jobLimit = jobLimit
+        self.isSent = isSent
+    }
+
+    /// `once` whenever it is a choice.
+    public var preselected: GrantScope { choices.contains(.once) ? .once : choices.first ?? .once }
+}
+
 /// Everything a screen can say about a request.
 public struct RequestModel: Hashable, Sendable, Identifiable {
     public let id: String
@@ -119,7 +146,8 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
     /// `false`: a kind or version this app does not know. "Update the app to decide this."
     public let isSupported: Bool
     public let decidability: Decidability
-    /// The lifetimes to offer instead of the full one, 5 minutes to the request's maximum.
+    /// The lifetimes to offer instead of the full one, 5 minutes to the request's maximum. Ask
+    /// `lifetimes(for:)`: one run has none.
     public let shorterLifetimes: [Duration]
     /// Set when a box refused an earlier decision and the request can be decided again.
     public let lastRefusal: BoxRefusal?
@@ -128,11 +156,13 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
     public let rawJSON: String
     public let digest: String
     public let boxKeyFingerprint: String?
+    /// `nil`: the request offers no scopes. Then there is nothing to pick.
+    public let scopes: ScopeOffer?
 
     public init(
         id: String, box: String, boxIsEnforced: Bool?, content: RequestContent?, failure: VerificationFailure?,
         isSupported: Bool, decidability: Decidability, shorterLifetimes: [Duration], lastRefusal: BoxRefusal?,
-        rawJSON: String, digest: String, boxKeyFingerprint: String?
+        rawJSON: String, digest: String, boxKeyFingerprint: String?, scopes: ScopeOffer? = nil
     ) {
         self.id = id
         self.box = box
@@ -146,7 +176,11 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
         self.rawJSON = rawJSON
         self.digest = digest
         self.boxKeyFingerprint = boxKeyFingerprint
+        self.scopes = scopes
     }
+
+    /// The lifetimes to offer with the scope that is picked, `DecisionProviding.scope`.
+    public func lifetimes(for scope: GrantScope?) -> [Duration] { scope == .once ? [] : shorterLifetimes }
 
     /// From signed fields only: tier `strong` or severity `high`. An unreadable request counts.
     public var isDangerous: Bool {
@@ -205,11 +239,16 @@ public struct DecisionReceipt: Hashable, Sendable {
     public let digest: String
     /// The grant an approval made or activated.
     public let grant: GrantRef?
-    public init(decision: DecisionVerdict, at: Date, digest: String, grant: GrantRef?) {
+    /// What a job's request was approved for. `nil` for any other decision.
+    public let scope: GrantScope?
+    public init(
+        decision: DecisionVerdict, at: Date, digest: String, grant: GrantRef?, scope: GrantScope? = nil
+    ) {
         self.decision = decision
         self.at = at
         self.digest = digest
         self.grant = grant
+        self.scope = scope
     }
 }
 
@@ -258,13 +297,17 @@ public enum DecisionNotice: Hashable, Sendable {
 
 /// What the owner may add to an approval.
 public struct ApprovalOptions: Hashable, Sendable {
-    /// One of `RequestModel.shorterLifetimes`, `nil` for the full lifetime.
+    /// One of `RequestModel.lifetimes(for: scope)`, `nil` for the full lifetime.
     public var lifetime: Duration?
     /// One line of at most 200 characters. The agent reads it.
     public var note: String?
-    public init(lifetime: Duration? = nil, note: String? = nil) {
+    /// `DecisionProviding.scope` as it is on screen. Another value approves nothing. `nil` on a
+    /// request that offers scopes means `once`.
+    public var scope: GrantScope?
+    public init(lifetime: Duration? = nil, note: String? = nil, scope: GrantScope? = nil) {
         self.lifetime = lifetime
         self.note = note
+        self.scope = scope
     }
 }
 
@@ -279,7 +322,8 @@ public enum ApprovalReadiness: Hashable, Sendable {
     case notConnected
     /// These capabilities are not ticked yet.
     case unconfirmed(Set<Int>)
-    /// Not on screen, or in the first second there. It starts again when the request changes.
+    /// Not on screen, or in the first second there. It starts again when the request or the picked
+    /// scope changes.
     case settling
 }
 
@@ -299,6 +343,9 @@ public protocol DecisionProviding: AnyObject, Observable {
     var revision: Int { get }
     /// The capabilities the owner ticked, as positions in `content.capabilities`.
     var confirmed: Set<Int> { get }
+    /// The scope picked for a job's request, at first `RequestModel.scopes.preselected`. `nil` when
+    /// the request offers none.
+    var scope: GrantScope? { get }
     /// For the approve button.
     var readiness: ApprovalReadiness { get }
 
@@ -307,6 +354,9 @@ public protocol DecisionProviding: AnyObject, Observable {
     func setOnScreen(_ isOnScreen: Bool)
     /// Ticks or unticks a capability of `shown`.
     func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel)
+    /// Picks one of `shown.scopes.choices`. Another pick than before makes approve wait a second
+    /// again.
+    func pick(_ scope: GrantScope, of shown: RequestModel)
     func reload() async
     /// Shows the presence prompt once, then signs and sends. Does nothing unless `readiness` is
     /// `ready` and the options are allowed.
@@ -399,13 +449,18 @@ public struct GrantModel: Hashable, Sendable, Identifiable {
     public let ending: GrantEnding?
     /// When the box last told the hub about it.
     public let reportedAt: Date
+    /// What the owner approved a job's request for: one run, or until the job of `parent` ends.
+    /// `nil` for any other grant.
+    public let scope: GrantScope?
+    /// What the job said it would run. The agent's words.
+    public let command: AgentCommand?
     public init(
         id: GrantRef, state: GrantState, tier: Tier, title: String, summary: String,
         explanation: AgentExplanation?, claimedJob: AgentText?, claimedHarness: AgentText?,
         requester: RequesterRole, profile: String?, repos: [String], mode: String,
         capabilities: [RequestedCapability], decidedBy: DecidedBy?, deviceName: String?, parent: GrantRef?,
         children: [GrantRef], createdAt: Date, lastUsedAt: Date?, idleExpiresAt: Date?, maxExpiresAt: Date?,
-        ending: GrantEnding?, reportedAt: Date
+        ending: GrantEnding?, reportedAt: Date, scope: GrantScope? = nil, command: AgentCommand? = nil
     ) {
         self.id = id
         self.state = state
@@ -430,6 +485,8 @@ public struct GrantModel: Hashable, Sendable, Identifiable {
         self.maxExpiresAt = maxExpiresAt
         self.ending = ending
         self.reportedAt = reportedAt
+        self.scope = scope
+        self.command = command
     }
 }
 
