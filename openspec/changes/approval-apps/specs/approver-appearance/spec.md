@@ -1,0 +1,54 @@
+# Spec Delta
+
+## Purpose
+
+How both approver apps use Liquid Glass the way Apple's guidance describes, on which OS versions, and how they stay usable with every accessibility setting.
+
+## ADDED Requirements
+
+### Requirement: System components carry the glass
+The apps SHALL build navigation and controls from standard system components (tab view, navigation stack and toolbars, sheets, menus, alerts, the menu bar window, the glass button styles) and SHALL NOT give these a custom background, material or shape.
+
+#### Scenario: Source check
+- **WHEN** the appearance check script scans the app and UI sources
+- **THEN** it finds no custom toolbar or tab bar background and no hand-built tab bar
+
+### Requirement: No glass in the content layer
+Request content, list rows, banners, the danger header and the key-check words SHALL sit on opaque or standard system backgrounds. A custom glass effect SHALL appear only in source files named in an allowlist that starts empty, and the clear glass variant SHALL NOT be used.
+
+#### Scenario: Custom glass outside the allowlist
+- **WHEN** a source file not on the allowlist calls the custom glass effect
+- **THEN** the appearance check script fails and names the file
+
+#### Scenario: Danger header
+- **WHEN** a dangerous request is shown over any background
+- **THEN** its header has an opaque fill and its text contrast does not depend on what is behind it
+
+### Requirement: Danger is not carried by colour alone
+A dangerous request SHALL differ from a harmless one by a symbol, the word "Strong", its position in the list and the layout of its actions, in addition to colour.
+
+#### Scenario: Colour removed
+- **WHEN** the request screen is rendered in greyscale
+- **THEN** the warning symbol, the word "Strong" and the acknowledgement list are still present
+
+### Requirement: Accessibility settings are respected
+The apps SHALL remain fully usable with Reduce Transparency, Increase Contrast, Reduce Motion, Differentiate Without Colour, dark mode, VoiceOver and every Dynamic Type size. At accessibility text sizes rows and action bars SHALL stack vertically, and VoiceOver SHALL read a request in the fixed order with each capability as one element.
+
+#### Scenario: Largest text size
+- **WHEN** the request screen is shown at the largest accessibility text size
+- **THEN** no capability or risk text is truncated and both actions are reachable
+
+#### Scenario: VoiceOver order
+- **WHEN** VoiceOver moves through a dangerous request
+- **THEN** it reads the danger header first, then the sections in the fixed order, and the requester's reason last
+
+#### Scenario: Reduce Motion
+- **WHEN** Reduce Motion is on
+- **THEN** state changes cross-fade and no element morphs or slides
+
+### Requirement: Minimum OS versions
+The apps SHALL require iOS 26.0 and macOS 26.0, the first versions with the Liquid Glass components, and SHALL contain no fallback path for older systems.
+
+#### Scenario: Deployment target
+- **WHEN** the package and both app targets are built
+- **THEN** their deployment targets are iOS 26.0 and macOS 26.0 and the build has no availability warning for a glass API
