@@ -155,7 +155,7 @@ Choose "Paste a link" in the app, compare the six words, type `yes` in the hub's
 - **Notifications**: the permission is asked for after pairing. The text names the box and whether the request is strong, more only with "Show details" on. The one action is "Open", the same as a tap. No banner while the list of requests is on screen.
 - **Background refresh** is `<bundle id>.refresh`, asked for when the app leaves the screen and again in each refresh. On an iPhone, a debugger can start it: `_simulateLaunchForTaskWithIdentifier:`.
 - **Widget**: reloaded when a count, the nearest end or the pairing changes, and when the app leaves the screen.
-- **App icon**: `Assets.xcassets/AppIcon.appiconset` has three empty places, 1024 × 1024 each: normal, dark, tinted.
+- **App icon**: `Assets.xcassets/AppIcon.appiconset`, each size as default, dark and tinted. Keep the single sizes: 1024 px is a different drawing, and its maze is unreadable on the phone.
 - **Push** is not connected in the app: it passes no `PushConfiguration` and asks for no token. That is to be added with the hub's push.
 
 ## Fake hub
