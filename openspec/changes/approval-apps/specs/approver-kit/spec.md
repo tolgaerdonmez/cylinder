@@ -55,11 +55,15 @@ The kit SHALL report a request with an unknown `kind` or `v` as not approvable, 
 - **THEN** it is listed, marked "update the app to decide this", and only deny is offered
 
 ### Requirement: Agent text is inert
-The kit SHALL expose `prompt.requester_says`, `requester.job` and `requester.harness` as plain single-line text and SHALL NOT interpret links, markdown or control characters in them.
+The kit SHALL expose `prompt.explanation.what`, `prompt.explanation.why`, `requester.job` and `requester.harness` as plain single-line text and SHALL NOT interpret links, markdown or control characters in them. A signed body that breaks the contract's plain text rule in any string or field name SHALL count as unreadable: deny only. Text of the hub's unsigned lists SHALL be cleaned the same way before it is shown.
 
 #### Scenario: Markup in the reason
-- **WHEN** `requester_says` contains a markdown link and a line break
+- **WHEN** an unsigned list carries an explanation with a markdown link and a line break
 - **THEN** the display text is one line showing the characters literally and nothing in it is tappable
+
+#### Scenario: Direction characters in a signed body
+- **WHEN** a correctly signed request has a direction character in a capability
+- **THEN** it is shown as unreadable and offers deny only
 
 ### Requirement: Shared test vectors gate the package
 The kit's tests SHALL run every file in `crates/cylinder-approval/vectors/v1/`, including `negative.json`, and SHALL fail when that directory exists and a vector does not pass. Until the directory exists the tests SHALL run provisional vectors kept inside the package and say so in their output.
@@ -91,11 +95,11 @@ The package SHALL contain a fake hub that implements the app-facing calls of `cy
 - **THEN** the fake answers `409 already_decided` with a resolution naming another device
 
 ### Requirement: Trust state lives only in the Keychain
-The kit SHALL keep Secure Enclave key blobs, the pinned owner key, the highest roster version seen and the hub addresses only in Keychain items, and SHALL NOT write any of them to a file, a preferences domain or a shared container. A debug build SHALL use software keys, SHALL declare presence `none`, and SHALL NOT create Secure Enclave keys.
+The kit SHALL keep Secure Enclave key blobs, the pinned owner key, the highest roster version seen and the hub addresses only in Keychain items, and SHALL NOT write any of them, nor a copy of the roster, to a file, a preferences domain or a shared container. A request read from a cache file SHALL be checked against the roster in the Keychain like one from the hub. A debug build SHALL use software keys, SHALL declare presence `none`, and SHALL NOT create Secure Enclave keys.
 
 #### Scenario: No trust state on disk
 - **WHEN** a device has paired using the software key store with a temporary directory as its file root
-- **THEN** no file under that directory contains a key blob, the owner key or a hub address
+- **THEN** no file under that directory contains a key blob, the owner key, the roster or a hub address
 
 #### Scenario: Edited cache
 - **WHEN** the cached snapshot file is replaced with one that names another owner key and another hub address
