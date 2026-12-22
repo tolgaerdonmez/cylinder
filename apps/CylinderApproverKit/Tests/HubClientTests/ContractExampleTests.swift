@@ -4,7 +4,7 @@ import Testing
 
 @testable import HubClient
 
-/// The hub answers of the contract (version 1.3) decode.
+/// The hub answers of the contract (version 1.6) decode.
 @Suite struct ContractExampleTests {
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try ContractJSON.decoder().decode(type, from: Data(json.utf8))
@@ -80,13 +80,19 @@ import Testing
                 "profile": "github-reader", "repos": ["acme/lib"], "mode": "user", "harness": "claude-code",
                 "requester": "job", "parent_grant": null, "children": [], "decided_by": "policy", "device": null,
                 "capabilities": [ { "capability": "github:acme/lib#contents=read", "text": "Read code in acme/lib",
-                  "verdict": "auto", "labels": [], "access": "read", "severity": "normal" } ],
+                  "verdict": "auto", "labels": [], "access": "read", "severity": "normal" },
+                  { "capability": "github:acme/app#contents=read", "verdict": "auto", "labels": [], "access": "read",
+                    "severity": "normal" } ],
                 "created_at": 1797175000000, "issued_at": 1797175420000, "last_used_at": 1797175900000,
                 "idle_expires_at": 1797262300000, "max_expires_at": 1797780220000, "ending": false,
                 "reported_at": 1797175900000 } ],
               "counts": { "auto": 31, "word": 2, "strong": 1 }, "next_before": null }
             """)
         #expect(page.grants[0].explanation == nil)
+        #expect(
+            page.grants[0].capabilities.map(\.text) == ["Read code in acme/lib", "github:acme/app#contents=read"])
+        let again = try ContractJSON.decoder().decode(GrantPage.self, from: ContractJSON.encoder().encode(page))
+        #expect(again == page)
         #expect(page.grants[0].ref == GrantRef(box: "devbox", id: "g_91ab"))
     }
 
