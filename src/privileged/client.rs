@@ -74,8 +74,8 @@ pub fn unsupported(what: &str) -> CyError {
         format!("`{what}` is not available on a box with the privileged interface"),
     )
     .hint(
-        "cylinder's state belongs to the cylinder user here; grants, approvals, gc, doctor, \
-         box identity, github status and policy accept go through cy-priv",
+        "cylinder's state belongs to the cylinder user here; grants, approving, denying, \
+         `cy approvals sync`, gc, doctor, box identity, github status and policy accept go through cy-priv",
     )
 }
 
@@ -165,6 +165,20 @@ impl Client {
             })
     }
 
+    /// What the job in `own` presents for grant `id`: `(parent, lease)`. Its own grant needs only
+    /// the lease; another one is taken for one it asked for.
+    ///
+    /// # Errors
+    ///
+    /// `priv.no_lease` when the lease cannot be read.
+    pub fn proof(&self, own: Option<&str>, id: &str) -> CyResult<(Option<String>, Option<String>)> {
+        let Some(own) = own else {
+            return Ok((None, None));
+        };
+        let lease = self.lease(own)?;
+        Ok(((own != id).then(|| own.to_owned()), Some(lease)))
+    }
+
     /// The token for `owner` (and `repo`, when known) under `grant`.
     ///
     /// # Errors
@@ -206,6 +220,7 @@ impl Client {
         let report = self.report(&Op::Show {
             grant: grant.to_owned(),
             lease: Some(self.lease(grant)?),
+            parent: None,
         })?;
         serde_json::from_value(report.json).map_err(|e| {
             CyError::new(

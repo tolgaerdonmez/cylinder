@@ -63,10 +63,13 @@ pub struct SyncOut {
 }
 
 /// What a sync did.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncReport {
     /// Whether the hub answered.
     pub reached: bool,
+    /// Whether nobody answered there, as when the owner's Mac sleeps. A hub that refused the call
+    /// or answered nonsense is a fault, not away.
+    pub away: bool,
     /// Why it did not, or what it refused.
     pub hub_error: Option<String>,
     /// The version of a newer roster that was taken.
@@ -89,7 +92,8 @@ pub struct SyncReport {
 
 impl SyncReport {
     /// Whether the hub should hear what became of what it handed over.
-    fn has_news(&self) -> bool {
+    #[must_use]
+    pub fn has_news(&self) -> bool {
         self.commands > 0
             || !(self.approved.is_empty() && self.denied.is_empty() && self.refused.is_empty())
     }
@@ -97,6 +101,7 @@ impl SyncReport {
     /// Adds what a later sync did.
     pub fn merge(&mut self, other: Self) {
         self.reached = other.reached;
+        self.away = other.away;
         self.hub_error = other.hub_error.or(self.hub_error.take());
         self.roster = other.roster.or(self.roster);
         self.approved.extend(other.approved);
@@ -434,6 +439,7 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<(&str, u32)>) -> CyResult
         audit: found.audit,
         commands: found.commands,
         wait,
+        // A job carries the answer, and may not learn what anyone else asked for.
         scope: matches!(scope, Scope::Job(_)).then_some(SyncScope::Requests),
     };
     let signed = Signed::seal(&body, &me.key).map_err(refusal_error)?;
@@ -724,6 +730,7 @@ pub async fn sync_with(
             Ok(()) => {}
             Err(HubError::Away(why)) => {
                 hub_failed(app)?;
+                report.away = true;
                 report.hub_error = Some(HubError::Away(why).to_string());
                 return Ok(report);
             }
@@ -760,9 +767,10 @@ async fn once(
     let Some(out) = sync_out(app, &Scope::All, wait)? else {
         return Ok(None);
     };
-    let away = |why: String| -> CyResult<Option<SyncReport>> {
+    let failed = |away: bool, why: String| -> CyResult<Option<SyncReport>> {
         hub_failed(app)?;
         Ok(Some(SyncReport {
+            away,
             hub_error: Some(why),
             ..SyncReport::default()
         }))
@@ -774,14 +782,14 @@ async fn once(
     };
     match carrier.call(sync_call(&out.signed, within)?).await {
         Ok(answer) => match sync_in(app, &out.signed, &answer).await {
-            Err(e) if e.code == "approval.hub_answer" => away(e.message),
+            Err(e) if e.code == "approval.hub_answer" => failed(false, e.message),
             other => other.map(Some),
         },
         Err(e) => {
             if matches!(&e, HubError::Refused { code, .. } if code == "unauthenticated") {
                 store::publish_again(app)?;
             }
-            away(e.to_string())
+            failed(matches!(e, HubError::Away(_)), e.to_string())
         }
     }
 }
@@ -933,18 +941,23 @@ impl grant::wait::Syncer for HubSync<'_> {
         if wait_on.is_none() {
             return Ok(false);
         }
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(CyError::internal)?
-                        .block_on(sync(self.0, wait_on))
-                })
-                .join()
-                .map_err(|_| CyError::internal("the sync thread failed"))?
-        })
-        .map(|report| report.reached)
+        on_a_thread(sync(self.0, wait_on)).map(|report| report.reached)
     }
+}
+
+/// Runs `work` on a runtime of its own on another thread: for synchronous code called inside the
+/// runtime.
+pub(crate) fn on_a_thread<T: Send>(work: impl Future<Output = CyResult<T>> + Send) -> CyResult<T> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(CyError::internal)?
+                    .block_on(work)
+            })
+            .join()
+            .map_err(|_| CyError::internal("the sync thread failed"))?
+    })
 }

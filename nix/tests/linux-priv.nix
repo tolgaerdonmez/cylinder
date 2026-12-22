@@ -5,6 +5,10 @@
 # the orchestrator's environment, cannot call orchestrator operations and still mints through its
 # lease; only orchestrators may run commands as the worker.
 #
+# Remote approvals: a second machine (`mac`) plays the owner's, with the owner key, the hub and an
+# approver device with software keys. It enables the box over ssh; the device approves a grant and
+# ends it, and the box learns of both from the timer of its sync user alone.
+#
 #   nix build .#checks.x86_64-linux.linux-priv     (needs a Linux builder)
 self:
 { pkgs, ... }:
@@ -73,6 +77,7 @@ let
     try list cy --json grant list
     try resume cy --json grant resume "$other"
     try approve cy --json approve "$other" --quote "yes ABCDEF"
+    try deny cy --json deny "$other"
     try end-other cy --json grant end "$other"
     if printf 'protocol=http\nhost=127.0.0.1:8080\npath=acme/app.git\n' \
       | cy git-credential get --grant "$CYLINDER_GRANT" | grep -q '^password=ghs_vmtest'; then
@@ -105,6 +110,7 @@ in
             name = "Ada Dev";
             email = "ada@example.com";
           };
+          profiles.deployer.capabilities = [ "deploy:web#run" ];
           plugins.github-app.config = {
             mode = "app-bot";
             api_url = "http://127.0.0.1:8080";
@@ -123,11 +129,35 @@ in
         pkgs.python3
         pkgs.sqlite
       ];
+      # The owner's machine reaches the box over ssh as the orchestrator.
+      services.openssh.enable = true;
+      # Stands in for Tailscale Serve: the hub listens on its own machine's loopback only.
+      systemd.services.hub-forward = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP-LISTEN:7717,bind=127.0.0.1,fork,reuseaddr TCP:mac:7718";
+      };
+    };
+
+  nodes.mac =
+    { pkgs, ... }:
+    {
+      environment.systemPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+      networking.firewall.allowedTCPPorts = [ 7718 ];
+      systemd.services.hub-forward = {
+        wantedBy = [ "multi-user.target" ];
+        serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP-LISTEN:7718,fork,reuseaddr TCP:127.0.0.1:7717";
+      };
+      programs.ssh.extraConfig = ''
+        Host box
+          User orch
+          StrictHostKeyChecking accept-new
+      '';
     };
 
   testScript = ''
     import json
 
+    start_all()
     box.wait_for_unit("multi-user.target")
     box.wait_for_unit("fake-github.service")
     box.wait_for_open_port(8080)
@@ -197,9 +227,17 @@ in
         assert seen.get("user") == "cylinder-worker", out
         assert seen.get("home") == "/var/lib/cylinder-worker", out
         assert seen.get("gh") == f"/run/cylinder/workspaces/{g2}/bin/gh", out
-        for op in ["grant", "list", "resume", "approve", "end-other"]:
+        # A job's own requests wait for the rules on what it may ask for.
+        for op, code in {
+            "grant": "grant.request.unavailable",
+            "list": "priv.role",
+            "resume": "priv.role",
+            "approve": "priv.role",
+            "deny": "priv.role",
+            "end-other": "priv.lease",
+        }.items():
             assert seen.get(op, "").startswith("refused"), (op, out)
-            assert "priv.role" in seen[op], (op, out)
+            assert code in seen[op], (op, out)
         assert seen.get("mint") == "ok", out
         assert seen.get("orch-home") == "closed", out
         assert seen.get("leak") == "none", out
@@ -219,6 +257,123 @@ in
     with subtest("ending the grant wipes the workspace"):
         box.succeed(f"su orch -c 'cy grant end {g}'")
         box.succeed(f"test ! -e /run/cylinder/workspaces/{g}")
+
+    with subtest("the sync user may do nothing but sync, and does nothing without a roster"):
+        sync = "su cylinder-sync -s /bin/sh -c"
+        box.fail("id -nG cylinder-sync | grep -qw cylinder-agents")
+        out = box.fail(f"{sync} 'cy --json grant list'")
+        assert "priv.role" in out, out
+        box.fail(f"{sync} 'sudo -n -u cylinder /bin/sh -c id'")
+        box.fail(f"{sync} 'sudo -n -u cylinder-worker id'")
+        out = box.fail(f"{sync} 'cy --json approvals sync'")
+        assert "approval.off" in out, out
+        box.succeed("systemctl is-active cylinder-sync.timer")
+
+    with subtest("the owner's machine enables remote approvals on the box"):
+        mac.wait_for_unit("multi-user.target")
+        mac.succeed("install -d -m 0700 /root/.config/cylinder /root/.ssh /root/device")
+        mac.succeed("echo 'box = \"mac\"' > /root/.config/cylinder/cylinder.toml")
+        mac.succeed("echo 'correct horse battery staple' > /root/pass && chmod 0600 /root/pass")
+        owner_key = json.loads(
+            mac.succeed("cy --json secret owner-key init --passphrase-file /root/pass")
+        )["owner_key"]
+        # The module writes this from `ownerKey`; here the key exists only now.
+        box.succeed(
+            "sed 's/^\\[plugins.secrets-sops.config\\]$/&\\nowner_key = \"" + owner_key + "\"/' "
+            "/etc/cylinder/cylinder.toml > /root/cylinder.toml"
+        )
+        box.succeed(f"grep -q {owner_key} /root/cylinder.toml")
+        box.succeed("rm /etc/cylinder/cylinder.toml")
+        box.succeed("install -m 0644 /root/cylinder.toml /etc/cylinder/cylinder.toml")
+        mac.succeed("ssh-keygen -q -t ed25519 -N \"\" -f /root/.ssh/id_ed25519")
+        public = mac.succeed("cat /root/.ssh/id_ed25519.pub").strip()
+        box.succeed("install -d -m 0700 -o orch -g users /home/orch/.ssh")
+        box.succeed(f"echo '{public}' > /home/orch/.ssh/authorized_keys")
+        box.succeed("chown orch:users /home/orch/.ssh/authorized_keys")
+        box.wait_for_unit("sshd.service")
+
+        mac.succeed("systemd-run --unit cy-hub cy-hub serve --dir /var/lib/cy-hub")
+        mac.wait_for_open_port(7717)
+        mac.succeed(
+            "cy approvals init --hub-url http://127.0.0.1:7717 --passphrase-file /root/pass"
+        )
+        report = json.loads(
+            mac.succeed(
+                "cy --json approvals enable-box devbox --ssh box --passphrase-file /root/pass"
+            )
+        )
+        assert report["enforced"] is True, report
+        assert report["note"] is None, report
+        box.succeed(
+            "test \"$(stat -c %U:%a /var/lib/cylinder/approval.key)\" = cylinder:600"
+        )
+
+    with subtest("a device is paired"):
+        # `cy device pair` ends when its input closes.
+        mac.execute(
+            "(sleep 120 | cy --json device pair --passphrase-file /root/pass > /root/pair.json)"
+            " >/dev/null 2>&1 &"
+        )
+        mac.wait_until_succeeds("grep -q '\"step\":\"offer\"' /root/pair.json", timeout=60)
+        link = json.loads(mac.succeed("head -n 1 /root/pair.json"))["link"]
+        mac.succeed(f"cy-hub dev device --dir /root/device pair '{link}'")
+
+    def by_timer(state, grant):
+        # `cy grant show` exits 3 until the grant is issued, and the test shell sets pipefail.
+        box.wait_until_succeeds(
+            f"(su orch -c 'cy --json grant show {grant}' || true) | grep -q '\"state\":\"{state}\"'",
+            timeout=150,
+        )
+
+    with subtest("a device approves a grant of the box, which the timer brings"):
+        code, out = box.execute(
+            "su orch -c 'cy --json grant w5 --profile deployer"
+            " --what \"Deploy the fix\" --why \"The site is down\"'"
+        )
+        assert code == 3, out
+        pending = json.loads(out)
+        g5, request = pending["grant"], pending["request"]
+        assert request.startswith("ar_"), pending
+        # It reached the hub with the command that made it, signed with what the box saw.
+        out = mac.succeed(f"cy-hub dev device --dir /root/device show {request}")
+        assert "devbox" in out, out
+        out = box.fail(f"{worker} 'cy --json deny {g5}'")
+        assert "priv.role" in out, out
+        mac.succeed(f"cy-hub dev device --dir /root/device approve {request}")
+        by_timer("approved", g5)
+        issued = json.loads(box.succeed(f"su orch -c 'cy --json grant wait {g5}'"))
+        assert issued["state"] == "active", issued
+        assert issued["decided_by"] == "device", issued
+
+    with subtest("a device ends that grant"):
+        # The hub has to know the grant's box; the timer or the wait above told it.
+        mac.succeed(f"cy-hub dev device --dir /root/device end devbox {g5}")
+        by_timer("ended", g5)
+        box.succeed(f"test ! -e /run/cylinder/workspaces/{g5}")
+        box.succeed("systemctl show -p Result cylinder-sync.service | grep -q success")
+
+    with subtest("a hub that is away stops nothing"):
+        mac.succeed("systemctl stop cy-hub.service")
+        code, out = box.execute(
+            "su orch -c 'cy --json grant w6 --profile deployer"
+            " --what \"Deploy the fix\" --why \"The site is down\"'"
+        )
+        assert code == 3, out
+        g6 = json.loads(out)["grant"]
+        box.succeed("systemctl start cylinder-sync.service")
+        box.fail("systemctl is-failed cylinder-sync.service")
+        denied = json.loads(box.succeed(f"su orch -c 'cy --json deny {g6} --note \"not now\"'"))
+        assert denied["state"] == "denied", denied
+
+    with subtest("a sync that fails for another reason shows as a failed unit"):
+        # No run of the timer in between, which could have read the key just before.
+        box.succeed("systemctl stop cylinder-sync.timer cylinder-sync.service")
+        box.succeed("mv /var/lib/cylinder/approval.key /root/approval.key")
+        box.fail("systemctl start cylinder-sync.service")
+        box.succeed("systemctl --failed --no-legend | grep -q cylinder-sync.service")
+        box.succeed("mv /root/approval.key /var/lib/cylinder/approval.key")
+        box.succeed("systemctl start cylinder-sync.service")
+        box.fail("systemctl is-failed cylinder-sync.service")
 
     with subtest("the boot-time backstop ran as cylinder"):
         box.succeed("systemctl show -p Result cylinder-gc.service | grep -q success")

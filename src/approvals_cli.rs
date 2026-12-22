@@ -10,8 +10,11 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::approval::carrier::{Call, Carrier, Http, Method, TOTAL};
 use crate::approval::owner::{self, InitOptions, LocalOwner};
-use crate::approval::{store, sync};
+use crate::approval::{SyncReport, enable, store, sync};
+use crate::host::Host;
 use crate::output::{CyError, CyResult, Outcome, Report};
+use crate::privileged::carry::Carry;
+use crate::privileged::client::Client;
 
 /// How many calls one `cy approvals sync` makes to hand over a long audit log.
 const MAX_ROUNDS: usize = 20;
@@ -35,9 +38,23 @@ pub enum ApprovalsCommand {
         #[arg(long)]
         passphrase_file: Option<PathBuf>,
     },
+    /// Turn remote approvals on for a remote box (the owner confirms in person): the box makes its
+    /// approval key, the next roster lists it, and the box gets that roster.
+    EnableBox {
+        /// The box.
+        name: String,
+        /// Its SSH host (default: the one from `cy box add --ssh`).
+        #[arg(long)]
+        ssh: Option<String>,
+        /// Read the owner passphrase (when the owner key is sealed with one) from the first line
+        /// of this file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
     /// Show the roster, its devices and boxes, and whether the hub answers.
     Status,
-    /// Hand new requests and activity to the hub and apply what the owner decided.
+    /// Hand new requests and activity to the hub and apply what the owner decided. Exits 3 when
+    /// the hub does not answer.
     Sync,
 }
 
@@ -59,6 +76,11 @@ pub async fn run(app: &App, command: ApprovalsCommand) -> CyResult<Report> {
             };
             init(app, &LocalOwner::new(app, passphrase_file), &options).await
         }
+        ApprovalsCommand::EnableBox {
+            name,
+            ssh,
+            passphrase_file,
+        } => enable_box(app, &LocalOwner::new(app, passphrase_file), &name, ssh).await,
         ApprovalsCommand::Status => status(app).await,
         ApprovalsCommand::Sync => sync_now(app).await,
     }
@@ -92,7 +114,31 @@ async fn init(app: &App, key: &LocalOwner<'_>, options: &InitOptions) -> CyResul
     ))
 }
 
-fn carrier(app: &App, me: &store::Me) -> CyResult<Http> {
+async fn enable_box(
+    app: &App,
+    owner: &LocalOwner<'_>,
+    name: &str,
+    ssh: Option<String>,
+) -> CyResult<Report> {
+    let Some(me) = store::Me::load(app)? else {
+        return Err(CyError::new("approval.off", "this box has no roster")
+            .hint("turn remote approvals on here first with `cy approvals init --hub-url <url>`"));
+    };
+    let host = crate::boxes::remote_host(app, name, ssh)?.ok_or_else(|| {
+        CyError::new("boxes.unknown", format!("no remote box `{name}`"))
+            .hint("pass --ssh <host>, or register it with `cy box add <name> --ssh <host>`")
+    })?;
+    let hub = carrier(app, &me)?;
+    let plugins = Host::start(app).await?;
+    let done = match crate::boxes::service(&plugins) {
+        Ok(ssh) => enable::enable_box(app, owner, &ssh, &hub, name, &host).await,
+        Err(e) => Err(e),
+    };
+    plugins.stop().await;
+    done
+}
+
+pub(crate) fn carrier(app: &App, me: &store::Me) -> CyResult<Http> {
     Ok(Http::new(&sync::hub_urls(app, me)?))
 }
 
@@ -215,6 +261,33 @@ async fn sync_now(app: &App) -> CyResult<Report> {
         }
         total.merge(sync(app, None).await?);
     }
+    report(&total)
+}
+
+/// `cy approvals sync` on a box with the privileged interface.
+///
+/// # Errors
+///
+/// What `cy-priv` refused, or approvals are off.
+pub async fn sync_through(client: &Client) -> CyResult<Report> {
+    let carry = Carry::new(client, None)?;
+    let mut total = carry.sync(None, true).await?.ok_or_else(|| {
+        CyError::new("approval.off", "this box has no roster")
+            .hint("turn remote approvals on with `cy approvals enable-box` on the owner's machine")
+    })?;
+    for _ in 1..MAX_ROUNDS {
+        if !total.reached || !total.more {
+            break;
+        }
+        match carry.sync(None, true).await? {
+            Some(next) => total.merge(next),
+            None => break,
+        }
+    }
+    report(&total)
+}
+
+fn report(total: &SyncReport) -> CyResult<Report> {
     let text = if total.reached {
         format!(
             "synced: {} approved, {} denied, {} refused, {} command(s), {} audit record(s)",
@@ -237,10 +310,13 @@ async fn sync_now(app: &App) -> CyResult<Report> {
     Ok(Report::with(
         if total.reached {
             Outcome::Ok
+        } else if total.away {
+            // Nothing is wrong here: it is handed over when the hub is back.
+            Outcome::Pending
         } else {
             Outcome::Problems
         },
-        serde_json::to_value(&total).map_err(CyError::internal)?,
+        serde_json::to_value(total).map_err(CyError::internal)?,
         text,
     ))
 }

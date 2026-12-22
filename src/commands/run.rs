@@ -373,6 +373,7 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
                     client.report(&Op::End {
                         grant: grant_id.to_owned(),
                         lease: Some(lease),
+                        parent: None,
                     })
                 })
                 .map(drop)

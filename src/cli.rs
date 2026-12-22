@@ -25,7 +25,7 @@ use crate::host::Host;
 use crate::k8s;
 use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
 use crate::plugins;
-use crate::privileged::{self, request::Op};
+use crate::privileged::{self, carry::Carry, request::Op};
 use crate::redact;
 use crate::secret_cli;
 
@@ -655,33 +655,18 @@ async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
         },
         Command::Gc => send(Op::Gc {}),
         Command::Doctor { offline } => send(Op::Doctor { offline }),
-        Command::Grant(args) => send(match args.action {
-            Some(GrantAction::Resume { id }) => Op::Resume { grant: id },
-            Some(GrantAction::End { id }) => Op::End {
-                grant: id,
-                lease: None,
-            },
-            Some(GrantAction::List) => Op::List {},
-            Some(GrantAction::Show { id }) => Op::Show {
-                grant: id,
-                lease: None,
-            },
-            Some(GrantAction::Wait { .. }) => {
-                let e = privileged::client::unsupported("cy grant wait");
-                return output::render_error(&e, json);
+        Command::Grant(_) | Command::Approve { .. } | Command::Deny { .. } => {
+            match client_grants(app, client, command).await {
+                Ok(report) => output::render(&report, json),
+                Err(e) => output::render_error(&e, json),
             }
-            None => Op::Grant {
-                subject: args.subject.unwrap_or_default(),
-                profile: args.profile,
-                repos: args.repos,
-                harness: args.harness,
-                max_ttl: args.max_ttl,
-                mode: args.mode,
-                what: args.what,
-                why: args.why,
-            },
-        }),
-        Command::Approve { id, quote } => send(Op::Approve { grant: id, quote }),
+        }
+        Command::Approvals(approvals_cli::ApprovalsCommand::Sync) => {
+            match approvals_cli::sync_through(client).await {
+                Ok(report) => output::render(&report, json),
+                Err(e) => output::render_error(&e, json),
+            }
+        }
         Command::Policy(PolicyCommand::Accept { project }) => send(Op::Accept { project }),
         Command::Box(secret_cli::BoxCommand::Identity) => send(Op::Identity {}),
         Command::Github {
@@ -700,6 +685,120 @@ async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
             )
         }
     }
+}
+
+/// `cy grant`, `cy approve` and `cy deny` on a privileged box. A job presents its lease; for
+/// everyone else `cy-priv` goes by the user.
+async fn client_grants(
+    app: &App,
+    client: &privileged::client::Client,
+    command: Command,
+) -> CyResult<Report> {
+    let job = privileged::job_grant(&app.config.privileged, &client.roots);
+    let job = job.as_deref();
+    let op = match command {
+        Command::Approve { id, quote } => Op::Approve { grant: id, quote },
+        Command::Deny { id, note } => Op::Deny { grant: id, note },
+        Command::Grant(args) => match args.action {
+            Some(GrantAction::Wait { id, timeout }) => {
+                return client_wait(client, job, &id, timeout).await;
+            }
+            Some(GrantAction::Resume { id }) => Op::Resume { grant: id },
+            Some(GrantAction::End { id }) => {
+                let (parent, lease) = client.proof(job, &id)?;
+                Op::End {
+                    grant: id,
+                    lease,
+                    parent,
+                }
+            }
+            Some(GrantAction::List) => Op::List {},
+            Some(GrantAction::Show { id }) => {
+                let (parent, lease) = client.proof(job, &id)?;
+                Op::Show {
+                    grant: id,
+                    lease,
+                    parent,
+                }
+            }
+            None => match job {
+                Some(parent) => Op::Request {
+                    parent: parent.to_owned(),
+                    lease: client.lease(parent)?,
+                    profile: args.profile,
+                    repos: args.repos,
+                    harness: args.harness,
+                    max_ttl: args.max_ttl,
+                    mode: args.mode,
+                    what: args.what,
+                    why: args.why,
+                },
+                None => Op::Grant {
+                    subject: args.subject.unwrap_or_default(),
+                    profile: args.profile,
+                    repos: args.repos,
+                    harness: args.harness,
+                    max_ttl: args.max_ttl,
+                    mode: args.mode,
+                    what: args.what,
+                    why: args.why,
+                },
+            },
+        },
+        _ => return Err(CyError::internal("unreachable command")),
+    };
+    let report = client.report(&op)?;
+    // Hand over a new or decided request at once; the timer takes the rest. A withdrawn grant's
+    // answer does not say whether it had a request.
+    let news = match &op {
+        Op::Show { .. } | Op::List {} => false,
+        Op::End { .. } => report.json["ended"] == true,
+        _ => report.json["request"].is_string(),
+    };
+    if news {
+        Carry::new(client, job)?.after().await;
+    }
+    Ok(report)
+}
+
+/// `cy grant wait` on a privileged box: `cy-priv` looks, this process waits.
+async fn client_wait(
+    client: &privileged::client::Client,
+    job: Option<&str>,
+    id: &str,
+    timeout: i64,
+) -> CyResult<Report> {
+    use grant::wait::{Look, wait_with};
+    let (parent, lease) = client.proof(job, id)?;
+    let op = match (parent, lease) {
+        // Its own grant was decided before the job started.
+        (None, Some(lease)) => {
+            return client.report(&Op::Show {
+                grant: id.to_owned(),
+                lease: Some(lease),
+                parent: None,
+            });
+        }
+        (parent, lease) => Op::WaitState {
+            grant: id.to_owned(),
+            parent,
+            lease,
+        },
+    };
+    let look = async || {
+        let report = client.report(&op)?;
+        // `expired` here ran out between two looks at the state; the next one says so.
+        Ok(match report.json["state"].as_str() {
+            Some("pending" | "expired") => Look::Pending(report),
+            _ => Look::Decided(report),
+        })
+    };
+    let hub = Carry::new(client, job)?;
+    let report = wait_with(look, timeout, &hub).await?;
+    if report.json["request"].is_string() && report.json["state"] != "pending" {
+        hub.after().await;
+    }
+    Ok(report)
 }
 
 fn dirs(app: &App) -> plugins::cli::Dirs {
@@ -858,6 +957,7 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
                     max_ttl: args.max_ttl,
                     mode: args.mode,
                     requester: None,
+                    caller: None,
                     what: args.what,
                     why: args.why,
                 },
