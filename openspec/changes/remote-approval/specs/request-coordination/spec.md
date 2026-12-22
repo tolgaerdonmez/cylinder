@@ -93,7 +93,7 @@ A request made from inside a grant SHALL create a child grant: requester `job`, 
 - **THEN** a child grant is `pending` with `needs: "word"`, its parent recorded, and its request names the job
 
 ### Requirement: Child requests are limited
-Cylinder SHALL refuse, before policy and with a `grant.request.refused` audit record: a request from a child grant, a fourth open (pending or approved) request under one parent, and a request whose parent is not active.
+Cylinder SHALL refuse, before policy and with a `grant.request.refused` audit record: a request from a child grant, a fourth open (pending or approved) request under one parent, a request whose parent is not active, and a request for `user` mode under a parent in `app-bot` mode. A request that names no mode SHALL get the parent's.
 
 #### Scenario: Too many open requests
 - **WHEN** a job with three open child requests asks for a fourth
@@ -102,6 +102,10 @@ Cylinder SHALL refuse, before policy and with a `grant.request.refused` audit re
 #### Scenario: A child cannot ask
 - **WHEN** a process inside a child grant requests a grant
 - **THEN** it is refused with `grant.request.depth`
+
+#### Scenario: A job asks for a wider token
+- **WHEN** a job whose grant is in `app-bot` mode asks for `user` mode, on any box and whatever policy says
+- **THEN** it is refused with `grant.request.mode` and audited
 
 ### Requirement: A child never outlives its parent
 A child's maximum lifetime and its approval deadline SHALL not pass the parent's end, and ending or expiring the parent SHALL end its children.

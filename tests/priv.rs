@@ -1056,6 +1056,34 @@ fn another_grants_lease_is_refused() {
 }
 
 #[test]
+fn a_worker_keeps_the_mode_of_its_grant() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let mine = grant(&b, "w1");
+    // From now on this box's default is `user`, and a rule lets jobs have the profile unasked.
+    let file = b.config().join("cylinder.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("mode = \"app-bot\"", "mode = \"user\"")).unwrap();
+    std::fs::write(
+        b.config().join("policy.toml"),
+        "[[rule]]\ncapability = \"deploy:web#run\"\nverdict = \"auto\"\nrequester = \"job\"\n",
+    )
+    .unwrap();
+    b.become_worker();
+    let mut op = asking(&mine, &b.lease(&mine));
+    op["mode"] = json!("user");
+    refused(&b, &op, "grant.request.mode");
+    assert_eq!(refusals(&b), [(json!(mine), json!("grant.request.mode"))]);
+    op.as_object_mut().unwrap().remove("mode");
+    let (code, v) = b.call(&op);
+    assert_eq!((code, &v["data"]["state"]), (0, &json!("active")), "{v}");
+    assert_eq!(v["data"]["mode"], "app-bot");
+}
+
+#[test]
 fn a_job_request_records_what_the_box_observed() {
     if !enabled() {
         return;

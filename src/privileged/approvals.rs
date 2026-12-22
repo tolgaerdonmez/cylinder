@@ -49,9 +49,9 @@ pub async fn request(app: &App, caller: &Caller, parent: Grant, asked: Asked) ->
         subject: parent.subject,
         profile: asked.profile,
         repos: asked.repos,
-        // What the job leaves out is as in its own grant, not as this box's default.
+        // Left out, it is the harness the job runs under.
         harness: asked.harness.or(Some(parent.request.harness)),
-        mode: asked.mode.or(Some(parent.request.mode)),
+        mode: asked.mode,
         max_ttl: asked.max_ttl,
         what: asked.what,
         why: asked.why,
