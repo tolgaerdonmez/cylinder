@@ -17,6 +17,31 @@ Covers how a Mac or iPhone becomes an approver device, the owner-signed roster t
 - **WHEN** `cy approvals init` runs on a box that does not hold the owner key
 - **THEN** it fails and nothing is written
 
+### Requirement: Approvals can be turned off
+`cy approvals off` SHALL, after the owner confirmed in person, remove this box's roster and approval key and record `approval.off` in the audit log. A job SHALL NOT be able to do it. Pending grants SHALL stay pending and be decidable at the box, and the audit log SHALL be kept.
+
+#### Scenario: A grant still waits
+- **WHEN** approvals are turned off while a request is open
+- **THEN** the hub hears that the request was withdrawn, the grant stays `pending`, and `cy approve` and `cy deny` work at the box
+
+### Requirement: Turning approvals off takes access from devices first
+While devices are paired, `cy approvals off` SHALL refuse and name them unless it is told that they lose access. It SHALL then sign a last roster without devices and hand it to the hub. When other boxes are on the roster and the hub cannot be told, approvals SHALL stay on unless the owner says otherwise.
+
+#### Scenario: Devices are still paired
+- **WHEN** the owner runs `cy approvals off` with a paired device
+- **THEN** it is refused with `approval.devices_paired`, names the device and changes nothing
+
+#### Scenario: The hub is away and another box is on the roster
+- **WHEN** the owner runs `cy approvals off --remove-devices` and the hub does not answer
+- **THEN** the roster lists no device any more, approvals stay on, and the error names the other box
+
+### Requirement: Approvals can be turned on again
+The first roster after `cy approvals off` SHALL have a higher version than any this box held, so that a hub, device or box that saw an older one takes it.
+
+#### Scenario: On again with the same hub
+- **WHEN** the owner runs `cy approvals init` after `cy approvals off`, with a hub that kept its folder
+- **THEN** the hub takes the new roster, and devices can be paired again
+
 ### Requirement: Status says what is set up
 `cy approvals status` SHALL show the roster version, its devices and boxes, the hub address and whether the hub answers at that address from this machine (if not, it SHALL say that devices and remote boxes cannot reach the hub), and on a box without separation SHALL say that approvals there are advisory.
 

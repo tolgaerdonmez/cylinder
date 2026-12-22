@@ -255,7 +255,9 @@ pub fn tilde(path: &str, env: &Vars) -> String {
     }
 }
 
-const COMMANDS: [&str; 6] = ["grants", "grant", "whoami", "secrets", "doctor", "setup"];
+const COMMANDS: [&str; 7] = [
+    "grants", "grant", "request", "whoami", "secrets", "doctor", "setup",
+];
 
 fn render(value: &Node) -> String {
     format!("{}\n", toon::encode(value))
@@ -306,6 +308,7 @@ fn dispatch(args: &[String], ctx: &Ctx) -> Result<Output> {
         }
         "grants" => commands::grants(ctx, rest)?,
         "grant" => commands::grant(ctx, rest)?,
+        "request" => commands::request(ctx, rest)?,
         "whoami" => commands::whoami(ctx, rest)?,
         "secrets" => commands::secrets(ctx, rest)?,
         "doctor" => commands::doctor(ctx, rest)?,

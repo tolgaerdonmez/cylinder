@@ -8,7 +8,7 @@ pub const DESCRIPTION: &str = "Scoped keys, secrets and permissions for AI agent
 pub const SKILL_NAME: &str = "cy-axi";
 
 /// The commands, for the skill.
-const COMMANDS: [(&str, &str); 7] = [
+const COMMANDS: [(&str, &str); 8] = [
     (
         "(none)",
         "home view: this box's grants and health, or the current grant inside a workspace",
@@ -16,7 +16,11 @@ const COMMANDS: [(&str, &str); 7] = [
     ("grants", "list grants with counts"),
     (
         "grant",
-        "request a grant (idempotent), or view, resume or end one",
+        "request a grant (idempotent), or wait for, view, resume or end one",
+    ),
+    (
+        "request",
+        "ask for more access from inside a grant, then wait for the owner's answer",
     ),
     ("whoami", "this box, its GitHub App and the caller's role"),
     (
@@ -31,8 +35,8 @@ const COMMANDS: [(&str, &str); 7] = [
 ];
 
 const HOME: &str = "usage: cy axi [command] [args] [flags]
-commands[7]:
-  (none)=home, grants, grant, whoami, secrets, doctor, setup
+commands[8]:
+  (none)=home, grants, grant, request, whoami, secrets, doctor, setup
 flags[1]:
   --help (after a command for its reference)
 examples:
@@ -40,6 +44,8 @@ examples:
   cy axi grants --state pending
   cy axi grant w1 --profile github-worker --repo owner/name
   cy axi grant w2 --repo owner/app --repo owner/lib --what \"Rename the parser option in both repositories\" --why \"The app breaks unless the library changes with it\"
+  cy axi request --profile github-reader --repo owner/lib --what \"Read the parser\" --why \"The bug is in its error path\"
+  cy axi grant <id> --wait
   cy axi grant view <id>
   cy axi setup hooks
 ";
@@ -53,19 +59,32 @@ examples:
   cy axi grants --state all --fields id,state,repos
 ";
 
-const GRANT: &str = "usage: cy axi grant <subject> [flags] | grant <view|resume|end> <id>
+const GRANT: &str = "usage: cy axi grant <subject> [flags] | grant <id> --wait | grant <view|resume|end> <id>
 Request a grant for a job (a live grant with the same subject, profile and repos is returned instead), or manage one.
 subcommands[3]:
   view <id>, resume <id>, end <id>
 flags{request}:
   --profile <name> (default github-worker), --repo <owner/name> (repeatable), --harness <name>, --max-ttl <duration>, --mode <user|app-bot>, --what <text> (what you will do with the access, at most 160 characters), --why <text> (why the task needs it, at most 400 characters)
   --what and --why are required when the owner must approve (`word` or `strong`): write them in plain words for a person who has not followed your work
+flags{wait}:
+  --wait (up to 15 seconds for the owner's answer; issues an approved grant, and a pending one is a normal result: run it again)
 flags{view}:
   --full (the complete summary)
 examples:
   cy axi grant w1 --profile github-worker --repo owner/name
+  cy axi grant <id> --wait
   cy axi grant view <id>
   cy axi grant end <id>
+";
+
+const REQUEST: &str = "usage: cy axi request --profile <name> --what <text> --why <text> [--repo <owner/name>]
+Ask for more access from inside a grant: a grant of its own for the same job, decided by the owner's rules.
+flags[4]:
+  --profile <name> (required, such as github-reader), --repo <owner/name> (repeatable), --what <text> (required: what you will do with the access, at most 160 characters), --why <text> (required: why the task needs it, at most 400 characters)
+  Write --what and --why in plain words for a person who has not followed your work
+examples:
+  cy axi request --profile github-reader --repo owner/lib --what \"Read the parser\" --why \"The bug is in its error path\"
+  cy axi grant <id> --wait
 ";
 
 const WHOAMI: &str = "usage: cy axi whoami
@@ -104,6 +123,7 @@ pub fn help(command: &str) -> Option<&'static str> {
         "" => HOME,
         "grants" => GRANTS,
         "grant" => GRANT,
+        "request" => REQUEST,
         "whoami" => WHOAMI,
         "secrets" => SECRETS,
         "doctor" => DOCTOR,
@@ -118,8 +138,8 @@ pub fn skill_text() -> String {
     let description = serde_json::to_string(
         "Work with cylinder (`cy`) through `cy axi` - grants, approvals, secret names and health \
          on this box. Use whenever a task needs GitHub or other credentials through cylinder: \
-         requesting, checking or ending a grant, waiting on an owner approval, or listing a \
-         project's secrets.",
+         requesting, checking or ending a grant, asking for more access from inside one, waiting \
+         on an owner approval, or listing a project's secrets.",
     )
     .unwrap_or_default();
     let mut lines = vec![

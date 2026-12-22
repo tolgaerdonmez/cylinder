@@ -9,6 +9,7 @@ What cylinder protects and what it does not is in [SECURITY.md](../SECURITY.md).
 - [The Keychain on macOS](#the-keychain-on-macos)
 - [Programs bound to secrets](#programs-bound-to-secrets)
 - [Project policy](#project-policy)
+- [Remote approvals](#remote-approvals)
 - [Linux boxes and remote boxes](#linux-boxes-and-remote-boxes)
 - [Kubernetes](#kubernetes)
 - [Plugins](#plugins)
@@ -179,6 +180,165 @@ Debugger attach is left to macOS (both programs are hardened without `get-task-a
 
 A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs Touch ID on a Mac whose owner key is in the Keychain, else the owner's passphrase at a terminal).
 
+## Remote approvals
+
+With remote approvals on, a grant that waits for you also shows up on your approver devices (an iPhone or a Mac), and you approve or deny it there.
+Nothing else changes: `cy approve` and `cy deny` still work at the box, and a box without this setup behaves as before.
+
+Three parts take part:
+
+- **The box** signs each request with its approval key. It checks every decision itself against the roster, the owner-signed list of your boxes and approver devices.
+- **The hub**, `cy-hub`, carries requests and decisions and keeps a view of what the boxes reported. It holds no key that can approve anything and never reads cylinder's state.
+- **A device** shows the signed request and signs your answer.
+
+What this protects and what it does not is in [SECURITY.md](../SECURITY.md#remote-approvals); read it before you pair a device.
+The protocol is in the [approval contract](approval-contract.md).
+
+### Turn it on (macOS)
+
+You need the owner key on this Mac (`cy keychain status` says `owner key: keychain`, or `file` when it is sealed with a passphrase) and, for a phone or remote boxes, [Tailscale](https://tailscale.com) on all of them.
+
+**1. Pick the hub's address.** The hub listens on this machine only (`127.0.0.1:7717`); Tailscale Serve makes it reachable inside your tailnet.
+Look at what is served already and pick an HTTPS port that is not in the list:
+
+```sh
+tailscale serve status
+tailscale serve --bg --https=<free port> http://127.0.0.1:7717
+tailscale serve status                              # the old entries are still there, and one new
+```
+
+`tailscale serve` replaces an entry without asking when the port is taken, so never reuse one.
+Never use `tailscale funnel`: it puts the hub on the public internet.
+`cy` does not change Tailscale's settings itself.
+
+**2. Create the roster.** You confirm with Touch ID (or your passphrase):
+
+```sh
+cy approvals init --hub-url https://<mac>.<tailnet>.ts.net:<port> --local-url http://127.0.0.1:7717
+```
+
+It prints your owner key as `ed25519:…`, which the hub needs next.
+Run it again with another `--hub-url` to move the hub; paired devices learn the new address while the old one still answers.
+
+**3. Start the hub as a login service.** `cy-hub` comes with the Nix package, next to `cy`; with cargo, install it with `cargo install --locked --path crates/cylinder-hub`.
+`--local-box` is the `box` name from `cylinder.toml`; with it the hub runs `cy approvals sync` here as soon as you decide something.
+Try it in a terminal first:
+
+```sh
+cy-hub serve --local-box laptop --owner-key ed25519:…
+```
+
+With nix-darwin, where `cylinder` is the flake's package:
+
+```nix
+launchd.user.agents.cylinder-hub.serviceConfig = {
+  Label = "cylinder-hub";
+  ProgramArguments = [ "${cylinder}/bin/cy-hub" "serve" "--local-box" "laptop" "--owner-key" "ed25519:…" ];
+  EnvironmentVariables.PATH = "/run/current-system/sw/bin:/usr/bin:/bin";
+  RunAtLoad = true;
+  KeepAlive = true;
+  StandardErrorPath = "/Users/ada/Library/Logs/cylinder-hub.log";
+};
+```
+
+Without nix, write the same as `~/Library/LaunchAgents/cylinder-hub.plist` and load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/cylinder-hub.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>cylinder-hub</string>
+  <key>ProgramArguments</key><array>
+    <string>/path/to/cy-hub</string><string>serve</string>
+    <string>--local-box</string><string>laptop</string>
+    <string>--owner-key</string><string>ed25519:…</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardErrorPath</key><string>/Users/ada/Library/Logs/cylinder-hub.log</string>
+</dict></plist>
+```
+
+The hub keeps its own folder, `~/.local/state/cylinder-hub`.
+`--on-pending '<command>'` runs a command for each new request, for example to show a notification; [the hub's README](../crates/cylinder-hub/README.md) has the other options.
+
+**4. Check it.**
+
+```sh
+cy approvals status                                 # every hub address must say `answers`
+```
+
+It also says that approvals on a Mac are advisory, and lists the devices and boxes, and anything the hub did not take.
+
+### Pair a device
+
+```sh
+cy device pair                                      # a link and a QR code, good for ten minutes and one use
+cy device pair --hub http://127.0.0.1:7717          # for the Mac app on this machine
+cy device list
+cy device remove <name>
+```
+
+Open the link on the device, or scan the code.
+Both sides then show six words. **Compare them, and confirm the prompt only when they are the same and you started the pairing yourself.**
+The prompt says `add an approver device`, the device's name and the words.
+Whoever holds a paired device can approve for every box on the roster, so decline a prompt you did not start.
+
+`--tiers word` limits a device to `word` requests.
+A Mac device that approves without Touch ID or a password is refused unless you pass `--allow-no-presence`, and then it decides `word` only.
+Pairing a device under the name of an old one replaces it.
+
+### What happens to a request
+
+A decision reaches this Mac within moments, because the hub starts the sync.
+On another box it takes effect when an agent waits for it (`cy grant wait`), at the timer's next minute, or at the next `cy` command there.
+You can add a note for the agent and shorten the lifetime; you can also end a running grant from a device.
+Whatever happens first counts: a request that was answered at the box is closed on the devices, and the other way round.
+When the hub is away, requests wait at the box until their deadline and you can decide there.
+
+Only grants can be decided on a device today.
+Accepting a project policy, a Kubernetes role, registering an SSH key and installing a plugin show up as waiting, with the box to go to.
+
+### Try it
+
+Use a throwaway profile that reaches nothing outside cylinder. In `cylinder.toml`:
+
+```toml
+[profiles.try-word]
+capabilities = ["k8s:try#view"]
+[profiles.try-strong]
+capabilities = ["deploy:try#run"]
+```
+
+```sh
+cy grant try-1 --profile try-word --max-ttl 8d --what "Try remote approvals" --why "First run"
+cy grant wait g_…                                   # approve on the device: the grant is issued here
+cy grant try-2 --profile try-strong --what "Try a strong request" --why "First run"
+cy grant wait g_…                                   # deny it with a note: exit 4 and `owner says:`
+cy grant list                                       # end what is left with `cy grant end g_…`, or on the device
+```
+
+Without an app, `cy-hub dev device --dir <folder>` plays a phone: `pair '<link>'`, `requests`, `approve`, `deny`, `grants`, `end <box> <grant>`.
+**Its keys lie in clear in that folder, and any program of yours can approve with them.** Remove the device (`cy device remove "dev phone"`) and the folder when you are done, and before you turn on a remote box.
+
+Then try a remote box: [turn it on there](#approve-a-remote-box-from-your-devices), ask for a grant on it and approve it from the device.
+
+### Turn it off
+
+```sh
+cy approvals off                                    # while the hub still runs; you confirm in person
+tailscale serve --https=<port> off                  # only the hub's own port
+```
+
+It removes this box's roster and approval key. Paired devices lose access, so it stops and names them unless you add `--remove-devices`.
+Grants that wait stay pending and you decide them here; issued grants and the audit log stay as they are.
+Then stop the hub's service and delete its folder, `~/.local/state/cylinder-hub`, which holds copies only.
+
+Other boxes on the roster hold one of their own. `cy approvals off` hands the hub a last roster without devices, and each box takes it at its next sync; keep the hub running for a few minutes, then remove `/var/lib/cylinder/roster.json` there as root.
+When the hub does not answer, the command removes the devices here but leaves approvals on, because those boxes would still take their approvals. Start the hub and run it again, or use `--without-hub` and go to each box at once.
+
+`cy approvals init` turns approvals on again. It goes on from the last roster version, so a hub that kept its folder and boxes with an older roster take the new one; pair your devices again.
+
 ## Linux boxes and remote boxes
 
 On a NixOS box, import the module the flake exports and run `nixos-rebuild switch`:
@@ -226,7 +386,7 @@ The VM test `nix build .#checks.x86_64-linux.linux-priv` checks the module on a 
 
 ### Approve a remote box from your devices
 
-When remote approvals are on for your machine (`cy approvals init`), turn them on for a box too:
+When [remote approvals](#remote-approvals) are on for your machine, turn them on for a box too:
 
 ```sh
 cy approvals enable-box devbox                      # the SSH host from `cy box add`, or --ssh <host>
@@ -257,7 +417,7 @@ You can still decide at the box with `cy approve` or `cy deny`.
 A command tries the hub for at most two seconds and then leaves it alone for five minutes, unless a request waits.
 
 `cy box remove devbox` also takes the box off the roster, so the hub and your devices stop taking its requests.
-To turn remote approvals off on a box, remove `/var/lib/cylinder/roster.json` there as root.
+To turn remote approvals off on such a box, remove `/var/lib/cylinder/roster.json` there as root; `cy approvals off` works only on your own machine and is refused there.
 
 ## Kubernetes
 
@@ -323,6 +483,8 @@ cy axi                               # home view: grants, approvals waiting, hea
 cy axi grants --state all            # count, then id,state,subject,expires_in per grant
 cy axi grant w1 --repo acme/app      # idempotent: a live grant with the same subject, profile and repos is returned
 cy axi grant view|resume|end g_…
+cy axi request --profile github-reader --repo acme/lib --what "…" --why "…"   # a job asks for more access
+cy axi grant g_… --wait              # up to 15 seconds for the owner's answer
 cy axi whoami | secrets | doctor     # secrets lists names only
 cy axi setup hooks                   # session-start hook for Claude Code, Codex and OpenCode; asks which at a terminal
 cy axi setup hooks --yes             # no questions: every agent whose config directory exists (--agent <a> names them)
@@ -330,6 +492,9 @@ cy axi setup skill                   # the cy-axi skill (also shipped in plugins
 ```
 
 A pending approval is a normal result (exit 0) whose `help[]` lines say what the owner or orchestrator must do.
+`cy axi request` works only inside a grant and asks for a grant of its own for the same job; what a job may ask for is decided by your rules, and refusals are passed on with their reason.
+A plugin command may run for 30 seconds, so `--wait` waits in short rounds: run it again while the grant is pending, or use `cy grant wait g_… --timeout 10m`.
+After you update `cy`, update the plugin too, with `cy plugin upgrade axi <directory>`: an older one has no `--what` and `--why` and so cannot ask for a grant that needs you.
 The plugin runs the `cy` on `PATH`, or the one named by `cy = "/path/to/cy"` under `[plugins.axi.config]`.
 `cy axi setup hooks` writes `~/.claude/settings.json`, `~/.codex/hooks.json` with `~/.codex/config.toml`, and the OpenCode plugin `~/.config/opencode/plugins/cy-axi.js` (under `$XDG_CONFIG_HOME` when set), which adds the home view to each OpenCode session's context.
 In the foreground of a terminal it asks which agents to set up (an agent whose directory exists defaults to yes); agents, scripts and `--yes` never get a question, and `--agent` names the agents outright.

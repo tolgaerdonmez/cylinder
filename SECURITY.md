@@ -20,6 +20,7 @@ A behavior this document already lists under "What cylinder does not protect" is
 - **Orchestrator**: the program that asks for grants and starts agent jobs, usually another agent acting for the owner. It relays approvals but is not trusted to invent them for `strong` actions.
 - **Job**: one agent process started with `cy run --grant …`, with the workspace of its grant.
 - **Box**: one machine running `cy`, with its own GitHub App, age identity and SSH keys.
+- **Approver device**: an iPhone or Mac the owner paired, which may approve grants with a key of its own. **Hub**: `cy-hub`, which carries requests and decisions between boxes and devices and is not trusted with either.
 - **Project**: a GitHub repository whose default branch carries `.cylinder/` policy, secrets and a signed manifest.
 - **Plugin**: code installed with `cy plugin add`, loaded into `cy` on demand.
 - **Remote parties**: GitHub, a Kubernetes API server, plugin sources (GitHub releases, npm, PyPI, archives), and anyone who can push to a project.
@@ -36,6 +37,7 @@ What crosses each boundary, and what cylinder checks there:
 | Project repository to cylinder | Policy and secrets are read only from the default branch, fetched by `cy` itself (the caller's checkout, remotes and `GIT_*` variables are ignored). A project policy can loosen a verdict only after the owner accepted its exact content; a secret is read only when a manifest signed by the owner key covers its exact ciphertext. |
 | Plugin source to cylinder | Installs run no plugin code (no npm lifecycle scripts, pure-Python wheels only), archives with unsafe paths or links are refused, and each install is pinned by content hash in the owner config and approved per machine. |
 | Cylinder to Kubernetes | A minter token is stored, and a role token handed out, only after the cluster's own rules review shows it can do no more than declared in the checked namespaces. |
+| Hub and approver devices to a box | A decision, command or roster counts only with a valid signature: a roster under the pinned owner key and newer than the held one, a decision under the decide key (or, to deny, the auth key) of a device on it, over the exact request bytes, for this box, before the deadline, and once. A device decides only the tiers the roster gives it. A refused one changes nothing and is audited. |
 | Unprivileged user to `cy-priv` (NixOS) | One argument-less entry point reached through sudo, one JSON request on stdin, the caller identified by `SUDO_UID`, and a per-operation role check (orchestrator, job lease, owner). |
 
 ## What cylinder protects
@@ -96,6 +98,44 @@ When the default branch cannot be fetched, `cy` uses the last commit it fetched,
 
 `word` approvals bind one answer to one request, but whoever relays the quote could invent it: against a compromised orchestrator `word` is the same as `auto`.
 Use `strong` for actions an orchestrator must not be able to approve alone.
+
+### Remote approvals
+
+Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices approve grants. What a box accepts rests on signatures alone: the hub in between can drop, delay or repeat messages, and a repeated one fails because it expired or was already decided.
+
+**On a Mac, pairing a device does not make the Mac safer.** Agents there run as your user:
+
+- They do not need the device: they can write the grant database and approve themselves. Remote approvals make a Mac more convenient and leave a signed record.
+- They can read the Mac's approval key and so ask anything in the Mac's name, with any title, risk and reason. Such an approval applies only on the Mac. The apps show boxes without separation as advisory (`enforced: false`).
+- They can forge a roster only for the Mac itself. Separated boxes pin the owner key in root-owned config, and devices pin it when they are paired; both refuse a roster signed with another key.
+
+**On a box with `cy-priv` a device approves only what it showed you.** The box signs the request with a key only the `cylinder` user can read, the device signs the digest of those bytes, and the box compares.
+
+**The six words are the one check everything rests on.**
+
+- An agent on your Mac can start `cy device pair` so that a prompt appears, or race your own pairing with its own keys. The prompt then shows words that do not match your device. If you confirm it anyway, the agent holds an approver for every box on the roster.
+- `cy-hub dev device` keeps its keys in clear in a folder. Never leave one paired.
+
+**Lists are reports, not proof.** Activity, active grants and counts come from the hub and are not signed for the device. A program of your user can stop the hub, imitate it, invent activity or hide a grant. Decisions do not depend on these lists.
+
+**`presence` is what a device said when it was paired.** The box cannot check that an approval really needed Face ID, Touch ID or a passcode; you vouch for the device by confirming it.
+
+**A stolen, unlocked phone** can read everything, deny requests and end grants. It cannot approve without your face, finger or passcode, as declared when it was paired. Remove it with `cy device remove`; a box refuses it as soon as it has the new roster.
+
+**Requests can flood you.** The hub keeps at most fifty open requests per box and announces each once, but many real requests can still tire you into approving. How many requests one job may have open is not limited yet.
+
+**The hub runs where you run it.** While that Mac sleeps or is off the tailnet, devices see nothing, and decisions and `end` commands do not reach other boxes; requests wait at their box, where you can still decide. A decision takes effect at the box's next sync, so an ended grant can go on for up to a minute on a box with the timer, and until the next `cy` command on one without.
+
+**Some owner actions are never remote:**
+
+| Action | From a device | Why |
+|---|---|---|
+| Approving, denying and ending grants | yes | |
+| Accepting a project policy, a named Kubernetes role, registering an SSH key, installing a plugin | shown as waiting, decided at the box | a device would have to show the exact content first |
+| Changing the owner config or policy | no | not a request yet |
+| `cy bind`, signing secrets, requests to remote boxes, key rotation | no | needs the owner key, which stays in the Mac's Keychain (or sealed on disk) |
+| `cy keychain init`, `migrate`, `trust` | no | macOS itself asks |
+| Pairing or removing a device, turning on a box | no | it decides who may approve |
 
 ### Kubernetes reviews cover the checked namespaces only
 
