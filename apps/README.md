@@ -159,8 +159,8 @@ Every screen of both apps. An app makes the session and one `ApproverNavigation`
 **Click through it with made-up requests.** The script builds a debug app, starts the fake hub and pairs them:
 
 ```sh
-apps/scripts/mac-demo.sh start            # --scene <name>, and the app options below
-apps/scripts/mac-demo.sh scene hostile    # another scene while it runs
+apps/scripts/mac-demo.sh start            # --scene <name>, --unpaired, and the app options below
+apps/scripts/mac-demo.sh tell hostile     # another scene while it runs, or another line for the fake hub
 apps/scripts/mac-demo.sh hub-off          # the hub ends
 apps/scripts/mac-demo.sh stop             # ends everything and deletes what it left
 ```

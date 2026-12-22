@@ -4,12 +4,14 @@
 # "Pretend", its `cy` is a stub, and it asks for no permission. It has bundle names of its own, so it
 # never meets an installed app.
 #
-#   apps/scripts/mac-demo.sh start [--background] [--scene <name>] [app options]
-#   apps/scripts/mac-demo.sh scene <name>    change the scene (names: apps/README.md, "Fake hub")
+#   apps/scripts/mac-demo.sh start [--background] [--unpaired] [--scene <name>] [app options]
+#   apps/scripts/mac-demo.sh tell <line>     a line for the fake hub: the name of a scene, or
+#                                            "request parser-fix", yes, no (apps/README.md, "Fake hub")
 #   apps/scripts/mac-demo.sh hub-off         the hub ends, as when it does not run
 #   apps/scripts/mac-demo.sh stop            ends the app and the hub and deletes what they left
 #
-# --background: for tests on a Mac somebody works at. Nothing comes to the front (`-background YES`).
+# --unpaired: starts before the pairing. The script prints the link; after "Pair" in the app, say
+# "tell yes" for the owner's agreement. --background: for tests on a Mac somebody works at. Nothing comes to the front (`-background YES`).
 # The app options are in ApproverMac/DebugOptions.swift, for example -dark YES.
 set -euo pipefail
 # shellcheck source=lib.sh
@@ -39,10 +41,11 @@ stop() {
 }
 
 start() {
-  local scene=two-pending background='' options=() open=(open) link
+  local scene=two-pending background='' unpaired='' hub=(--yes) options=() open=(open) link
   while [ $# -gt 0 ]; do
     case $1 in
       --background) background=1 ;;
+      --unpaired) unpaired=1 hub=() ;;
       --scene)
         scene=${2:?--scene needs a name}
         shift
@@ -76,7 +79,7 @@ start() {
   tail -f /dev/null </dev/null >"$DEMO/hub.in" 2>/dev/null &
   echo $! >"$DEMO/pipe.pid"
   "$(swift build --package-path "$PACKAGE" --product fake-hub --show-bin-path)/fake-hub" \
-    --scene "$scene" --port 0 --yes <"$DEMO/hub.in" >"$DEMO/hub.log" 2>&1 &
+    --scene "$scene" --port 0 ${hub[@]+"${hub[@]}"} <"$DEMO/hub.in" >"$DEMO/hub.log" 2>&1 &
   echo $! >"$DEMO/hub.pid"
   disown -a
   for _ in $(seq 50); do
@@ -85,8 +88,10 @@ start() {
     sleep 0.1
   done
   [ -n "$link" ] || { cat "$DEMO/hub.log" >&2; stop; die "the fake hub did not start"; }
+  [ -n "$unpaired" ] || options=(-pair "$link" "${options[@]}")
   "$LSREGISTER" -f "$APP"
-  "${open[@]}" --stderr "$DEMO/app.log" "$APP" --args -pair "$link" -cy "$DEMO/cy" "${options[@]}"
+  "${open[@]}" --stderr "$DEMO/app.log" "$APP" --args -cy "$DEMO/cy" "${options[@]}"
+  [ -z "$unpaired" ] || printf '%s\n' "$link"
   say "the demo runs; end it with: apps/scripts/mac-demo.sh stop"
 }
 
@@ -103,7 +108,7 @@ case "$*" in
     link="cylinder-approver://pair?v=1&id=pr_4b6n5h2k9q0v&secret=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&owner=9b1d44c07a2e51f3&exp=$end&hub=https%3A%2F%2Fmac.example-tailnet.ts.net"
     echo "{\"step\":\"offer\",\"id\":\"pr_4b6n5h2k9q0v\",\"link\":\"$link\",\"expires_at\":$end}"
     sleep 12
-    echo '{"step":"claimed","device_id":"dv_1","name":"phone","platform":"ios","presence":"biometry","words":["juice","cave","dwarf","spin","february","adapt"],"replaces":null}'
+    echo '{"step":"claimed","device_id":"dv_1","name":"phone","platform":"ios","presence":"biometry","words":[],"replaces":null}'
     sleep 12
     echo '{"step":"confirmed","device_id":"dv_1","roster_version":8}'
     ;;
@@ -122,9 +127,10 @@ case ${1:-} in
     shift
     start "$@"
     ;;
-  scene)
+  tell)
     [ -p "$DEMO/hub.in" ] || die "the demo does not run"
-    echo "${2:?a scene}" >"$DEMO/hub.in"
+    shift
+    echo "${*:?a line for the fake hub}" >"$DEMO/hub.in"
     ;;
   hub-off)
     [ -f "$DEMO/hub.pid" ] || die "the demo does not run"
@@ -134,5 +140,5 @@ case ${1:-} in
     stop
     say "ended"
     ;;
-  *) die "start, scene, hub-off or stop" ;;
+  *) die "start, tell, hub-off or stop" ;;
 esac
