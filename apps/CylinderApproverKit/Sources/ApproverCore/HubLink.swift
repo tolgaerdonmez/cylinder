@@ -28,6 +28,9 @@ final class HubLink {
     private(set) var roster: VerifiedRoster?
     private(set) var endpoint: HubEndpoint?
     var connection: Connection = .connecting
+    /// The hub takes a decision with a scope. `false` until it says so: a hub of before contract 1.9
+    /// refuses the whole decision.
+    private(set) var hubTakesScope = false
     /// The app is in front. A decide key is used only then.
     var isForeground = false
 
@@ -71,6 +74,7 @@ final class HubLink {
         self.roster = roster
         setEndpoints(trust.hubURLs)
         connection = .connecting
+        hubTakesScope = false
         return true
     }
 
@@ -81,6 +85,7 @@ final class HubLink {
         endpoints = []
         endpoint = nil
         connection = .connecting
+        hubTakesScope = false
     }
 
     /// Takes a roster when the owner signed it and it is newer. Returns the one held before, `nil`
@@ -168,6 +173,11 @@ final class HubLink {
             if failure.problem == .deviceRevoked { onRemovalReported() }
             throw failure
         }
+    }
+
+    /// Asks the hub whether it takes a scope. Without an answer nothing changes.
+    func askAboutScope() async {
+        if let info = try? await call({ try await $0.info() }) { hubTakesScope = info.features.scope }
     }
 
     func failure(_ error: any Error, at endpoint: HubEndpoint) -> CallFailure {

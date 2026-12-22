@@ -14,6 +14,9 @@ public enum FakeScene: String, Sendable, CaseIterable {
     case strongOnly = "strong-only"
     /// Every decision answers `already_decided` with another device's resolution.
     case decidedElsewhere = "decided-elsewhere"
+    /// An orchestrator decides the `word` requests: one by itself ten seconds after the scene starts,
+    /// the other just before any answer to it. The strong one stays the owner's.
+    case orchestratorFirst = "orchestrator-first"
     case expired
     /// Decisions answer `submitted`; the box then refuses.
     case submittedThenRefused = "submitted-then-refused"
@@ -27,6 +30,11 @@ public enum FakeScene: String, Sendable, CaseIterable {
     /// permission, false claims, a list row that lies, a kind this app does not know, and direction
     /// characters, which make a request unreadable.
     case hostile
+    /// A running job asks for more (contract 1.9): with a command, without one, and with a command
+    /// written to mislead. A box takes the picked scope.
+    case jobAsks = "job-asks"
+    /// The same on a hub of before contract 1.9: it refuses a decision that names a scope.
+    case jobAsksOldHub = "job-asks-old-hub"
     /// A newer roster adds an approver device.
     case newDevice = "new-device"
     /// 8000 activity rows.
@@ -56,6 +64,9 @@ public protocol FakeHubControlling: Sendable {
     func addRequest(_ request: ApprovalRequest) async throws -> HubRequest
     /// The requester gives up, the request runs out, or the owner's other device decides it.
     func resolve(_ requestID: String, as state: RequestState) async throws
+
+    /// An orchestrator decides a waiting `word` request in its own name (contract 1.9).
+    func orchestratorDecides(_ requestID: String, _ verdict: DecisionVerdict, reason: String) async throws
 
     /// Moves the fake's clock.
     func advance(by duration: Duration) async

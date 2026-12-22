@@ -182,7 +182,8 @@ extension FakeHub {
         let version = scene == .tooOld ? 2 : 1
         return HubInfo(
             protocols: ["cylinder-hub/\(version)"], approval: ["cylinder-approval/\(version)"], hubId: hubID,
-            ownerKeyFingerprint: ownerKey.fingerprint!, timeMs: now, features: .init(events: true, push: false),
+            ownerKeyFingerprint: ownerKey.fingerprint!, timeMs: now,
+            features: .init(events: true, push: false, scope: scene != .jobAsksOldHub),
             limits: .init(maxBodyBytes: 65_536, maxWaitS: 300, maxPage: 200, maxSkewMs: Self.maxSkewMs))
     }
 
@@ -355,6 +356,11 @@ extension FakeHub {
         let roster = try verifiedRoster()
         let checked = Verifier.request(request.signed, expectedID: id, roster: roster)
         let state = request.row.state
+        if scene == .jobAsksOldHub, let body = posted.body,
+            (try? ContractJSON.decoder().decode(Decision.self, from: body))?.constraints?.scope != nil
+        {
+            throw Refused.invalid("`constraints.scope` is not known")
+        }
         let decision: Decision
         if case .verified = checked.trust {
             do {
@@ -384,6 +390,10 @@ extension FakeHub {
             settle(index, as: .expired, Resolution(decision: nil, decidedBy: .system, at: now))
         }
         if requests[index].row.state == .expired { throw Refusal.expired }
+        if scene == .orchestratorFirst, request.row.tier == .word {
+            try orchestratorDecides(id, .deny, reason: "The reader profile is enough for this.")
+            throw decided(index, for: caller)
+        }
         // The other device was faster, by a moment.
         if scene == .decidedElsewhere {
             let approves = request.row.tier == .strong
@@ -494,7 +504,7 @@ extension FakeHub {
                 && commands.values.contains {
                     $0.status.state == .queued && $0.body.box == grant.box && $0.body.grant == grant.id
                 },
-            reportedAt: box.map(lastSeen) ?? now)
+            reportedAt: box.map(lastSeen) ?? now, scope: grant.scope, command: grant.command)
     }
 
     private func lastSeen(_ box: Box) -> UnixMs { box.delay == nil ? now : box.lastSeen }

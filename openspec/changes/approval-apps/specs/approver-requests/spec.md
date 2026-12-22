@@ -132,11 +132,55 @@ Deny SHALL sign with the auth key without a presence prompt, and both deny and a
 - **THEN** one decision is posted carrying that note and no presence prompt appeared
 
 ### Requirement: The owner can approve for a shorter time
-On approve the apps SHALL offer to shorten the grant's maximum lifetime from presets that lie between 5 minutes and the request's own maximum, and SHALL send the choice as `constraints.max_ttl_ms`. Without a choice no constraint SHALL be sent.
+On approve the apps SHALL offer to shorten the grant's maximum lifetime from presets that lie between 5 minutes and the request's own maximum, and SHALL send the choice as `constraints.max_ttl_ms`. Without a choice no such constraint SHALL be sent. An approval for one run SHALL offer no presets.
 
 #### Scenario: Preset above the request's maximum
 - **WHEN** the request's maximum lifetime is 2 hours
 - **THEN** the presets offered are at most 2 hours
+
+### Requirement: The owner picks how far an approval of a job's request reaches
+When the signed request has `subject.scopes`, the request screen SHALL offer the values listed there that the app knows, "Only this run" (`once`) and "Until the job ends" (`job`), with the longest time each can last. Approve SHALL sign the pick on screen as `constraints.scope`, and the presence prompt SHALL name it. Without `subject.scopes` there SHALL be no picker and no scope in the decision.
+
+#### Scenario: Until the job ends
+- **WHEN** the owner picks "Until the job ends" and approves
+- **THEN** the presence prompt says so and the decision carries `constraints.scope` `job`
+
+#### Scenario: Request without scopes
+- **WHEN** a request without `subject.scopes` is approved
+- **THEN** no picker was shown and the decision has no scope
+
+### Requirement: The wide scope is never the default
+`once` SHALL be picked at first. When it is not on offer nothing SHALL be picked, and approve SHALL stay disabled until the owner picks. Another pick SHALL make approve inactive for one second again. The pick SHALL go back to where it started when the signed bytes change and after a box refused the decision.
+
+#### Scenario: One run by default
+- **WHEN** a job's request offers `once` and `job` and the owner approves without touching the picker
+- **THEN** the decision carries `constraints.scope` `once`
+
+#### Scenario: The wide scope alone
+- **WHEN** a request offers only `job`
+- **THEN** nothing is picked and approve does nothing until the owner picks "Until the job ends"
+
+#### Scenario: Changed pick
+- **WHEN** the owner changes the pick and taps approve at once
+- **THEN** no presence prompt appears
+
+### Requirement: A hub without scopes gets none
+The apps SHALL name a scope in a decision only when the hub's `features.scope` is true. Otherwise they SHALL offer "Only this run" alone and sign no scope, which a box takes as one run.
+
+#### Scenario: Older hub
+- **WHEN** a job's request is approved through a hub without `features.scope`
+- **THEN** only "Only this run" was offered, the decision has no scope, and the box grants one run
+
+### Requirement: The command is shown whole and as the agent's
+When the signed request has `subject.command`, the request screen SHALL show it in a monospaced face, never shortened, marked as the agent's words. The border of every argument SHALL be visible, and characters that cannot be seen SHALL be shown as escapes. On an enforced box the screen SHALL say that cylinder limits the grant to one run and does not check which command runs. When a request that offers `once` names no command, the screen SHALL say that the agent picks it.
+
+#### Scenario: One argument with a space
+- **WHEN** the command is `rm` with the single argument `a b`
+- **THEN** it does not look like `rm` with the arguments `a` and `b`
+
+#### Scenario: Invisible character
+- **WHEN** an argument contains a zero-width space
+- **THEN** the screen shows an escape in its place
 
 ### Requirement: A request this device may not decide says so
 When the hub marks a request as not decidable by this device, the screen SHALL show the request read-only and SHALL name the devices from the roster whose tiers cover it.
@@ -167,6 +211,17 @@ The request screen SHALL show a distinct state for each of: approved or denied b
 #### Scenario: Box refused
 - **WHEN** a request carries a `last_refusal`
 - **THEN** the screen shows the box's reason and whether the request can be decided again
+
+### Requirement: An orchestrator's decision is not shown as the owner's
+A `word` request may be decided by an orchestrator at any moment, also while it is on the screen. For `decided_by` `orchestrator` the apps SHALL say "Your orchestrator approved this" or "Your orchestrator denied this" and SHALL show `resolution.note` as the orchestrator's reason, marked as an agent's words. They SHALL NOT label it as the owner's note or count it among the owner's decisions. `quote` SHALL be shown only for older records.
+
+#### Scenario: Decided while on the screen
+- **WHEN** an orchestrator approves the request that is open, even under the presence prompt
+- **THEN** the actions are removed, nothing is sent, and the screen says that the orchestrator approved it, with its reason
+
+#### Scenario: The orchestrator was faster
+- **WHEN** the owner's answer gets `409 already_decided` with `decided_by` `orchestrator`
+- **THEN** the screen names the orchestrator, shows its reason, and says that this answer was not sent
 
 ### Requirement: Retrying never signs twice
 After a network failure the apps SHALL resend the same signed decision, and SHALL NOT create a second signature for a request without a new presence step.

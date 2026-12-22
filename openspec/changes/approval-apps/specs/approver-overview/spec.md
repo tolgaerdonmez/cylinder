@@ -46,6 +46,13 @@ The activity view SHALL by default show each `attention` and `notable` event on 
 - **WHEN** the owner opens a rollup
 - **THEN** the events behind it are listed for that box and hour
 
+### Requirement: Lists name the orchestrator where it decided
+In the activity and grant views a decision with `decided_by` `orchestrator` SHALL be named as the orchestrator's, and the `detail` of its event SHALL be shown as the orchestrator's reason, marked as an agent's words.
+
+#### Scenario: Approved by an orchestrator
+- **WHEN** an orchestrator approved a `word` request
+- **THEN** the activity line names the orchestrator with its reason, and the "Asked you" filter does not list that decision
+
 ### Requirement: Lists are shown as reports
 The activity and grant views SHALL state that their content is reported by the hub and not signed by the boxes, and no decision screen SHALL take content from them.
 
@@ -70,6 +77,13 @@ The explanation SHALL be shown as the agent's words. It SHALL come from the sign
 #### Scenario: Only the hub's report
 - **WHEN** no such request is at hand
 - **THEN** the explanation from the hub's list is shown as the agent's words, with the note that nobody has checked it
+
+### Requirement: A grant says what it was approved for
+A grant with a `scope` SHALL be shown as "one run" or as extending its parent's job, together with its parent, and its `command` SHALL be shown like on the request screen, as the agent's words.
+
+#### Scenario: Extension of a job
+- **WHEN** a job's request was approved until the job ends
+- **THEN** the new grant is listed with the job's grant and named as its extension
 
 ### Requirement: The owner can end a grant
 Ending a grant SHALL ask for confirmation naming the grant and the number of grants made from it, SHALL sign a `grant.end` command with the auth key, and SHALL show the command's state: ended, already ended, waiting for the box with the time it last checked in, refused with the reason, or expired.
