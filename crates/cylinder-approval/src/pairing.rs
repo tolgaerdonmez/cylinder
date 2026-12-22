@@ -240,7 +240,7 @@ impl Claim {
     /// # Errors
     /// [`Refusal::Malformed`] or [`Refusal::Unsupported`].
     pub fn parse(bytes: &[u8]) -> Result<Self, Refusal> {
-        strict::from_slice(bytes, |_| Ok(()))
+        strict::from_slice(bytes, false, |_| Ok(()))
     }
 
     /// Makes a claim on `offer` with the device's keys.
@@ -447,6 +447,8 @@ pub struct BoxPairing {
 
 impl Body for BoxPairing {
     const DOMAIN: Domain = Domain::BoxPairing;
+    // Programs read this body; no free text is in it.
+    const PLAIN_TEXT: bool = false;
 
     fn known(raw: &Value) -> Result<(), Refusal> {
         match ["expires_at", "wait_s", "reason"]

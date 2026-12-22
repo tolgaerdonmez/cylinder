@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{PublicKey, device_id, is_plain_line};
+use crate::keys::{PublicKey, device_id};
 use crate::{Body, Domain, Refusal, Tier};
 
 /// What a device declared its decide key needs.
@@ -177,12 +177,12 @@ impl Roster {
 
 impl Body for Roster {
     const DOMAIN: Domain = Domain::Roster;
+    const PLAIN_TEXT: bool = true;
 
     /// Besides the key types this refuses every roster in which a key or a name could mean two
     /// things. Above all a decide key must not also be an auth key: that would let `approve`
     /// be signed without presence.
     fn validate(&self) -> Result<(), Refusal> {
-        let is_name = |name: &str| !name.is_empty() && is_plain_line(name);
         if self.version == 0 {
             return Err(Refusal::malformed("roster version 0"));
         }
@@ -192,7 +192,7 @@ impl Body for Roster {
         let mut names = Vec::new();
         let mut keys = vec![self.owner_key.to_string()];
         for b in &self.boxes {
-            if !is_name(&b.name) || !b.key.is_ed25519() {
+            if b.name.is_empty() || !b.key.is_ed25519() {
                 return Err(Refusal::malformed("a box has a bad name or key"));
             }
             names.push(("box", b.name.as_str()));
@@ -200,7 +200,7 @@ impl Body for Roster {
         }
         for d in &self.devices {
             let kem_is_p256 = d.kem_key.as_ref().is_none_or(PublicKey::is_p256);
-            if !is_name(&d.name)
+            if d.name.is_empty()
                 || !d.auth_key.is_p256()
                 || !d.decide_key.is_p256()
                 || !kem_is_p256

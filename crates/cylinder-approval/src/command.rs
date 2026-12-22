@@ -42,6 +42,7 @@ pub struct Command {
 
 impl Body for Command {
     const DOMAIN: Domain = Domain::Command;
+    const PLAIN_TEXT: bool = true;
 
     fn known(raw: &Value) -> Result<(), Refusal> {
         match raw.get("command") {

@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.4, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.5, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -58,8 +58,9 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 **Text rules.** They hold for every signed object and for the pairing claim.
 
 - Lengths count **Unicode scalar values** (Swift: `unicodeScalars.count`, not `count`).
-- `title`, `requester.job`, `requester.harness`, `prompt.explanation`, `capabilities[].text`, a decision's `note`, device and box names, and the claim's `name` and `model` are one line: no control characters (tab included), no U+2028 or U+2029.
-- The same fields hold no **bidirectional control characters**: U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069. They could reorder what a person reads. Ordinary right-to-left letters are allowed. An object that breaks one of these rules is refused (`invalid`). In an agent's text the box replaces such characters with spaces before it signs.
+- **Plain text everywhere.** Every string value and every field name in a request, decision, command and roster body, unknown fields included, is free of control characters (tab and line breaks included), U+2028, U+2029 and the direction characters U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069, which could reorder what a person reads. The same holds for the pairing claim's `name` and `model`. Ordinary right-to-left letters are allowed. An object that breaks this is refused (`invalid`). Check the decoded strings, not the JSON text: `"\u202e"` is the same character.
+- In an agent's text the box replaces such characters with spaces before it signs.
+- The box sync and box pairing bodies are not covered, because audit data may hold any text; the requests inside a sync are checked when they are opened. A later kind that needs line breaks, such as the diff of `config.change`, will say so itself.
 - An optional field that is `null` counts as absent. (In the box's pairing call every field must be there, `null` where it does not belong to the action.)
 
 **Signed objects.** `signature = Sign(key, UTF8(domain) || 0x0A || body_bytes)`. The signer serializes the JSON body once; nobody re-serializes it. On the wire:
@@ -630,3 +631,4 @@ Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed 
   - Text rules (section 3): lengths in Unicode scalar values, one line, no bidirectional control characters, `null` counts as absent.
   - The claim's `model` is unsigned and must not appear in the Touch ID prompt (5.3).
   - Vector file `box-pairing.json` (section 7).
+- 2026-12-22, 1.5: the plain text rule of section 3 covers every string and field name in the four signed bodies, unknown fields included, instead of a list of fields.

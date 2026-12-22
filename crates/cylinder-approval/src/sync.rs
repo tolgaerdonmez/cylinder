@@ -175,6 +175,8 @@ pub struct SyncBody {
 
 impl Body for SyncBody {
     const DOMAIN: Domain = Domain::BoxSync;
+    // Audit data may hold any text; requests are checked when they are opened.
+    const PLAIN_TEXT: bool = false;
 
     fn validate(&self) -> Result<(), Refusal> {
         if !is_hex(&self.nonce, 32) {
