@@ -361,7 +361,11 @@ extension FakeHub {
                 decision = try Verifier.decision(
                     posted, for: checked, box: request.row.box, roster: roster,
                     isPending: state == .pending || state == .expired, now: now)
-            } catch .decided { throw decided(index, for: caller) }
+            } catch {
+                // Not `catch .decided`: Swift 6.3 crashes on the rest it would have to throw again.
+                if error == .decided { throw decided(index, for: caller) }
+                throw error
+            }
         } else {
             // Whoever put a forgery into the list takes any answer to it.
             guard posted.isSigned(by: posted.key, as: .decision), let body = posted.body else {
