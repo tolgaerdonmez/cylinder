@@ -4,7 +4,7 @@ import Testing
 
 @testable import ApprovalProtocol
 
-/// The examples of the contract (version 1.4) decode, and encode to the same fields.
+/// The examples of the contract (version 1.5) decode, and encode to the same fields.
 @Suite struct ContractExampleTests {
     @Test func request() throws {
         let request = try roundTrip(ApprovalRequest.self, Self.request)

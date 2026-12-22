@@ -5,14 +5,20 @@ import Foundation
 /// A body that is signed as a whole.
 protocol SignedBody {
     static var domain: SigningDomain { get }
-    /// `fields` has `v` 1 already.
+    /// Refuses a kind this version does not know, before anything else is read.
+    static func checkKind(_ fields: JSONFields) throws(Refusal)
+    /// `fields` has `v` 1, a known kind and only plain text.
     init(strict fields: JSONFields) throws(Refusal)
 }
 
 extension SignedBody {
+    static func checkKind(_ fields: JSONFields) throws(Refusal) {}
+
     static func parse(_ body: Data) throws(Refusal) -> Self {
         let fields = try JSONFields(try JSONValue.parse(body), "body")
         try checkVersion(fields)
+        try checkKind(fields)
+        try fields.requirePlainText()
         return try Self(strict: fields)
     }
 }
@@ -35,16 +41,22 @@ private func readable(_ text: String, _ name: String) throws(Refusal) -> String 
 extension ApprovalRequest: SignedBody {
     static var domain: SigningDomain { .request }
 
-    init(strict fields: JSONFields) throws(Refusal) {
-        guard case .string(let kind) = try fields.required("kind") else { throw .malformed("`body.kind` is not text") }
+    static func checkKind(_ fields: JSONFields) throws(Refusal) {
+        let kind = try fields.string("kind")
         guard kind.isExactly(RequestKind.grant.rawValue) else { throw .unsupportedKind(kind) }
+    }
+
+    init(strict fields: JSONFields) throws(Refusal) {
         try self.init(fields, isKnown: true)
     }
 
     /// The common fields of a request with a newer kind or version, to show it and deny it. Its
-    /// codes may be new too. The text rules and limits hold as for any other.
+    /// codes may be new too. The text rules and limits hold as for any other, except in `subject`,
+    /// which nothing shows: a later kind may allow line breaks there, for example in a diff.
     static func parseNewer(_ body: Data) throws(Refusal) -> ApprovalRequest {
-        try ApprovalRequest(try JSONFields(try JSONValue.parse(body), "body"), isKnown: false)
+        let fields = try JSONFields(try JSONValue.parse(body), "body")
+        try fields.requirePlainText(except: "subject")
+        return try ApprovalRequest(fields, isKnown: false)
     }
 
     private init(_ fields: JSONFields, isKnown: Bool) throws(Refusal) {
@@ -227,9 +239,12 @@ extension RequestDigest {
 extension Command: SignedBody {
     static var domain: SigningDomain { .command }
 
+    static func checkKind(_ fields: JSONFields) throws(Refusal) {
+        let command = try fields.string("command")
+        guard command.isExactly("grant.end") else { throw .unsupportedKind(command) }
+    }
+
     init(strict fields: JSONFields) throws(Refusal) {
-        let command = try fields.required("command")
-        if case .string(let name) = command, !name.isExactly("grant.end") { throw .unsupportedKind(name) }
         try fields.refuseUnknown(besides: [
             "v", "id", "command", "box", "grant", "device", "issued_at", "expires_at",
         ])

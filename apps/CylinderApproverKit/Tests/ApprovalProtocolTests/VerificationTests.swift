@@ -76,6 +76,13 @@ import Testing
             #expect(denial.request == "ar_5h2k9q0v7c3m1x8d4b6n")
             #expect(denial.requestDigest == checked.digest)
         }
+        // A diff has line breaks. The app cannot show it, and still says that it is a newer kind.
+        let diff = try await world.checked {
+            $0["kind"] = "config.change"
+            $0["subject"] = ["files": [["diff": "-a\n+b"]]]
+        }
+        #expect(diff.request?.kind.rawValue == "config.change")
+        #expect(!diff.isApprovable)
         // A new kind is no way around the text rules.
         let hostile = try await world.checked {
             $0["kind"] = "config.change"
@@ -141,7 +148,10 @@ import Testing
                 #expect(text != ContractExampleTests.request)
                 #expect(try await world.checked(text: text).trust == .unverified(.unreadable), "\(good)")
                 let newer = text.replacingOccurrences(of: #""kind": "grant""#, with: #""kind": "config.change""#)
-                #expect(try await world.checked(text: newer).trust == .unverified(.unreadable), "\(good)")
+                // Nothing shows the `subject` of a kind this app does not know.
+                if !["repos", "profile", "mode"].contains(where: good.contains) {
+                    #expect(try await world.checked(text: newer).trust == .unverified(.unreadable), "\(good)")
+                }
             }
             let rightToLeft = bad.replacingOccurrences(of: "@", with: "שלום")
             let text = ContractExampleTests.request.replacingOccurrences(of: good, with: rightToLeft)

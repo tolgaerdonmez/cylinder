@@ -1,5 +1,4 @@
-// A JSON reader for signed bodies. It refuses what `serde_json` refuses in the box's code, and any
-// text that is not one plain line.
+// A JSON reader that refuses what `serde_json` refuses in the box's code.
 //
 // Foundation's decoder is not used for signed bodies. It reads `1.0` and `1e2` as integers, takes
 // one of two fields with the same name, and with the snake case strategy reads `createdAt` as
@@ -23,6 +22,16 @@ enum JSONValue: Hashable {
         guard String(validating: data, as: UTF8.self) != nil else { throw .malformed("not UTF-8") }
         var parser = JSONParser(bytes: [UInt8](data))
         return try parser.document()
+    }
+
+    /// Whether every string and field name in it is one plain line.
+    var isPlainText: Bool {
+        switch self {
+        case .string(let text): text.isPlainLine
+        case .array(let items): items.allSatisfy(\.isPlainText)
+        case .object(let members): members.allSatisfy { $0.key.isPlainLine && $0.value.isPlainText }
+        case .null, .bool, .integer, .otherNumber: true
+        }
     }
 }
 
@@ -145,12 +154,7 @@ private struct JSONParser {
         while let byte = next {
             position += 1
             switch byte {
-            case UInt8(ascii: "\""):
-                let text = String(decoding: out, as: UTF8.self)
-                // Every text of a signed body, field names and unknown fields included: the raw view
-                // shows them all (contract section 3).
-                guard text.isPlainLine else { throw bad("a control or direction character in text") }
-                return text
+            case UInt8(ascii: "\""): return String(decoding: out, as: UTF8.self)
             case UInt8(ascii: "\\"): out.append(contentsOf: String(try escape()).utf8)
             case 0..<0x20: throw bad("a control character in a string")
             default: out.append(byte)
@@ -228,6 +232,14 @@ struct JSONFields {
     func required(_ name: String) throws(Refusal) -> JSONValue {
         guard let value = optional(name) else { throw bad(name, "is missing") }
         return value
+    }
+
+    /// Every string and field name, unknown fields included, is one plain line (contract section 3):
+    /// the raw view shows them all.
+    func requirePlainText(except left: String? = nil) throws(Refusal) {
+        guard members.allSatisfy({ $0.key == left || $0.key.isPlainLine && $0.value.isPlainText }) else {
+            throw .malformed("a control or direction character in a text of `\(path)`")
+        }
     }
 
     func refuseUnknown(besides known: Set<String>) throws(Refusal) {
