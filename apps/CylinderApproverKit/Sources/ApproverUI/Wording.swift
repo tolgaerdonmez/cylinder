@@ -33,7 +33,8 @@ enum Wording {
         switch seconds {
         case ..<60: "\(max(0, Int(seconds))) s"
         case ..<3570: "\(Int((seconds / 60).rounded())) min"
-        case ..<(48 * 3600): "\(Int(seconds / 3600)) h"
+        // From 59:30 on it is an hour, not 0.
+        case ..<(48 * 3600): "\(max(1, Int(seconds / 3600))) h"
         default: "\(Int(seconds / 86_400)) days"
         }
     }
