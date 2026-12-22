@@ -358,7 +358,16 @@ async fn box_remove(app: &App, name: &str, owner: OwnerArgs, json: bool) -> Resu
     let dir = app.state_dir.as_path();
     secrets::check_box(name)?;
     let tools = tools(app, owner.passphrase_file)?;
-    let mut report = Checkout::new(owner.repo_dir).box_remove(&tools, name)?;
+    // First, because this command does not know the box any more once it is out of the secrets.
+    let roster_notes = drop_from_roster(app, &tools, name).await?;
+    let mut report = Checkout::new(owner.repo_dir)
+        .box_remove(&tools, name)
+        .inspect_err(|_| {
+            for note in &roster_notes {
+                crate::output::errln(&format!("cy: {note}"));
+            }
+        })?;
+    report.notes.extend(roster_notes);
     report_audit(
         dir,
         "box.remove",
@@ -425,6 +434,50 @@ async fn box_remove(app: &App, name: &str, owner: OwnerArgs, json: bool) -> Resu
         report.remote = Some(remote);
     }
     print_report(json, &report)
+}
+
+/// Takes a box off the approvals roster, so that the hub and the devices stop taking its requests,
+/// and returns what to tell the owner. A roster that cannot be used must not keep the box in the
+/// secrets, so that is a note too; only an owner who does not confirm stops the removal.
+async fn drop_from_roster(app: &App, tools: &Tools, name: &str) -> Result<Vec<String>, Error> {
+    use crate::approval::{owner, store};
+    let mut notes = Vec::new();
+    let listed = store::Me::load(app)
+        .map(|me| me.is_some_and(|me| me.name != name && me.roster.box_named(name).is_some()));
+    let done = match listed {
+        Ok(false) => return Ok(notes),
+        Ok(true) => {
+            let key = tools.unseal(&format!(
+                "remove box {name} from the approvals roster and from every secret file"
+            ))?;
+            owner::remove_box(app, &key, name)
+        }
+        Err(e) => Err(e),
+    };
+    match done {
+        Ok(None) => {}
+        Ok(Some(roster)) => {
+            notes.push(format!(
+                "box `{name}` is off the approvals roster (version {}); to stop it from asking the \
+                 hub, remove /var/lib/cylinder/roster.json there",
+                roster.version
+            ));
+            let published = match store::Me::load(app) {
+                Ok(Some(me)) => match crate::approvals_cli::carrier(app, &me) {
+                    Ok(hub) => owner::publish(app, &hub).await,
+                    Err(e) => Err(e),
+                },
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+            };
+            notes.extend(published.unwrap_or_else(|e| Some(e.message)));
+        }
+        Err(e) => notes.push(format!(
+            "box `{name}` may still be on the approvals roster: {}",
+            e.message
+        )),
+    }
+    Ok(notes)
 }
 
 fn box_identity(dir: &Path, json: bool) -> Result<(), Error> {
