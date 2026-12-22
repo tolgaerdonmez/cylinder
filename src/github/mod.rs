@@ -149,19 +149,13 @@ impl Installation {
     ///
     /// `github.permission_missing`.
     pub fn allows(&self, needed: &BTreeMap<String, String>) -> CyResult<()> {
-        let rank = |level: &str| match level {
-            "read" => 1,
-            "write" => 2,
-            "admin" => 3,
-            _ => 4,
-        };
         // Every App may read metadata, whatever the answer lists.
         let missing = needed.iter().find(|(name, level)| {
             !(name.as_str() == "metadata" && level.as_str() == "read")
                 && self
                     .permissions
                     .get(*name)
-                    .is_none_or(|have| rank(have) < rank(level))
+                    .is_none_or(|have| rank(level).is_none() || rank(have) < rank(level))
         });
         match missing {
             None => Ok(()),
@@ -725,6 +719,36 @@ pub fn of_account(
         .collect()
 }
 
+/// How far a permission level reaches; `None`, below all others, for one cylinder does not know.
+fn rank(level: &str) -> Option<u8> {
+    match level {
+        "read" => Some(1),
+        "write" => Some(2),
+        "admin" => Some(3),
+        _ => None,
+    }
+}
+
+/// What `a` and `b` have in common: the permissions both name, each at the lower level. A level
+/// cylinder does not know is nothing in common.
+#[must_use]
+pub fn common(
+    a: &BTreeMap<String, String>,
+    b: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    a.iter()
+        .filter_map(|(name, one)| {
+            let other = b.get(name)?;
+            let lower = if rank(one)? <= rank(other)? {
+                one
+            } else {
+                other
+            };
+            Some((name.clone(), lower.clone()))
+        })
+        .collect()
+}
+
 /// The GitHub permissions a grant's capabilities name (`contents=write` → `contents: write`).
 #[must_use]
 pub fn permissions(capabilities: &[crate::kernel::Capability]) -> BTreeMap<String, String> {
@@ -732,9 +756,7 @@ pub fn permissions(capabilities: &[crate::kernel::Capability]) -> BTreeMap<Strin
     for c in capabilities.iter().filter(|c| c.provider() == "github") {
         if let Some((name, level)) = c.access().split_once('=') {
             let name = name.replace('-', "_");
-            let stronger = out
-                .get(&name)
-                .is_none_or(|l| l == "read" && level != "read");
+            let stronger = out.get(&name).is_none_or(|l| rank(l) < rank(level));
             if stronger {
                 out.insert(name, level.to_owned());
             }
@@ -783,4 +805,67 @@ pub async fn attribute_pr(
     .await?
     .check("github.pr", "adding the agent label")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn levels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, level)| ((*name).to_owned(), (*level).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn common_permissions_are_the_lower_ones_in_both_orders() {
+        for (one, other, lower) in [
+            ("write", "admin", Some("write")),
+            ("read", "admin", Some("read")),
+            ("read", "write", Some("read")),
+            ("admin", "admin", Some("admin")),
+            ("write", "maintain", None),
+            ("maintain", "maintain", None),
+        ] {
+            let (a, b) = (
+                levels(&[("contents", one), ("issues", "write")]),
+                levels(&[("contents", other), ("checks", "read")]),
+            );
+            let expected = lower.map_or_else(BTreeMap::new, |l| levels(&[("contents", l)]));
+            assert_eq!(common(&a, &b), expected, "{one} {other}");
+            assert_eq!(common(&b, &a), expected, "{other} {one}");
+        }
+    }
+
+    #[test]
+    fn a_repository_gets_its_highest_level_in_both_orders() {
+        for (low, high) in [("read", "write"), ("write", "admin"), ("read", "admin")] {
+            for order in [[low, high], [high, low]] {
+                let capabilities = order.map(|level| {
+                    let name = format!("github:acme/app#contents={level}");
+                    crate::kernel::Capability::parse(&name).unwrap()
+                });
+                assert_eq!(permissions(&capabilities), levels(&[("contents", high)]));
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_allows_only_levels_it_is_known_to_reach() {
+        let allows = |have: &str, needed: &str| {
+            let installation = Installation {
+                id: 1,
+                account: "acme".to_owned(),
+                account_id: 1,
+                permissions: levels(&[("contents", have)]),
+            };
+            installation
+                .allows(&levels(&[("contents", needed)]))
+                .is_ok()
+        };
+        assert!(allows("write", "read") && allows("admin", "write") && allows("read", "read"));
+        assert!(!allows("read", "write") && !allows("write", "admin"));
+        assert!(!allows("maintain", "read") && !allows("admin", "maintain"));
+    }
 }

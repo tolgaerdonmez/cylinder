@@ -217,7 +217,7 @@ impl Fake {
                 "metadata": "read", "contents": "write", "issues": "write",
                 "pull_requests": "write", "workflows": "write", "actions": "write",
                 "administration": "write", "checks": "write", "statuses": "write",
-                "organization_self_hosted_runners": "write",
+                "organization_self_hosted_runners": "write", "members": "read",
             }),
             tokens: HashMap::new(),
             revoked: Vec::new(),

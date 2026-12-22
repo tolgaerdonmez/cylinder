@@ -19,7 +19,7 @@ use serde_json::json;
 use crate::app::App;
 use crate::clock::HOUR;
 use crate::fsutil::{self, ProtectedError};
-use crate::github::{Mode, REMINT_MARGIN, of_account, permissions};
+use crate::github::{Mode, REMINT_MARGIN, common, of_account, permissions};
 use crate::grant::{self, Grant, partial};
 use crate::host::Host;
 use crate::kernel::Capability;
@@ -191,16 +191,7 @@ fn allowed_part(
         None => {
             let mut each = repos.iter().map(|name| on(&format!("{owner}/{name}")));
             let first = each.next().unwrap_or_default();
-            let common = each.fold(first, |common, next| {
-                common
-                    .into_iter()
-                    .filter_map(|(name, level)| {
-                        let other = next.get(&name)?;
-                        let lower = if level == "read" { &level } else { other };
-                        Some((name, lower.clone()))
-                    })
-                    .collect()
-            });
+            let common = each.fold(first, |all, next| common(&all, &next));
             (Some(repos.to_vec()), common)
         }
     };
