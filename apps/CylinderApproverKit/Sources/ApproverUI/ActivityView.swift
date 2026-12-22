@@ -168,6 +168,9 @@ struct EventRow: View {
                         .font(.subheadline).foregroundStyle(.secondary).monospacedDigit().keepsItsWidth()
                 }
                 second.font(.footnote).foregroundStyle(.secondary)
+                if let reason = event.orchestratorReason {
+                    Text("Your orchestrator decided: \(Text.agent(reason))").font(.footnote).foregroundStyle(.secondary)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
             if showsChevron { Chevron().padding(.top, 4) }

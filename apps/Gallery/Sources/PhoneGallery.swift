@@ -9,9 +9,7 @@ struct Gallery: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if let part = shot?.part {
-                    part
-                } else if let shot {
+                if let shot {
                     PhoneView(session: shot.session, navigation: shot.navigation, deviceName: "phone") { _ in
                         Text(verbatim: "The camera")
                     }

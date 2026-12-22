@@ -96,6 +96,10 @@ import Testing
                 #expect(decision.readiness != .ready)
                 decision.confirm(index, true, of: request)
             }
+            if let offer = request.scopes, offer.preselected == nil {
+                #expect(decision.readiness == .noScopePicked)
+                decision.pick(offer.choices[0], of: request)
+            }
             #expect(decision.readiness == .ready)
         }
     }

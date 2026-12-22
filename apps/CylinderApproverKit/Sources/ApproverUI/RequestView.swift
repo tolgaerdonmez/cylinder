@@ -74,6 +74,8 @@ struct RequestPage: View {
                 showsSigned = false
                 scroll.scrollTo(edge: .top)
             }
+            // One run has its own end: a time picked before must not go along unseen.
+            .onChange(of: decision.scope) { lifetime = nil }
             .onChange(of: decision.phase) {
                 guard let outcome = Wording.outcome(decision.phase, box: box, now: clock.now()) else { return }
                 scroll.scrollTo(edge: .top)
@@ -251,7 +253,8 @@ struct RequestPage: View {
             if let request, let grant = content?.grant {
                 TermsSection(
                     request: request, grant: grant, lifetime: $lifetime,
-                    isEditable: isDecidable && decision.phase == .open)
+                    isEditable: isDecidable && decision.phase == .open, scope: scope,
+                    pick: { decision.pick($0, of: request) })
             }
         case .note:
             NoteField(note: $note).disabled(decision.phase != .open)
@@ -270,7 +273,7 @@ struct RequestPage: View {
     @ViewBuilder private var outcome: some View {
         Live { now in
             if let message = Wording.outcome(decision.phase, box: box, now: now) {
-                OutcomeHeader(message: message, receipt: receipt) {
+                OutcomeHeader(message: message, receipt: receipt, reason: orchestratorReason) {
                     if let openGrant, let grant = receipt?.grant, case .decidedHere = decision.phase {
                         Button("Show the access") { openGrant(grant) }
                     }
@@ -285,6 +288,13 @@ struct RequestPage: View {
         }
     }
 
+    private var orchestratorReason: AgentText? {
+        if case .decidedElsewhere(let resolution, _) = decision.phase { resolution.orchestratorReason } else { nil }
+    }
+
+    /// The pick on screen, then what was signed here. What another device picked nobody here knows.
+    private var scope: GrantScope? { isOpen ? decision.scope : receipt?.scope }
+
     private var receipt: DecisionReceipt? {
         switch decision.phase {
         case .decidedHere(let receipt), .waitingForBox(let receipt, _): receipt
@@ -297,7 +307,8 @@ struct RequestPage: View {
     private var bar: some View {
         ActionBar(
             actions: plan.actions, request: decision.request, decision: decision,
-            options: ApprovalOptions(lifetime: lifetime, note: NoteText.toSend(note)), close: leave)
+            options: ApprovalOptions(lifetime: lifetime, note: NoteText.toSend(note), scope: decision.scope),
+            close: leave)
     }
 
     /// Above the buttons, so that it is seen wherever the page is scrolled to.
@@ -330,6 +341,7 @@ struct RequestPage: View {
 struct OutcomeHeader<Actions: View>: View {
     let message: Message
     let receipt: DecisionReceipt?
+    var reason: AgentText?
     @ViewBuilder var actions: Actions
 
     var body: some View {
@@ -338,6 +350,7 @@ struct OutcomeHeader<Actions: View>: View {
                 .accessibilityHidden(true)
             Text(message.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             ForEach(message.lines, id: \.self) { Text($0).font(.body).foregroundStyle(.secondary) }
+            if let reason { OrchestratorReason(reason: reason) }
             if let command = message.command { CommandText(command) }
             FlexRow(spacing: 16) { actions }.textButtons().fontWeight(.semibold)
                 .multilineTextAlignment(.leading)

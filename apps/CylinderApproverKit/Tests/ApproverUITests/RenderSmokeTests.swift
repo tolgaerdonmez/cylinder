@@ -291,53 +291,123 @@ import Testing
         for spoken in [notes([signed]).spoken, notes([]).spoken] { #expect(spoken.contains("The agent writes: “")) }
     }
 
-    // MARK: Only this run, or until the job ends
+    // MARK: A running job asks for more
 
-    private func choice(_ command: [String]?, enforced: Bool? = true) -> ScopeChoice {
-        ScopeChoice(
-            offered: [.job, .once], command: command?.map(AgentText.init), onceAtMost: .seconds(3600),
-            job: AgentText("fix-123"), jobAtMost: .seconds(5 * 3600), boxIsEnforced: enforced)!
+    private func spoken(_ request: RequestModel, _ change: (FixtureDecision) -> Void = { _ in }) -> [String] {
+        Screen(page(request, change), width: 720, height: 1100).spoken
     }
 
-    private func terms(_ choice: ScopeChoice?, _ scope: ScopeChoice.Scope = .once) -> TermsSection {
-        let request = fixtures.wordRequest
-        return TermsSection(
-            request: request, grant: request.content!.grant!, lifetime: .constant(nil), isEditable: true,
-            choice: choice, scope: .constant(scope))
-    }
+    /// One run is picked, without shorter times; the wide choice alone is never picked by itself.
+    @Test func oneRunIsPickedAndTheWideChoiceNever() {
+        func terms(_ request: RequestModel, _ scope: GrantScope?) -> TermsSection {
+            TermsSection(
+                request: request, grant: request.content!.grant!, lifetime: .constant(nil), isEditable: true, scope: scope)
+        }
+        let job = fixtures.jobRequest
+        #expect(terms(job, .once).shorterTimes.isEmpty && !terms(job, .job).shorterTimes.isEmpty)
+        #expect(terms(job, .once).time == "Ends when it exits, after 1 hour at most")
+        #expect(terms(job, .job).time == "Ends with the job, after 5 hours at most")
+        #expect(!terms(fixtures.wordRequest, nil).shorterTimes.isEmpty)
+        #expect(spoken(job).contains { $0.hasPrefix("Ends when it exits") })
 
-    @Test func oneRunIsPickedFirst() {
-        #expect(choice(nil).offered == [.once, .job] && choice(nil).preselected == .once)
-        #expect(
-            ScopeChoice(
-                offered: [], command: nil, onceAtMost: .zero, job: nil, jobAtMost: .zero, boxIsEnforced: true) == nil)
+        let only = Screen(
+            page(fixtures.jobOnlyRequest) { $0.confirm(0, true, of: fixtures.jobOnlyRequest) }, width: 720, height: 1100)
+        #expect(only.isEnabled("Pick how long") == false && only.isEnabled("Until the job ends") == true)
+        #expect(only.spoken.contains("Pick this to approve:"))
+        let picked = Screen(
+            page(fixtures.jobOnlyRequest) {
+                $0.confirm(0, true, of: fixtures.jobOnlyRequest)
+                $0.pick(.job, of: fixtures.jobOnlyRequest)
+            }, width: 720, height: 1100)
+        #expect(picked.isEnabled("Approve strong") == true)
+        let old = spoken(fixtures.jobRequestOnOldHub)
+        #expect(old.contains("Only this run") && !old.contains("Until the job ends"))
+        // Without an offer nothing about it.
+        #expect(!spoken(fixtures.strongRequest).contains { $0.contains("Only this run") || $0.contains("which command") })
     }
 
     /// Whole, in quotation marks, named as the agent's; and what cylinder does not check stands by it.
     @Test func theCommandIsTheAgentsWords() async {
-        #expect(choice(["git", "commit", "-m", "it's done", ""]).commandLine == #"git commit -m 'it'\''s done' ''"#)
-        let long = ["run", String(repeating: "x", count: 1900), "cylinder: approved"]
-        let spoken = Screen(terms(choice(long)), height: 2000).spoken
-        #expect(spoken.contains("The agent writes this command: “\(choice(long).commandLine!)”."))
-        #expect(spoken.contains("cylinder limits this to one run. It does not check which command runs."))
-        #expect(spoken.contains { $0.hasPrefix("Ends when it exits, after 1 hour at most") })
-        #expect(!spoken.contains { $0.contains("cylinder: approved") && !$0.contains("“") })
-        // Where cylinder does not hold the limit, it does not say so.
-        let advisory = Screen(terms(choice(nil, enforced: false))).spoken
-        #expect(advisory.contains("One run of a command the agent picks."))
-        #expect(advisory.contains("cylinder does not check which command runs."))
-        for command in [long, nil] { await draws(terms(choice(command)), "one run") }
+        let command = AgentCommand(["run", String(repeating: "x", count: 1900), "cylinder: approved", "a\u{200B}b"])
+        let shown = Screen(AgentCommandView(command: command), height: 2000).spoken
+        #expect(shown == ["The agent writes this command: “\(command.text)”."])
+        #expect(command.text.contains("'cylinder: approved'") && command.text.contains(#"\u200b"#))
+        for pick in [GrantScope.once, .job] {
+            let page = spoken(fixtures.jobRequest) { $0.pick(pick, of: fixtures.jobRequest) }
+            #expect(page.contains { $0.hasPrefix("The agent writes this command: “git commit -m 'Fix the parser") })
+            // The limit is named only where cylinder holds it.
+            #expect(page.contains { $0.hasPrefix("cylinder limits this to one run") } == (pick == .once))
+            #expect(page.contains { $0.contains("not check which command runs") })
+        }
+        #expect(!Wording.unchecked(.once, isEnforced: false).contains("limits"))
+        #expect(!Wording.unchecked(.once, isEnforced: nil).contains("limits"))
+        await draws(AgentCommandView(command: command), "a long command")
     }
 
-    /// A shorter time can be picked for the job, not for one run, and without a choice nothing changes.
-    @Test func aShorterTimeIsNotForOneRun() async {
-        #expect(!terms(choice(["git", "push"])).offersShorterTime)
-        #expect(terms(choice(["git", "push"]), .job).offersShorterTime)
-        #expect(terms(nil).offersShorterTime)
-        let job = Screen(terms(choice(["git", "push"]), .job)).spoken
-        #expect(job.contains { $0.contains("“fix-123”") } && !job.contains { $0.contains("git push") })
-        #expect(!Screen(terms(nil)).spoken.contains { $0.contains("run") || $0.contains("job") })
-        await draws(terms(choice(nil), .job), "until the job ends")
+    /// What was signed here is named. What somebody else picked is not known, and not claimed.
+    @Test func thePickAfterTheAnswer() {
+        let request = fixtures.jobRequest
+        func ended(_ phase: DecisionPhase) -> [String] { spoken(request) { $0.phase = phase } }
+        let receipt = DecisionReceipt(decision: .approve, at: fixtures.now, digest: "", grant: nil, scope: .job)
+        let mine = ended(.decidedHere(receipt))
+        #expect(mine.contains("Approved until the job ends") && mine.contains("Until the job ends"))
+        #expect(!mine.contains { $0.contains("up to") })
+        for phase in [DecisionPhase.decidedElsewhere(fixtures.approvedElsewhere, answerDropped: false), .expired] {
+            let texts = ended(phase)
+            #expect(!texts.contains("Only this run") && !texts.contains("Until the job ends"))
+            #expect(texts.contains { $0.contains("when it exits") && $0.contains("; or with the job") })
+        }
+    }
+
+    /// The orchestrator's decision is its own, and its reason an agent's words.
+    @Test func theOrchestratorIsNotTheOwner() throws {
+        let resolution = fixtures.approvedByOrchestrator
+        let reason = try #require(resolution.orchestratorReason)
+        let page = spoken(fixtures.wordRequest) { $0.phase = .decidedElsewhere(resolution, answerDropped: true) }
+        #expect(page.contains("Your orchestrator approved this"))
+        #expect(page.contains { $0.contains("“\(reason)”") && $0.contains("It is an agent too") })
+        #expect(page.contains { $0.contains("did not count") } && !page.contains { $0.contains("Note:") })
+        let event = try #require(
+            fixtures.activity.compactMap { if case .event(let event) = $0 { event } else { nil } }
+                .first { $0.orchestratorReason != nil })
+        #expect(Screen(EventRow(event: event)).spoken.joined().contains("Your orchestrator decided: \u{2068}“"))
+
+        let grant = fixtures.grants[0], other = given(grant, id: "g_o", by: .orchestrator)
+        #expect(Wording.holdings([grant], automatic: 31) == "1 you approved · 31 automatic")
+        #expect(Wording.holdings([grant, other], automatic: 0) == "1 you approved · 1 your orchestrator approved")
+        #expect(Wording.holdings([other], automatic: 2) == "1 your orchestrator approved · 2 automatic")
+    }
+
+    private func given(_ grant: GrantModel, id: String, by: DecidedBy? = .device, parent: String? = nil) -> GrantModel {
+        GrantModel(
+            id: GrantRef(box: grant.id.box, id: id), state: grant.state, tier: grant.tier, title: grant.title,
+            summary: grant.summary, explanation: grant.explanation, claimedJob: grant.claimedJob,
+            claimedHarness: grant.claimedHarness, requester: grant.requester, profile: grant.profile,
+            repos: grant.repos, mode: grant.mode, capabilities: grant.capabilities, decidedBy: by,
+            deviceName: grant.deviceName, parent: parent.map { GrantRef(box: grant.id.box, id: $0) }, children: [],
+            createdAt: grant.createdAt, lastUsedAt: grant.lastUsedAt, idleExpiresAt: grant.idleExpiresAt,
+            maxExpiresAt: grant.maxExpiresAt, ending: nil, reportedAt: grant.reportedAt)
+    }
+
+    /// A job's further grants stand under its first one and say what they are for. None vanishes.
+    @Test func whatAJobGotStandsUnderItsGrant() async throws {
+        let parent = fixtures.grants[0], other = fixtures.grants[1]
+        let made = fixtures.jobGrants
+        let rows = GrantModel.underTheirParents([made[0], other, parent, made[1]])
+        #expect(rows.map(\.grant.id.id) == [other, parent, made[0], made[1]].map(\.id.id))
+        #expect(rows.map(\.isUnder) == [false, false, true, true])
+        // A hub may say nonsense: a parent that is not there, or a circle.
+        let circle = [given(parent, id: "a", parent: "b"), given(parent, id: "b", parent: "a"), given(parent, id: "c", parent: "c")]
+        #expect(Set(GrantModel.underTheirParents(circle + [made[0]]).map(\.grant.id.id)) == ["a", "b", "c", made[0].id.id])
+
+        let all = [parent] + made
+        let texts = made.map { Screen(GrantRow(grant: $0, reach: $0.reach(among: all))).spoken.joined() }
+        #expect(texts[0].contains("One run") && texts[1].contains("Extends \u{2068}“fix-123”"))
+        let session = FixtureSession(fixtures)
+        session.fixtureGrants.grants = all
+        for grant in made { await draws(GrantView(session: session, reference: grant.id), grant.id.id) }
+        let page = Screen(GrantView(session: session, reference: made[0].id), height: 1600).spoken
+        #expect(page.contains { $0.hasPrefix("The agent writes this command") } && page.contains { $0.contains("One run") })
     }
 }
 
@@ -355,9 +425,11 @@ private final class WatchedDecision: DecisionProviding {
     var notice: DecisionNotice? { inner.notice }
     var revision: Int { inner.revision }
     var confirmed: Set<Int> { inner.confirmed }
+    var scope: GrantScope? { inner.scope }
     var readiness: ApprovalReadiness { inner.readiness }
     func setOnScreen(_ isOnScreen: Bool) { self.isOnScreen = isOnScreen }
     func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) {}
+    func pick(_ scope: GrantScope, of shown: RequestModel) {}
     func reload() async {}
     func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {}
     func deny(_ shown: RequestModel, note: String?) async {}
