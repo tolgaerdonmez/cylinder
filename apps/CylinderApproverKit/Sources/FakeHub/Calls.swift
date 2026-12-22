@@ -101,8 +101,6 @@ struct Call {
 
     func wait(atMost most: Int64) throws -> Int { Int(max(0, min(try number("wait") ?? 0, most))) }
 
-    /// The body as `T`. Fields beyond `fields` refuse it (contract 4.2: a box refuses a field it
-    /// does not know).
     func json<T: Decodable>(_ type: T.Type) throws -> T {
         do { return try ContractJSON.decoder().decode(type, from: request.body) } catch {
             throw Refused.invalid("the body is not what this call takes")
@@ -110,35 +108,32 @@ struct Call {
     }
 }
 
-/// Reads a signed body strictly.
-private func strict<T: Decodable>(_ type: T.Type, _ body: Data, fields: Set<String>) throws -> T {
-    guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-        throw Refused.invalid("the signed body is not a JSON object")
-    }
-    guard object["v"] as? Int == 1 else { throw Refused(400, .unsupportedVersion, "unknown version of a signed body") }
-    guard Set(object.keys).isSubset(of: fields) else {
-        throw Refused.invalid("unknown field: \(Set(object.keys).subtracting(fields).sorted().joined(separator: ", "))")
-    }
-    do { return try ContractJSON.decoder().decode(type, from: body) } catch {
-        throw Refused.invalid("the signed body is malformed")
-    }
-}
-
-/// One line that reads in the order it is written (contract 3, "Text rules").
-func isPlainLine(_ text: String) -> Bool {
-    text.unicodeScalars.allSatisfy { scalar in
-        if scalar.properties.generalCategory == .control { return false }
-        switch scalar.value {
-        case 0x2028, 0x2029, 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return false
-        default: return true
-        }
+extension Refused {
+    /// The answer of the real hub for an object that does not count.
+    init(_ refusal: Refusal) {
+        let (status, code): (Int, HubErrorCode) =
+            switch refusal {
+            case .unsupportedVersion, .unsupportedKind: (400, .unsupportedVersion)
+            case .signature, .device, .owner, .mac: (401, .badSignature)
+            case .presence: (403, .presenceRequired)
+            case .tier: (403, .tierNotAllowed)
+            case .digest: (409, .digestMismatch)
+            case .decided: (409, .alreadyDecided)
+            case .expired: (410, .expired)
+            case .time: (401, .clockSkew)
+            case .replayed: (401, .replayed)
+            case .malformed, .box, .request, .constraints, .stale: (400, .invalid)
+            }
+        self.init(status, code, "refused: \(refusal)")
     }
 }
 
 extension FakeHub {
     func answer(_ call: Call) async -> TransportResponse {
         sweep()
-        do { return try await route(call) } catch let refused as Refused { return refused.response } catch {
+        do { return try await route(call) } catch let refused as Refused { return refused.response } catch let refusal as Refusal {
+            return Refused(refusal).response
+        } catch {
             return Refused.invalid("\(error)").response
         }
     }
@@ -251,22 +246,12 @@ extension FakeHub {
     private func claim(_ call: Call, pairing id: String) throws -> TransportResponse {
         guard let pairing = pairings[id] else { throw Refused.notFound("pairing") }
         let claim = try call.json(PairingClaim.self)
-        guard claim.v == 1 else { throw Refused(400, .unsupportedVersion, "unknown version of a claim") }
-        guard !claim.name.isEmpty, claim.name.unicodeScalars.count <= PairingClaim.longestName,
-            isPlainLine(claim.name), isPlainLine(claim.model), claim.authKey != claim.decideKey,
-            [claim.authKey, claim.decideKey, claim.kemKey ?? claim.authKey].allSatisfy({
-                $0.algorithm == .p256 && $0.rawBytes != nil
-            }), let device = claim.authKey.deviceID
-        else { throw Refused.invalid("the claim's name, model or keys are malformed") }
-        let message = SigningDomain.pairingClaim.message(
-            for: PairingClaim.claimBytes(
-                id: id, keys: DevicePublicKeys(auth: claim.authKey, decide: claim.decideKey, kem: claim.kemKey),
-                presence: claim.presence, platform: claim.platform, name: claim.name))
-        for (key, signature) in [(claim.authKey, claim.authSig), (claim.decideKey, claim.decideSig)] {
-            guard let signature = Base64URL.decode(signature), key.verifies(signature, over: message) else {
-                throw Refused(401, .badSignature, "a signature of the claim does not verify")
-            }
-        }
+        // Only the owner's machine knows the secret, so the hub takes a claim with a wrong MAC.
+        var hasSecret = true
+        do {
+            try Verifier.claim(claim, pairing: id, secret: pairing.offer.secret, allowNoPresence: true)
+        } catch Refusal.mac { hasSecret = false }
+        let device = claim.authKey.deviceID
         switch pairing.state {
         case nil: break
         case .claimed? where pairing.claim == claim:
@@ -276,8 +261,7 @@ extension FakeHub {
         default: throw Refused(409, .alreadyDecided, "another device claimed this offer")
         }
         pairings[id]?.claim = claim
-        // Only the owner's machine knows the secret. It ends a pairing with a wrong MAC by itself.
-        guard claim.isValid(forPairing: id, secret: pairing.offer.secret) else {
+        guard hasSecret else {
             pairings[id]?.state = .rejected
             notice("refused a claim with a wrong MAC from \(claim.name)")
             return .json(PairingStatus(state: .claimed, deviceId: device))
@@ -325,12 +309,12 @@ extension FakeHub {
         let resolution = row.resolution.map { found in
             Resolution(
                 decision: found.decision, decidedBy: found.decidedBy, device: found.device,
-                deviceName: found.device.flatMap { id in devices.first { $0.entry.id == id }?.entry.name },
+                deviceName: found.device.flatMap(name),
                 at: found.at, note: found.note, confirmedByBox: found.confirmedByBox,
                 signed: signed ? found.signed : nil)
         }
         return row.with(
-            decidable: me.map { $0.entry.tiers.contains(row.tier) } ?? true, resolution: .some(resolution),
+            decidable: me?.entry.mayDecide(row.tier) ?? true, resolution: .some(resolution),
             signed: signed ? request.signed : nil)
     }
 
@@ -368,68 +352,41 @@ extension FakeHub {
         let request = requests[index]
         if request.decision == posted { return view(request, for: caller, signed: true) }
 
-        // The order of checks is the one of the real hub and box.
-        guard let signer = devices.first(where: {
-            $0.onRoster && ($0.entry.authKey == posted.key || $0.entry.decideKey == posted.key)
-        })?.entry, let body = posted.body, posted.isSigned(by: posted.key, as: .decision)
-        else { throw Refused(401, .badSignature, "the decision's signature does not verify") }
-        let decision = try strict(
-            Decision.self, body,
-            fields: ["v", "request", "request_digest", "box", "decision", "device", "decided_at", "constraints", "note"])
-        let constraints = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["constraints"]
-        if let fields = constraints as? [String: Any], !Set(fields.keys).isSubset(of: ["max_ttl_ms"]) {
-            throw Refused.invalid("unknown constraint")
+        let roster = try verifiedRoster()
+        let checked = Verifier.request(request.signed, expectedID: id, roster: roster)
+        let state = request.row.state
+        let decision: Decision
+        if case .verified = checked.trust {
+            do {
+                decision = try Verifier.decision(
+                    posted, for: checked, box: request.row.box, roster: roster,
+                    isPending: state == .pending || state == .expired, now: now)
+            } catch .decided { throw decided(index, for: caller) }
+        } else {
+            // Whoever put a forgery into the list takes any answer to it.
+            guard posted.isSigned(by: posted.key, as: .decision), let body = posted.body else {
+                throw Refusal.signature
+            }
+            guard let read = try? ContractJSON.decoder().decode(Decision.self, from: body) else {
+                throw Refused.invalid("not a decision")
+            }
+            guard state == .pending || state == .expired else { throw decided(index, for: caller) }
+            decision = read
         }
-        guard decision.decision == .approve || decision.decision == .deny else {
-            throw Refused.invalid("`decision` is `approve` or `deny`")
+        guard let signer = roster.roster.device(id: caller), decision.device == caller,
+            [signer.authKey, signer.decideKey].contains(posted.key)
+        else { throw Refused.invalid("a device posts its own decisions, not another signer's") }
+        if scene == .expired, state == .pending {
+            settle(index, as: .expired, Resolution(decision: nil, decidedBy: .system, at: now))
         }
-        if let note = decision.note, note.unicodeScalars.count > Decision.longestNote || !isPlainLine(note) {
-            throw Refused.invalid("`note` is longer than 200 characters or not one line")
-        }
-        guard decision.device == signer.id, signer.id == caller else {
-            throw Refused(401, .badSignature, "signed by a key that is not this device's")
-        }
-        if decision.decision == .approve, posted.key == signer.authKey {
-            throw Refused(403, .presenceRequired, "approve must be signed with the decide key")
-        }
-        guard decision.box == request.row.box, decision.request == id else {
-            throw Refused.invalid("the decision names another box or request")
-        }
-        guard decision.requestDigest == RequestDigest(ofBody: request.signed.body ?? Data()) else {
-            throw Refused(409, .digestMismatch, "the decision is for other bytes than this request")
-        }
-        guard signer.tiers.contains(request.row.tier) else {
-            throw Refused(403, .tierNotAllowed, "this device may not decide this tier")
-        }
+        if requests[index].row.state == .expired { throw Refusal.expired }
         // The other device was faster, by a moment.
-        if scene == .decidedElsewhere, request.row.state == .pending {
+        if scene == .decidedElsewhere {
             let approves = request.row.tier == .strong
             decideOnStudio(
                 index, approves ? .approve : .deny, at: now - .seconds(12),
                 note: approves ? "ok for today" : "use the reader profile")
-        }
-        switch requests[index].row.state {
-        case .pending: break
-        case .expired: throw Refused(410, .expired, "the request ran out of time")
-        case let state:
-            let seen = view(requests[index], for: caller, signed: true)
-            let who = seen.resolution?.deviceName ?? seen.resolution?.decidedBy.rawValue ?? "someone"
-            let ago = max(0, now.rawValue - (seen.resolution?.at ?? now).rawValue) / 1000
-            throw Refused(409, .alreadyDecided, "\(state) by \(who) \(ago) s ago", request: seen)
-        }
-        if scene == .expired {
-            settle(index, as: .expired, Resolution(decision: nil, decidedBy: .system, at: now))
-            throw Refused(410, .expired, "the request ran out of time")
-        }
-        let window = request.row.createdAt - .milliseconds(Self.maxSkewMs)...request.row.expiresAt
-            + .milliseconds(Self.maxSkewMs)
-        guard window.contains(decision.decidedAt) else {
-            throw Refused(401, .clockSkew, "`decided_at` is out of bounds")
-        }
-        if let shorter = decision.constraints?.maxTtlMs {
-            let longest = request.body?.subject?.maxTtlMs ?? 0
-            guard decision.decision == .approve, shorter >= DecisionConstraints.shortestMaxTtlMs, shorter <= longest
-            else { throw Refused.invalid("the constraints do not narrow this request") }
+            throw decided(index, for: caller)
         }
 
         requests[index].decision = posted
@@ -445,38 +402,39 @@ extension FakeHub {
         return view(requests[index], for: caller, signed: true)
     }
 
+    private func decided(_ index: Int, for caller: String) -> Refused {
+        let seen = view(requests[index], for: caller, signed: true)
+        let who = seen.resolution?.deviceName ?? seen.resolution?.decidedBy.rawValue ?? "someone"
+        let ago = max(0, now.rawValue - (seen.resolution?.at ?? now).rawValue) / 1000
+        return Refused(409, .alreadyDecided, "\(seen.state) by \(who) \(ago) s ago", request: seen)
+    }
+
+    private func verifiedRoster() throws -> VerifiedRoster {
+        try Verifier.roster(roster, pinnedOwner: ownerKey, heldVersion: nil)
+    }
+
     // MARK: Commands
 
     private func command(_ call: Call, by caller: String) throws -> CommandStatus {
         let posted = try call.json(SignedObject.self)
         receivedCommands.append(posted)
         if let known = commands.values.first(where: { $0.signed == posted }) { return known.status }
-        guard let signer = devices.first(where: {
-            $0.onRoster && ($0.entry.authKey == posted.key || $0.entry.decideKey == posted.key)
-        })?.entry, let body = posted.body, posted.isSigned(by: posted.key, as: .command)
-        else { throw Refused(401, .badSignature, "the command's signature does not verify") }
-        let command = try strict(
-            Command.self, body,
-            fields: ["v", "id", "command", "box", "grant", "device", "issued_at", "expires_at"])
-        guard command.command == "grant.end" else {
-            throw Refused(400, .unsupportedVersion, "unknown command \(command.command)")
+        guard let body = posted.body, let named = try? ContractJSON.decoder().decode(Command.self, from: body) else {
+            throw Refused.invalid("the command names no box")
         }
-        let life = command.issuedAt...max(command.issuedAt, command.issuedAt + .milliseconds(Command.longestLifeMs))
-        guard command.id.hasPrefix("cm_"), command.expiresAt > command.issuedAt, life.contains(command.expiresAt) else {
-            throw Refused.invalid("a command lives at most 24 hours")
-        }
-        guard command.device == signer.id, signer.id == caller else {
-            throw Refused(401, .badSignature, "signed by a key that is not this device's")
-        }
-        guard now < command.expiresAt else { throw Refused(410, .expired, "the command ran out of time") }
+        let command: Command
+        do {
+            command = try Verifier.command(
+                posted, box: named.box, roster: verifiedRoster(), now: now, wasHandled: { commands[$0] != nil })
+        } catch Refusal.time { throw Refused.invalid("a command lives at most 24 hours") }
+        guard command.device == caller else { throw Refused.invalid("a device posts its own commands") }
         let ref = GrantRef(box: command.box, id: command.grant)
         guard let index = grants.firstIndex(where: { $0.ref == ref }) else { throw Refused.notFound("grant") }
-        guard commands[command.id] == nil else { throw Refused(401, .replayed, "this command id was used before") }
         commands[command.id] = SentCommand(
             body: command, signed: posted, status: CommandStatus(id: command.id, state: .queued, at: now))
         emit(.command, ref.box, command.id, "queued")
         grants[index].seq = emit(.grant, ref.box, ref.id, grants[index].state.rawValue)
-        notice("end \(ref.id) on \(ref.box) by \(signer.name)")
+        notice("end \(ref.id) on \(ref.box) by \(name(of: caller) ?? caller)")
         passOn(.boxEnds(command: command.id), to: ref.box)
         return commands[command.id]!.status
     }
@@ -665,7 +623,10 @@ extension FakeHub {
         func text(_ value: some Encodable) -> String {
             String(decoding: try! ContractJSON.encoder().encode(value), as: UTF8.self)
         }
+        func ping() { stream.yield(Data("event: ping\ndata: \(text(Ping(timeMs: now)))\n\n".utf8)) }
         var last = start
+        // At once, because URLSession reports a stream as open only when its first byte arrives.
+        ping()
         while !Task.isCancelled {
             // A device that is gone loses its stream; its next call says why.
             guard devices.contains(where: { $0.entry.id == device && $0.onRoster }), scene != .revoked else { break }
@@ -679,9 +640,7 @@ extension FakeHub {
             }
             let known = last
             let changed = await wait(seconds: 20) { seq != known ? true : nil }
-            if changed == nil, !Task.isCancelled {
-                stream.yield(Data("event: ping\ndata: \(text(Ping(timeMs: now)))\n\n".utf8))
-            }
+            if changed == nil, !Task.isCancelled { ping() }
         }
         stream.finish()
     }

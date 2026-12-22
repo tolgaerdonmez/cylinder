@@ -127,7 +127,8 @@ actor FakeHub: FakeHubControlling {
     private(set) var scene: FakeScene
     let hubID = FakeID.make("hub_", length: 8)
 
-    /// The owner's other approver, a Mac. It is on every roster and decides what "elsewhere" decided.
+    /// The decide key of the owner's other approver, a Mac. It is on every roster and decides what
+    /// "elsewhere" decided.
     let studio = FakeKey.p256()
     let studioID: String
     var boxes = [
@@ -163,12 +164,12 @@ actor FakeHub: FakeHubControlling {
     init(scene: FakeScene, now: UnixMs) {
         self.scene = scene
         start = now
-        studioID = studio.publicKey.deviceID!
-        let decide = studio.publicKey
+        let (auth, decide) = (FakeKey.p256().publicKey, studio.publicKey)
+        studioID = auth.deviceID!
         devices = [
             Device(
                 entry: RosterDevice(
-                    id: studioID, name: "studio", platform: .macos, authKey: FakeKey.p256().publicKey,
+                    id: studioID, name: "studio", platform: .macos, authKey: auth,
                     decideKey: decide, kemKey: nil, presence: .biometry, tiers: [.word, .strong],
                     addedAt: now - .seconds(40 * 86_400)))
         ]
@@ -286,6 +287,8 @@ actor FakeHub: FakeHubControlling {
         roster = owner.seal(body, as: .roster)
         emit(.roster, nil, "roster", String(rosterVersion))
     }
+
+    func name(of device: String) -> String? { devices.first { $0.entry.id == device }?.entry.name }
 
     var currentRosterVersion: Int { rosterVersion }
 
@@ -535,7 +538,7 @@ actor FakeHub: FakeHubControlling {
     }
 
     private func resolved(_ request: ApprovalRequest, as state: RequestState, _ how: Resolution) -> ActivityEvent {
-        let by = how.device.flatMap { id in devices.first { $0.entry.id == id }?.entry.name }
+        let by = how.device.flatMap(name)
         let detail = [by.map { "by \($0)" }, how.note].compactMap { $0 }.joined(separator: ": ")
         return about(
             request,

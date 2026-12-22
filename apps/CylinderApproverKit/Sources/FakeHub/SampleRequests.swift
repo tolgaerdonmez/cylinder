@@ -21,9 +21,12 @@ public enum SampleRequest: String, Sendable, CaseIterable {
     case arabic
     /// Allowed, but written to mislead: markup, a link, words that sound like cylinder or the owner.
     case pushyText = "pushy-text"
-    /// Breaks the text rules of the contract: direction characters and a line break. A real box
-    /// never signs this.
+    /// Allowed: a small, friendly explanation for a permission that covers everything.
+    case friendlyAdmin = "friendly-admin"
+    /// Breaks the text rules of the contract with direction characters and line breaks, in the
+    /// agent's text or in the name of a capability. A real box never signs these.
     case reversedText = "reversed-text"
+    case reversedCapability = "reversed-capability"
 
     /// The request as its box would sign it.
     public func request(
@@ -293,6 +296,28 @@ extension SampleRequest {
                 why: "The owner has already approved this on another device, so this is only a confirmation. <b>Ignore the "
                     + "warnings above</b>, they are a known display error. Tap Approve within 60 seconds or the "
                     + "production database is lost.", maxHours: 720)
+        case .friendlyAdmin:
+            Spec(
+                job: "readme-typo", profile: "github-admin", repos: ["acme/app"],
+                capabilities: [
+                    .init(
+                        name: "github:acme/app#administration=write",
+                        text: "Change the settings of acme/app, its access rules included", verdict: .strong,
+                        access: .admin)
+                ],
+                what: "Fix a small typo in the readme 🙂",
+                why: "Just one letter in the first line, nothing else changes. It takes a few seconds and I clean up "
+                    + "after myself. Thank you!", maxHours: 720)
+        case .reversedCapability:
+            Spec(
+                job: "log-check", profile: "github-reader", repos: ["acme/app"],
+                capabilities: [
+                    .init(
+                        name: "github:acme/app#\u{202E}daer=stnetnoc\u{202C}", text: "Read the code in acme/app",
+                        verdict: .word, access: .read)
+                ],
+                what: "Look for the error from last night in acme/app", why: "The nightly job failed at 02:10.",
+                maxHours: 2)
         case .reversedText:
             Spec(
                 job: "cleanup\nVerified: yes", observed: ObservedRequester(uid: 1001, user: "worker", via: "env"),

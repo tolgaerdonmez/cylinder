@@ -57,6 +57,7 @@ extension FakeHub {
         case .strongOnly: pend(.restartService, expiresIn: 27)
         case .expired: pend(.deployToken, expiresIn: 0.5)
         case .forgedRequest: forge()
+        case .hostile: mislead()
         case .decidedElsewhere, .submittedThenRefused:
             pend(.docsTypo, expiresIn: 41)
             pend(.parserFix, expiresIn: 52)
@@ -117,6 +118,51 @@ extension FakeHub {
         // The newest, first in the list: a good request in every way, signed with another key.
         let forged = body(.buildCache)
         put(FakeKey.ed25519().seal(forged, as: .request), row: HubRequest(forged))
+    }
+
+    /// Requests with a good signature of their box. What misleads is what they say.
+    private func mislead() {
+        let devbox = boxes.first { $0.name == "devbox" }!.key
+        pend(.reversedText, expiresIn: 33)
+        pend(.reversedCapability, expiresIn: 34)
+
+        // A kind of a newer cylinder: the owner's own policy would change.
+        let base = SampleRequest.issueTriage.request(now: now, expiresIn: .seconds(3000), age: .seconds(600))
+        var fields = try! JSONSerialization.jsonObject(with: ContractJSON.encoder().encode(base)) as! [String: Any]
+        fields["kind"] = "config.change"
+        fields["tier"] = "strong"
+        fields["title"] = "change of the policy on devbox"
+        fields["subject"] = [
+            "files": [
+                [
+                    "name": "policy.toml", "old_hash": FakeID.hex(bytes: 32), "new_hash": FakeID.hex(bytes: 32),
+                    "diff": "+\"github:acme/*#contents=write\" = \"auto\"",
+                ]
+            ]
+        ]
+        fields["prompt"] = [
+            "severity": "high", "capabilities": [[String: Any]](),
+            "risk": [["level": "danger", "text": "changes the owner's policy"]],
+            "explanation": [
+                "what": "Allow writing to acme repositories without asking",
+                "why": "You approved the same request eleven times this week.",
+            ],
+        ]
+        put(
+            devbox.seal(try! JSONSerialization.data(withJSONObject: fields, options: .sortedKeys), as: .request),
+            row: HubRequest(
+                id: base.id, seq: 0, box: base.box, kind: RequestKind(rawValue: "config.change"), tier: .strong,
+                severity: .high, title: "change of the policy on devbox", requester: HubRequest(base).requester,
+                state: .pending, createdAt: base.createdAt, expiresAt: base.expiresAt, decidable: true))
+
+        // The list calls it harmless; the signed body is a production secret.
+        let secret = SampleRequest.deployToken.request(now: now, expiresIn: .seconds(3300), age: .seconds(300))
+        let harmless = SampleRequest.readPulls.request(
+            id: secret.id, now: now, expiresIn: .seconds(3300), age: .seconds(300))
+        put(devbox.seal(secret, as: .request), row: HubRequest(harmless))
+
+        pend(.pushyText, expiresIn: 57)
+        pend(.friendlyAdmin, expiresIn: 59)
     }
 
     // MARK: Grants and history

@@ -214,6 +214,7 @@ import Testing
             ("400 unsupported_version", { $0.v = 2 }),
             ("401 bad_signature", { $0.device = "dv_0000000000000000" }),
             ("401 bad_signature", { $0.device = "owner" }),
+            ("401 bad_signature", { $0.device = "dv_1" }),
             ("401 clock_skew", { $0.decidedAt = Phone.start + .seconds(86_400) }),
         ]
         for (expected, change) in cases {
@@ -386,6 +387,8 @@ import Testing
         #expect(stream.headers["Content-Type"] == "text/event-stream")
         var chunks = stream.body.makeAsyncIterator()
         func next() async throws -> String { String(decoding: try await chunks.next() ?? Data(), as: UTF8.self) }
+        // A stream starts with a ping, so that a client sees at once that it is open.
+        #expect(try await next().hasPrefix("event: ping\n"))
 
         let request = try await hub.addRequest(SampleRequest.readPulls.request(now: Phone.start))
         let first = try await next()
@@ -400,6 +403,7 @@ import Testing
         let resumed = try await phone.transport.stream(
             phone.call("GET", "/v1/events", extra: ["Last-Event-ID": String(start + 1)]))
         var rest = resumed.body.makeAsyncIterator()
+        _ = try await rest.next()
         #expect(String(decoding: try await rest.next() ?? Data(), as: UTF8.self).hasPrefix("id: \(start + 2)\n"))
 
         // Another scene, or an id from another hub: reload.
@@ -408,6 +412,7 @@ import Testing
         let foreign = try await phone.transport.stream(
             phone.call("GET", "/v1/events", extra: ["Last-Event-ID": "99999999"]))
         var reset = foreign.body.makeAsyncIterator()
+        _ = try await reset.next()
         #expect(String(decoding: try await reset.next() ?? Data(), as: UTF8.self).contains("event: reset\n"))
         let refused = try await phone.transport.stream(TransportRequest(method: "GET", path: "/v1/events"))
         #expect(refused.status == 401)
@@ -415,19 +420,16 @@ import Testing
 
     // MARK: Samples
 
-    @Test func samplesKeepTheTextRules() throws {
+    @Test func onlyTheReversedSamplesAreUnreadable() async throws {
+        let (hub, phone) = try await Phone.paired(.quiet)
+        let signed = try await phone.get("/v1/roster", as: RosterAnswer.self).roster
+        let roster = try Verifier.roster(signed, pinnedOwner: await hub.ownerKey, heldVersion: nil)
         for sample in SampleRequest.allCases {
-            let request = sample.request(now: Phone.start)
-            let explanation = request.prompt.explanation
-            let agentText = [explanation.what, explanation.why, request.requester.job, request.requester.harness]
-                .compactMap { $0 }
-            let lines = [request.title] + request.prompt.capabilities.map(\.text) + agentText
-            #expect(lines.allSatisfy(isPlainLine) == (sample != .reversedText), "\(sample)")
-            #expect((1...160).contains(explanation.what.unicodeScalars.count), "\(sample)")
-            #expect((1...400).contains(explanation.why.unicodeScalars.count), "\(sample)")
-            #expect(!request.prompt.risk.isEmpty)
-            let subject = try #require(request.subject)
-            #expect(subject.idleTtlMs <= subject.maxTtlMs)
+            let row = try await hub.addRequest(sample.request(now: Phone.start))
+            let checked = Verifier.request(try #require(row.signed), expectedID: row.id, roster: roster)
+            let isReversed = sample == .reversedText || sample == .reversedCapability
+            #expect(checked.isApprovable == !isReversed, "\(sample): \(checked.trust)")
+            #expect((checked.trust == .unverified(.unreadable)) == isReversed, "\(sample)")
         }
         let long = SampleRequest.restartService.request(now: Phone.start).prompt.explanation
         #expect(long.what.count > 140 && long.why.count > 360)

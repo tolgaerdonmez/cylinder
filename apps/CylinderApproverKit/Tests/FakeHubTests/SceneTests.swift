@@ -166,6 +166,29 @@ import Testing
         }
     }
 
+    @Test func hostile() async throws {
+        let (hub, phone) = try await Phone.paired(.hostile)
+        let roster = try Verifier.roster(
+            try await phone.get("/v1/roster", as: RosterAnswer.self).roster, pinnedOwner: await hub.ownerKey,
+            heldVersion: nil)
+        let rows = try await phone.pending()
+        let checked = try rows.map { row in
+            Verifier.request(try #require(row.signed), expectedID: row.id, roster: roster)
+        }
+        #expect(checked.map(\.isApprovable) == [true, true, true, false, false, false])
+        // Friendly words, an admin permission.
+        #expect(checked[0].request?.prompt.capabilities.first?.access == .admin)
+        // The row and the signed body disagree.
+        #expect(rows[2].tier == .word && checked[2].request?.tier == .strong)
+        #expect(rows[2].title != checked[2].request?.title)
+        // The unknown kind is signed well, and only that.
+        #expect(checked[3].request?.kind.rawValue == "config.change")
+        #expect(!checked[3].isSupported)
+        #expect(checked[4].trust == .unverified(.unreadable) && checked[5].trust == .unverified(.unreadable))
+        // Each can be denied.
+        for row in rows { #expect(try await phone.decide(row, "deny", with: phone.auth).refusal == "200", "\(row.title)") }
+    }
+
     @Test func newDevice() async throws {
         // Paired in this scene: the other device comes ten seconds later.
         let (hub, phone) = try await Phone.paired(.newDevice)
