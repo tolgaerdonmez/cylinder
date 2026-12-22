@@ -14,7 +14,7 @@ The `remote-approval` change gives cylinder signed requests, signed device decis
 - **A dangerous request looks and behaves differently from a harmless one**, driven only by the risk fields cylinder signs into the request: its own place and colour, the safe action as the default, and one extra deliberate step before Face ID.
 - **Honest behaviour without push**: live while the app is open, background refresh, a badge, a local notification, a widget with its age shown; every offline case has its own screen. The push registration code is in place and off until the hub offers push.
 - **A fake hub** in the package, so both apps are built and tested before `cy-hub` exists, and replaced by `cy-hub serve --dev` for the end-to-end check once it does.
-- **Command-line build, signing and install** for the Mac and the iPhone, in three signing modes chosen by a local, ignored file: ad hoc, a free personal team, a paid team (Developer ID and notarization on the Mac). No team identifier, organisation name or bundle prefix is committed.
+- **Command-line build, signing and install** for the Mac and the iPhone, in four signing modes chosen by a local, ignored file: ad hoc, a free personal team, development signing in a paid team, and release signing (Developer ID with notarization on the Mac, Ad Hoc distribution on iOS). Release signing is a separate, later step that nothing else waits for. No team identifier, organisation name or bundle prefix is committed.
 
 Nothing in the Rust crates changes. No existing behaviour changes.
 
@@ -41,5 +41,5 @@ None. `openspec/specs/` is still empty, and this change adds no requirement to a
 - CI: one new macOS job that runs `swift test` for the package and compiles the iOS targets without signing. No change to the Rust jobs.
 - Tools, never installed globally: Xcode 26 or newer with the iOS SDK; XcodeGen through `nix shell nixpkgs#xcodegen`.
 - Depends on the `remote-approval` change for `cy-hub`, `cy device pair|remove` and `crates/cylinder-approval/vectors/v1/`. Until those exist the apps build and test against the fake hub and provisional vectors.
-- Owner steps (each named in `implementation-plan.md`): sign in to Xcode once, pair each device once, allow notifications, and with a paid team the certificate, notarization login and APNs key his role there allows.
+- Owner steps (each named in `implementation-plan.md`): sign in to Xcode once, pair each device once, allow notifications, and in a paid team the registrations his role there allows; a Developer ID certificate is needed only for release signing.
 - Out of scope: the push sender and the notification service extension's release (the seam is built, the feature is off), Live Activities, an end-to-end envelope and a hosted relay, request kinds other than `grant`, an Apple Watch app, App Store distribution, Android.

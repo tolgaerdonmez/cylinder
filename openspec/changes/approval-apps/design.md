@@ -208,9 +208,11 @@ The approver is a separate app. Reasons: it holds approval keys, so it must be a
 - [The Mac is asleep or off the tailnet, so the phone sees nothing] → distinct screens; the Mac app's own tailnet check; requests stay pending on the box and can still be approved there.
 - [The owner ticks the lines without reading] → cannot be excluded. The step is short, different from the harmless path, and happens at most a few times a week.
 - [On an advisory box an approval is a convenience, not a guard] → labelled on the box and on each of its requests.
-- [Ad hoc Mac build: one Keychain prompt per update, and a same-user program can delete the key item] → nothing can be forged; the owner pairs again. Team mode removes both.
+- [Ad hoc Mac build: one Keychain prompt per update, and a same-user program can delete the key item] → nothing can be forged; the owner pairs again. Team mode removes both, with development signing alone.
+- [A development-signed iPhone build can be debugged from the paired Mac, where agents run] → fine for the first builds; the install script says so; the build to rely on is signed for Ad Hoc distribution in `release` mode, which needs no Developer ID certificate.
 - [Free personal team on iOS: the app stops after 7 days] → a reinstall keeps the keys; no push; stated in the install script's output.
 - [A team-signed binary carries the team's name] → builds are local; publishing binaries is a separate decision.
+- [The Developer ID certificate depends on another person in the team] → it is needed only for `release` mode on the Mac; a locally built, development-signed Mac app starts without Gatekeeper and already uses the data protection keychain.
 - [The simulator runtime is not installed] → compile-only checks and package tests run without it; screenshot and UI tests need either the download or the phone.
 - [Server-sent events or long waits through Tailscale Serve may be buffered or cut] → first check of the end-to-end task; the summary long-poll is the fallback transport for live updates.
 - [XcodeGen may lag behind a new Xcode project format] → the scaffold task proves it first; the fallback is a minimal committed project with folder references.

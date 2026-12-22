@@ -1,6 +1,6 @@
 # Tasks
 
-Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; group 6 follows 2 to 5; groups 8, 9 and 10 follow 6 and 7; group 12 needs the owner; group 13 needs the `remote-approval` core. Each group owns the directories named in implementation-plan.md - Build Steps and asks the owner of group 1 for changes to `Package.swift`, `project.yml`, `Config/` and `scripts/lib.sh`.
+Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; group 6 follows 2 to 5; groups 8, 9 and 10 follow 6 and 7; group 12 needs the owner; group 13 needs the `remote-approval` core; group 14 waits for a Developer ID certificate and nothing waits for it. Each group owns the directories named in implementation-plan.md - Build Steps and asks the owner of group 1 for changes to `Package.swift`, `project.yml`, `Config/` and `scripts/lib.sh`.
 
 ## 1. Scaffold and interface freeze
 
@@ -86,15 +86,15 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 
 ## 11. Build, signing and install
 
-- [ ] 11.1 Write `apps/scripts/mac-build.sh` for `adhoc`, `personal` and `team` (archive, export, notarize, staple, assess in team mode); verify `adhoc` yields an app and `team` without a local file stops with the message naming the example file
+- [ ] 11.1 Write `apps/scripts/mac-build.sh` for `adhoc`, `personal`, `team` (development signing) and `release` (Developer ID, notarize, staple, assess); verify `adhoc` yields an app, `team` without a local file stops with the message naming the example file, and `release` without a Developer ID certificate stops naming the certificate
 - [ ] 11.2 Write `apps/scripts/check-bundle.sh` (hardened runtime, forbidden entitlements, Info.plist rules) with a self-test; verify it fails on a debug build and passes on an ad hoc release build
-- [ ] 11.3 Write `apps/scripts/mac-install.sh` and `apps/scripts/ios-install.sh` (build for the paired device, install and start with `devicectl`, clear messages for a locked phone, missing trust or a missing Xcode account); verify the dry-run mode prints each step and each owner step
+- [ ] 11.3 Write `apps/scripts/mac-install.sh` and `apps/scripts/ios-install.sh` (build for the paired device, install and start with `devicectl`, clear messages for a locked phone, missing trust or a missing Xcode account, and the note that a development-signed build can be debugged from the paired Mac); verify the dry-run mode prints each step, each owner step and that note in `team` mode
 - [ ] 11.4 Write `apps/docs/signing.md` (modes, the role each step needs, moving to another team) and the README section of the repository; verify no team, organisation or tailnet name appears with `apps/scripts/check-identity.sh`
 
 ## 12. Device checks with the owner
 
-- [ ] 12.1 Install the ad hoc Mac app and pair it; verify a real Touch ID signature approves a fake-hub request and record in `manual-checks.md` whether notifications arrive
-- [ ] 12.2 Install the iOS app on the paired iPhone and pair it by QR code through Tailscale Serve; verify a Face ID approval and a deny reach the fake hub
+- [ ] 12.1 Build and install the Mac app in `team` mode (development signing; `adhoc` if the team is not set up) and pair it; verify a real Touch ID signature approves a fake-hub request, the key item is in the data protection keychain in `team` mode, and record in `manual-checks.md` whether notifications arrive
+- [ ] 12.2 Install the iOS app on the paired iPhone in `team` mode (`personal` if the team is not set up) and pair it by QR code through Tailscale Serve; verify a Face ID approval and a deny reach the fake hub
 - [ ] 12.3 Run the accessibility lines of `manual-checks.md` on the iPhone and the Mac (largest text, VoiceOver order, Reduce Motion, Reduce Transparency, Increase Contrast, dark mode); verify each is ticked or has a filed fix
 - [ ] 12.4 Run the offline lines (Tailscale off on the phone, Mac asleep, hub stopped, Mac off the tailnet); verify each shows its own screen
 - [ ] 12.5 Run the background long-poll spike against its pass mark; verify the result is recorded and the setting is removed if it failed
@@ -107,9 +107,15 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 - [ ] 13.3 Publish the dev hub with Tailscale Serve on a free port without replacing an entry; verify the event stream delivers within two seconds and a 300-second summary wait survives
 - [ ] 13.4 Pair through the real `cy device pair --json`; verify the six words agree on the Mac prompt, the Mac app and the phone
 
-## 14. Integration checks
+## 14. Release signing (later, blocks nothing)
 
-- [ ] 14.1 Run `apps/scripts/test.sh`, `check-appearance.sh` and `check-identity.sh`; verify all pass
-- [ ] 14.2 Run `apps/scripts/mac-build.sh adhoc` and `check-bundle.sh` on the result; verify a hardened app with no forbidden entitlement
-- [ ] 14.3 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`; verify they are unchanged by this change
-- [ ] 14.4 Run `openspec validate approval-apps --strict`; verify it reports the change as valid
+- [ ] 14.1 With a Developer ID certificate available, run `apps/scripts/mac-build.sh release`; verify `stapler validate` and the Gatekeeper assessment succeed and the app still opens paired
+- [ ] 14.2 Install the iOS app in `release` mode with an Ad Hoc distribution profile; verify the installed app carries no debugging entitlement and still opens paired
+- [ ] 14.3 Record in `apps/docs/signing.md` which certificate kind was used and who created it, without names or identifiers; verify `apps/scripts/check-identity.sh` passes
+
+## 15. Integration checks
+
+- [ ] 15.1 Run `apps/scripts/test.sh`, `check-appearance.sh` and `check-identity.sh`; verify all pass
+- [ ] 15.2 Run `apps/scripts/mac-build.sh adhoc` and `check-bundle.sh` on the result; verify a hardened app with no forbidden entitlement
+- [ ] 15.3 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`; verify they are unchanged by this change
+- [ ] 15.4 Run `openspec validate approval-apps --strict`; verify it reports the change as valid

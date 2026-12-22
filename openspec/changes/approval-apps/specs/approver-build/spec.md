@@ -24,8 +24,8 @@ The team identifier, organisation name, bundle identifier prefix, device identif
 - **WHEN** a signed build is requested and the local file is missing
 - **THEN** the script stops and names the example file to copy
 
-### Requirement: Three signing modes from the same source
-The build SHALL support `adhoc` (Mac only, no Apple account), `personal` (a free personal team) and `team` (a paid team: Developer ID on the Mac, development or distribution signing on iOS), chosen in the local file, with no source change between them. The running app SHALL choose its key storage from what its signature allows: the data protection keychain when the build has a keychain access group, otherwise a Keychain item that trusts only this build.
+### Requirement: Four signing modes from the same source
+The build SHALL support `adhoc` (Mac only, no Apple account), `personal` (a free personal team), `team` (development signing in a paid team, for the owner's own registered Mac and iPhone) and `release` (distribution signing in a paid team: Developer ID with notarization on the Mac, Ad Hoc distribution on iOS), chosen in the local file, with no source change between them. Nothing in `adhoc`, `personal` or `team` mode SHALL depend on a Developer ID certificate or on notarization. The running app SHALL choose its key storage from what its signature allows: the data protection keychain when the build has a keychain access group, otherwise a Keychain item that trusts only this build.
 
 #### Scenario: Ad hoc Mac build
 - **WHEN** the Mac app is built in `adhoc` mode and paired
@@ -35,12 +35,20 @@ The build SHALL support `adhoc` (Mac only, no Apple account), `personal` (a free
 - **WHEN** the Mac or iOS app is built in `team` mode and paired
 - **THEN** its keys are in the data protection keychain under the team's access group
 
+#### Scenario: No Developer ID certificate
+- **WHEN** the paid team has no Developer ID certificate and the Mac app is built in `team` mode
+- **THEN** the build, the install and the pairing succeed
+
 ### Requirement: Release builds are hardened
-A release Mac build SHALL be signed with the hardened runtime and SHALL carry no entitlement that allows debugging, loading unsigned libraries or loader environment variables. The build script SHALL verify this after signing and fail otherwise. The apps SHALL load no web content and SHALL read nothing that changes a decision screen or a pinned key from a file or a preferences domain.
+A Mac build of the release configuration SHALL be signed with the hardened runtime in every signing mode and SHALL carry no entitlement that allows debugging, loading unsigned libraries or loader environment variables. The build script SHALL verify this after signing and fail otherwise. An iOS build that carries the debugging entitlement (development signing) SHALL be reported as such by the install script. The apps SHALL load no web content and SHALL read nothing that changes a decision screen or a pinned key from a file or a preferences domain.
 
 #### Scenario: Debug entitlement present
-- **WHEN** a release build carries `get-task-allow`
+- **WHEN** a Mac build of the release configuration carries `get-task-allow`
 - **THEN** the build script fails and names the entitlement
+
+#### Scenario: Development-signed iPhone build
+- **WHEN** the iOS app is installed in `team` mode
+- **THEN** the install script says that this build can be debugged from the paired Mac and names `release` mode as the build to rely on
 
 ### Requirement: Install on the Mac and the iPhone from the command line
 The scripts SHALL install the Mac app and install and start the iOS app on a paired iPhone, and SHALL stop with a message naming the step whenever the owner must act (unlock the phone, trust the developer, sign in to Xcode, allow a profile).
@@ -49,11 +57,11 @@ The scripts SHALL install the Mac app and install and start the iOS app on a pai
 - **WHEN** the iPhone is locked during install
 - **THEN** the script exits non-zero and says to unlock the phone and run it again
 
-### Requirement: Notarized Mac builds in team mode
-In `team` mode the Mac build script SHALL notarize the app with the stored notarization profile, staple the ticket, and verify that Gatekeeper accepts the result.
+### Requirement: Notarized Mac builds in release mode
+In `release` mode the Mac build script SHALL sign with a Developer ID certificate, notarize the app with the stored notarization profile, staple the ticket, and verify that Gatekeeper accepts the result.
 
 #### Scenario: Notarization check
-- **WHEN** a `team` Mac build finishes
+- **WHEN** a `release` Mac build finishes
 - **THEN** `stapler validate` and the Gatekeeper assessment both succeed
 
 ### Requirement: Updates keep keys; a team change means pairing again

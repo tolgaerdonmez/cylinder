@@ -55,7 +55,7 @@ All agent times are for AI coding agents. What needs the owner is listed separat
   - Permanent `SecKey` items with application tags - works only in the data protection keychain, so the ad hoc Mac build would need a second design.
   - A file in Application Support - a blob in a file is usable by any program of the same user.
 - **Choice**: the single item. Backends behind `KeyStore`: `DataProtectionBackend` (`kSecUseDataProtectionKeychain`, the team's access group), `BuildTrustedBackend` (file-based keychain, access list naming only this build), `SoftwareBackend` (in memory or a test keychain file; debug and tests). `BackendChoice` picks at run time: debug build → software; the process has a `keychain-access-groups` entitlement → data protection; otherwise → build-trusted.
-- **Rationale**: `approver-kit` "Trust state lives only in the Keychain"; `approver-build` "Three signing modes from the same source"; one item makes wipe and replace atomic.
+- **Rationale**: `approver-kit` "Trust state lives only in the Keychain"; `approver-build` "Four signing modes from the same source"; one item makes wipe and replace atomic.
 
 ### D7: Presence
 
@@ -152,7 +152,7 @@ All agent times are for AI coding agents. What needs the owner is listed separat
   - `apps/Config/Base.xcconfig` with `#include? "../Signing.local.xcconfig"`; the local file is ignored and holds `APPROVER_SIGN_MODE`, `APPROVER_TEAM_ID`, `APPROVER_BUNDLE_PREFIX`, `APPROVER_DEVICE_ID`, `APPROVER_NOTARY_PROFILE`, `APPROVER_PUSH`. Bundle identifiers, the app group and the keychain group are derived from the prefix.
   - Environment variables - easy to leak into logs and CI.
   - Values in `project.yml` - committed.
-- **Choice**: the ignored xcconfig, with `Signing.example.xcconfig` committed. Without a local file the default prefix is `dev.cylinder.local` and builds are unsigned or ad hoc.
+- **Choice**: the ignored xcconfig, with `Signing.example.xcconfig` committed. `APPROVER_SIGN_MODE` is `adhoc`, `personal`, `team` (development signing in a paid team: an Apple Development certificate and development profiles that name the owner's Mac and iPhone) or `release` (Developer ID and notarization on the Mac, Ad Hoc distribution on iOS). Without a local file the default prefix is `dev.cylinder.local` and builds are unsigned or ad hoc. The release configuration sets `CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO` on the Mac so that a development-signed build carries no debugging entitlement.
 - **Rationale**: `approver-build` "Signing identity is local"; the owner's instruction to keep the team out of the repository.
 
 ### D19: Building and installing
@@ -191,7 +191,7 @@ apps/
   scripts/check-appearance.sh       glass allowlist, no custom bar backgrounds, deployment targets
   scripts/check-identity.sh         no team, profile or private word in committed files under apps/
   scripts/check-bundle.sh           Info.plist rules; hardened runtime and entitlements of a built app
-  scripts/mac-build.sh              adhoc | personal | team; notarizes and staples in team mode
+  scripts/mac-build.sh              adhoc | personal | team | release; notarizes and staples in release mode
   scripts/mac-install.sh            copies to /Applications, starts it
   scripts/ios-install.sh            builds for the paired iPhone, installs and starts it with devicectl
   scripts/fake-hub.sh               runs the fake hub on loopback with a scene
@@ -257,9 +257,10 @@ Each step is one work package with its own directory. Times are agent time per s
 | 2 | 2, 3, 4, 5, 7 (on fixtures), 11 | 6 | 60-90 min |
 | 3 | 6, then the rest of 7 | 1-2 | 75-100 min |
 | 4 | 8, 9, 10 | 3 | 60-80 min |
-| 5 | 12 (with the owner), 13 (when the core has landed), 14 | 1-2 | 60-90 min |
+| 5 | 12 (with the owner), 13 (when the core has landed), 15 | 1-2 | 60-90 min |
+| later | 14 (when a Developer ID certificate exists; nothing waits for it) | 1 | 30-45 min |
 
-Total: 11 to 15 hours of agent time, about 5 to 7 hours of wall time with up to six agents, before review rounds.
+Total: 11 to 15 hours of agent time, about 5 to 7 hours of wall time with up to six agents, before review rounds. Step 14 adds 30 to 45 minutes whenever it happens.
 
 1. **Scaffold and interface freeze** (35-45 min) - `apps/README.md`, `apps/project.yml`, `apps/Config/`, `apps/scripts/{lib,test,gen,check-identity}.sh`, `Package.swift`, one `API.swift` per module with the public protocols and model types the other modules compile against, `.gitignore`, the CI job. Done when `apps/scripts/test.sh` passes with empty implementations, `gen.sh` yields a project that compiles unsigned for macOS and iOS, and the XcodeGen fallback question is answered.
 2. **ApprovalProtocol** (45-60 min) - `Sources/ApprovalProtocol`, its tests, `Tests/Vectors/provisional`. Done when the vector, verification and agent-text tests pass.
@@ -271,10 +272,11 @@ Total: 11 to 15 hours of agent time, about 5 to 7 hours of wall time with up to 
 8. **iOS app** (60-80 min) - `apps/ApproverIOS`. Tabs, the bottom accessory, QR scanner, link handling, background refresh, badge, notifications, settings. Done when it compiles unsigned for a device, `check-bundle.sh` passes on its plist, and it runs against the fake hub on the phone or a simulator.
 9. **Mac app** (60-80 min) - `apps/ApproverMac`. Menu bar item, panel, window with Activity, Grants, Devices and Settings, running `cy device pair|remove`, notifications, start at login, the tailnet self-check. Done when an ad hoc build pairs with the fake hub through a link and approves a request with software keys in a debug build.
 10. **Widget and push seam** (40-55 min) - `apps/ApproverWidget`, `apps/ApproverNotificationService`, the push parts of `ApproverCore` tests. Done when the widget compiles and its entry tests pass, and the push tests show no call while the hub reports `push: false`.
-11. **Build, signing and install scripts, documents** (45-60 min) - `apps/scripts/{mac-build,mac-install,ios-install,check-bundle}.sh`, `apps/docs/`, `apps/README.md`, the repository README section. Done when an ad hoc Mac build passes `check-bundle.sh`, and the scripts stop with a clear message at each owner step.
-12. **Device checks with the owner** (30-45 min, plus about 30 min of his time) - `apps/docs/manual-checks.md` filled in. A real Touch ID and Face ID signature, notifications from the ad hoc and the signed Mac app, pairing by QR code, the accessibility checks, the background long-poll spike, an update that keeps the pairing.
+11. **Build, signing and install scripts, documents** (45-60 min) - `apps/scripts/{mac-build,mac-install,ios-install,check-bundle}.sh`, `apps/docs/`, `apps/README.md`, the repository README section. The `release` mode is written and checked up to the point where the certificate is asked for. Done when an ad hoc Mac build passes `check-bundle.sh`, and the scripts stop with a clear message at each owner step.
+12. **Device checks with the owner** (30-45 min, plus about 30 min of his time) - `apps/docs/manual-checks.md` filled in. Built in `team` mode (development signing) when the paid team is set up in Xcode, otherwise `adhoc` on the Mac and `personal` on the iPhone. A real Touch ID and Face ID signature, notifications from the Mac app, pairing by QR code, the accessibility checks, the background long-poll spike, an update that keeps the pairing.
 13. **End to end against the real hub** (45-60 min) - no new source directory; fixes land in the owning module. Run both apps against `cy-hub serve --dev` with `cy-hub dev box`, through Tailscale Serve for the phone; switch `VectorTests` to `crates/cylinder-approval/vectors/v1/` and delete the provisional vectors; check the event stream and a 300-second wait through Serve.
-14. **Integration checks** (15-20 min) - the Verification section below.
+14. **Release signing, later and separate** (30-45 min, plus the owner's part) - no new source. On the Mac: `mac-build.sh release` with a Developer ID certificate, notarization, stapling, Gatekeeper check; pair again only if the keychain group changed (it does not when the team and prefix stay the same). On the iPhone: `ios-install.sh` in `release` mode with an Ad Hoc distribution profile, so the installed build cannot be debugged. Nothing else in this plan waits for this step.
+15. **Integration checks** (15-20 min) - the Verification section below.
 
 ### Owner steps
 
@@ -285,15 +287,17 @@ Total: 11 to 15 hours of agent time, about 5 to 7 hours of wall time with up to 
 | Unlock the iPhone and keep it connected during install; trust the developer profile on the phone (personal team only) | each install | none |
 | Allow notifications, the camera (QR code) and Face ID on first use | first start | none |
 | Pair each device: compare six words, confirm with Touch ID on the Mac | once per device and per team | the owner key on the Mac |
-| Register the iPhone in the team | team mode, once | Add devices: Account Holder, Admin, App Manager or Developer |
+| Register the iPhone and the Mac in the team | team mode, once | Add devices: Account Holder, Admin, App Manager or Developer |
 | App IDs for the Mac app, the iOS app, the widget and the app group | team mode, once | Register App IDs: the same four roles (a Developer needs access to Certificates, Identifiers & Profiles) |
-| Development certificate and profiles for the iPhone (installs last a year) | team mode | the same four roles |
-| Developer ID Application certificate | team mode, Mac | Account Holder creates it; an Admin can use the cloud-managed kind; other roles only when given access to it |
-| Developer ID provisioning profile (needed for the data protection keychain and for push on the Mac) | team mode, Mac | Create distribution profiles: Account Holder, Admin or App Manager |
-| Notarization login stored with `notarytool store-credentials` | team mode, Mac, once | Notarize software: Account Holder, Admin, App Manager or Developer; an app-specific password for his own Apple account |
+| Development certificate and development profiles for the Mac and the iPhone (valid a year) | team mode | the same four roles |
+| Distribution certificate and an Ad Hoc profile for the iPhone | release mode, iOS | Account Holder, Admin or App Manager |
+| Developer ID Application certificate | release mode, Mac | the Account Holder creates it; Apple's roles table also lists a cloud-managed kind that an Admin can create, worth trying first |
+| Developer ID provisioning profile | release mode, Mac | Create distribution profiles: Account Holder, Admin or App Manager |
+| Notarization login stored with `notarytool store-credentials` | release mode, Mac, once | Notarize software: Account Holder, Admin, App Manager or Developer; an app-specific password for his own Apple account |
 | APNs key | when push is built, not in this change | Create keys: Account Holder, Admin or App Manager |
 | Download an iOS simulator runtime | optional | none; a large download |
 
+The owner is an Admin of the paid team, so every line except the classic Developer ID certificate is within his own role. `team` mode needs none of the release lines: a development-signed Mac app built on the Mac that runs it starts without Gatekeeper, uses the data protection keychain and keeps its keys across updates.
 Nothing is created at Apple by this change's agents, and the paid team's signing identity is not used in any automated test.
 
 ### Moving to another team
@@ -395,10 +399,11 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 |---|---|
 | Fresh clone | the CI job runs `apps/scripts/test.sh` |
 | Identity committed by mistake; No local file | `apps/scripts/check-identity.sh` self-test; `mac-build.sh team` without the file |
-| Ad hoc Mac build; Team build | Manual (step 12): `security` shows where the item is |
+| Ad hoc Mac build; Team build; No Developer ID certificate | Manual (step 12): `security` shows where the item is; the `team` build is made before any Developer ID certificate exists |
 | Debug entitlement present | `apps/scripts/check-bundle.sh` self-test on a debug build |
+| Development-signed iPhone build | `apps/scripts/ios-install.sh --dry-run` self-test on the message; Manual (step 12) |
 | iPhone locked | Manual (step 12) |
-| Notarization check | Manual in team mode, by `mac-build.sh team` itself |
+| Notarization check | Manual in step 14, by `mac-build.sh release` itself |
 | Move to another team | Manual when it happens; rehearsed by moving from `adhoc` or `personal` to `team` |
 
 ## Verification
