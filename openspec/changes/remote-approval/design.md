@@ -92,7 +92,19 @@ Answer (not signed; everything in it that matters is signed by someone else):
   "time": 1797175400100 }
 ```
 
-The box applies the answer in this order: roster, decisions, commands, then records what was acknowledged. `roster` is `null` when the hub has nothing newer. Other box calls: `PUT /v1/box/roster` (a signed roster; needs no other authentication because the roster proves itself), and for pairing `PUT /v1/box/pairings/{id}`, `GET /v1/box/pairings/{id}?wait=25`, `POST /v1/box/pairings/{id}/reject` (each a box-signed body like sync).
+The box applies the answer in this order: roster, decisions, commands, then records what was acknowledged. `roster` is `null` when the hub has nothing newer. Other box calls: `PUT /v1/box/roster` (a signed roster; needs no other authentication because the roster proves itself), and one call for pairing.
+
+`POST /v1/box/pairings/{id}` with a body signed by the box key, domain `cylinder-hub-box-pairing/1`, under the same rules for box, time and nonce as sync:
+
+```json
+{ "v": 1, "box": "mac", "time": 1797175400000, "nonce": "…32 hex…", "pairing": "pr_…",
+  "action": "open", "expires_at": 1797176000000, "wait_s": null, "reason": null }
+```
+
+- `action`: `open` (needs `expires_at`, at most ten minutes ahead), `poll` (needs `wait_s`, 0 to 25) or `reject` (needs `reason`: `declined`, `mac`, `signature`, `presence` or `cancelled`). A field that does not belong to the action is `null`; anything else is `invalid`. `pairing` must equal the id in the path.
+- Answer: `{ "state": "open", "claim": null, "time": 1797175400100 }`. `state` is `open`, `claimed`, `confirmed`, `rejected` or `expired`; `claim` is the device's claim exactly as it arrived, once there is one. A poll returns as soon as the state is not `open`, else when `wait_s` runs out.
+- Only the box that opened a pairing may poll or reject it (`not_found` for others). Opening an id twice is `already_decided`. The hub never sees the secret: it is not in the body, and `cy` checks the claim.
+- There is no confirm action. The hub sets `confirmed` when it accepts a roster that lists the claimed auth and decide keys.
 
 On a `cy-priv` box the privileged side offers two operations, "build a sync body" and "take a sync answer", and the unprivileged `cy` carries. A job gets a body with only its own child requests; orchestrators and the sync service get the full one. The privileged process never opens a network connection for this feature and never waits.
 
