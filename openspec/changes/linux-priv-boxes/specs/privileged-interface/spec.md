@@ -47,7 +47,7 @@ Request fields SHALL be typed values that are never used as filesystem paths; a 
 - **THEN** it is refused with `priv.role`
 
 ### Requirement: Job operations
-`mint`, `decrypt` and `pushed` SHALL need the grant's lease, whose sha256 must match the grant's recorded lease hash, and SHALL act only on that grant; `end` SHALL need an orchestrator or the grant's own lease.
+`mint` and `pushed` SHALL need the grant's lease, whose sha256 must match the grant's recorded lease hash, and SHALL act only on that grant; `end` SHALL need an orchestrator or the grant's own lease.
 
 #### Scenario: Wrong lease
 - **WHEN** `mint` names a live grant with another grant's lease

@@ -1636,12 +1636,8 @@ fn a_once_grant_mints_nothing_before_its_run() {
     let (lease, token) = (b.lease(&once), mint(&b, &once, "acme/lib"));
     let through_the_job = mint(&b, &mine, "acme/lib");
     let run = json!({ "op": "run", "grant": once, "lease": lease });
-    let secrets = json!({
-        "op": "decrypt", "grant": once, "lease": lease, "project": "acme/lib",
-    });
     // Before: not with the lease alone, nor with the environment, nor with the lock.
     refused(&b, &token, "grant.once.not_running");
-    refused(&b, &secrets, "grant.once.not_running");
     assert_eq!(b.call(&run).0, 0);
     refused(&b, &token, "grant.once.not_running");
     let held = hold(&b, &once);
@@ -1658,7 +1654,6 @@ fn a_once_grant_mints_nothing_before_its_run() {
     // After, with a token in the cache: first a dead wrapper, then the end.
     drop(held);
     refused(&b, &token, "grant.once.not_running");
-    refused(&b, &secrets, "grant.once.not_running");
     assert_eq!(b.call(&json!({ "op": "gc" })).0, 0);
     let (code, v) = b.call(&token);
     assert_eq!((code, &v["ok"]), (1, &json!(false)), "{v}");
@@ -1775,4 +1770,23 @@ fn the_owner_need_not_be_an_orchestrator() {
     assert_eq!(v["data"]["reason"], "no terminal", "{v}");
     b.write_passwd(&[("agentw", uid())]);
     assert_eq!(b.call(&ask).1["error"]["code"], "priv.role");
+}
+
+/// Secrets do not go through `cy-priv` yet, so it has no operation that hands them out.
+#[test]
+fn there_is_no_operation_that_reads_secrets() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let g = grant(&b, "w1");
+    let (code, v) = b.call(&json!({
+        "op": "decrypt", "grant": g, "lease": lease(&b, &g), "project": "acme/app",
+    }));
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (2, &json!("priv.bad_request")),
+        "{v}"
+    );
 }

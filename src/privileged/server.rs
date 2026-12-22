@@ -27,7 +27,6 @@ use crate::grant::{self, Caller, Choice, Grant, NewGrant, Via, approve, partial,
 use crate::host::Host;
 use crate::kernel::Requester;
 use crate::output::{self, CyError, CyResult, EXIT_USAGE, Outcome, Report};
-use crate::project::ProjectId;
 use crate::redact;
 use crate::secrets::identity;
 
@@ -429,14 +428,6 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
                 format!("{n} push(es) recorded"),
             )))
         }
-        Op::Decrypt {
-            grant: id,
-            lease,
-            project,
-        } => {
-            let grant = leased(app, &id, &lease)?;
-            decrypt(app, &grant, &project).await
-        }
         Op::Approve {
             grant: id,
             reason,
@@ -620,43 +611,6 @@ async fn mint(app: &App, leased: &Grant, owner: &str, repo: Option<&str>) -> CyR
         "username": entry.username,
         "expires_at": entry.expires_at,
         "kind": entry.kind,
-    })))
-}
-
-async fn decrypt(app: &App, grant: &Grant, project: &str) -> CyResult<Reply> {
-    let journal = app.journal()?;
-    grant::live(&journal, grant, app.clock.now_ms())?;
-    scope::may_mint(app, grant)?;
-    let project = ProjectId::parse(project)
-        .map_err(|e| CyError::new("priv.bad_request", e).exit(EXIT_USAGE))?;
-    let host = Host::start(app).await?;
-    let read = match host.secrets() {
-        Some(secrets) => secrets
-            .read(&project, &grant.request.parsed())
-            .await
-            .map_err(|e| CyError::new("secret.read", e)),
-        None => Err(CyError::new(
-            "secret.unavailable",
-            "no plugin provides `secrets`",
-        )),
-    };
-    host.stop().await;
-    let set = read?;
-    let mut values = serde_json::Map::new();
-    for name in set.names() {
-        let Some((file, key)) = name.rsplit_once('/') else {
-            continue;
-        };
-        if let Some(value) = set.get(file, key) {
-            values.insert(name.clone(), Value::String(value.expose().to_owned()));
-        }
-    }
-    Ok(Reply::Exact(json!({
-        "project": set.project.to_string(),
-        "commit": set.commit,
-        "stale": set.stale,
-        "serial": set.serial,
-        "values": values,
     })))
 }
 
