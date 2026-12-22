@@ -1512,31 +1512,83 @@ fn spec(app: &App, grant: &Grant) -> CyResult<Spec> {
     })
 }
 
-fn fail(journal: &Journal, id: &str, error: &CyError) -> CyResult<()> {
-    journal.store().write(|tx| {
+/// Why a grant was not issued, and whether something it was given is still there.
+struct NotIssued {
+    error: CyError,
+    left: bool,
+}
+
+impl<E: Into<CyError>> From<E> for NotIssued {
+    /// Nothing was given out.
+    fn from(error: E) -> Self {
+        Self {
+            error: error.into(),
+            left: false,
+        }
+    }
+}
+
+/// Undoes what `fiber` holds after `error`.
+async fn undo(journal: &Journal, cause: &Cause, fiber: &str, error: CyError) -> NotIssued {
+    let done = journal.dispose_fiber(cause, fiber).await;
+    NotIssued {
+        error,
+        left: !done.is_ok_and(|report| report.complete),
+    }
+}
+
+/// Records that `grant` was not issued. An approval someone gave is still good until its deadline
+/// when nothing was given out under it, so the grant stays `approved`; what policy allowed at
+/// once is asked for again just as easily, and fails.
+fn not_issued(journal: &Journal, grant: &Grant, why: NotIssued) -> CyResult<CyError> {
+    let NotIssued { mut error, left } = why;
+    let retry = !left
+        && grant
+            .decided_by
+            .as_deref()
+            .is_some_and(|by| by != DecidedBy::Policy.as_str());
+    let (state, action) = if retry {
+        (State::Approved, "grant.issue_failed")
+    } else {
+        (State::Failed, "grant.failed")
+    };
+    let kept = journal.store().write(|tx| {
         // A grant that was ended or expired meanwhile keeps that state.
-        tx.conn().execute(
-            "UPDATE grants SET state = 'failed', error = ?1 WHERE id = ?2 AND state = 'approved'",
-            params![error.message, id],
+        let n = tx.conn().execute(
+            "UPDATE grants SET state = ?3, error = ?1 WHERE id = ?2 AND state = 'approved'",
+            params![error.message, grant.id, state.as_str()],
         )?;
-        tx.audit(
-            &Cause::new(KERNEL),
-            "grant.failed",
-            id,
-            &json!({ "code": error.code, "error": error.message }),
-        )
+        if n == 1 {
+            tx.audit(
+                &Cause::new(KERNEL),
+                action,
+                &grant.id,
+                &json!({ "code": error.code, "error": error.message }),
+            )?;
+        }
+        Ok(n == 1)
     })?;
-    Ok(())
+    if kept && retry {
+        let until = grant
+            .approved_until
+            .map_or_else(String::new, |t| format!(" until {}", rfc3339(t)));
+        let again = format!(
+            "the approval still counts{until}: try again with `cy grant resume {}`",
+            grant.id
+        );
+        error.hint = Some(match error.hint {
+            Some(hint) => format!("{hint}; {again}"),
+            None => again,
+        });
+    }
+    Ok(error)
 }
 
 async fn issue(app: &App, host: &Host, grant: Grant) -> CyResult<Grant> {
     let journal = host.journal()?;
     match issue_inner(app, host, &grant).await {
         Ok(()) => get(&journal, &grant.id),
-        Err(e) => {
-            fail(&journal, &grant.id, &e)?;
-            Err(e)
-        }
+        Err(why) => Err(not_issued(&journal, &grant, why)?),
     }
 }
 
@@ -1573,7 +1625,7 @@ async fn installations(
     Ok(found)
 }
 
-async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
+async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> Result<(), NotIssued> {
     let cause = Cause::new(KERNEL);
     let spec = spec(app, grant)?;
     let installations = installations(host, grant, &cause)
@@ -1610,8 +1662,7 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
         created.map(|_| ())
     })();
     if let Err(e) = built {
-        let _ = journal.dispose_fiber(&cause, &fiber).await;
-        return Err(e);
+        return Err(undo(journal, &cause, &fiber, e).await);
     }
     let mut request = grant.request.clone();
     request.installations = installations;
@@ -1649,11 +1700,11 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
             )
         })
         .map_err(|e| CyError::new("grant.issue", e.to_string()));
-    if activated.is_err() {
+    match activated {
+        Ok(()) => Ok(()),
         // Withdrawn or expired meanwhile: leave no workspace behind.
-        let _ = journal.dispose_fiber(&cause, &fiber).await;
+        Err(e) => Err(undo(journal, &cause, &fiber, e).await),
     }
-    activated
 }
 
 /// Whether an active grant is alive at `now`: its fiber is active and not past its expiry.

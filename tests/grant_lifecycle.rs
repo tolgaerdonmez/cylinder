@@ -80,3 +80,58 @@ fn a_grant_whose_token_was_not_revoked_is_not_reported_as_ended() {
     );
     assert_eq!(revoked(&env), 1);
 }
+
+const WORD: &str = "[[rule]]\ncapability = \"github:*#*\"\nverdict = \"word\"\n";
+
+/// Issuing fails once: the App's installation is not visible. Nothing was given out.
+#[test]
+fn an_approval_survives_an_error_while_issuing() {
+    let env = Env::new();
+    std::fs::write(env.config.join("policy.toml"), WORD).unwrap();
+    let g = id(&env.grant(&["w1", "--repo", "acme/app"], 3));
+    env.json(&["approve", &g, "--reason", "fine"]);
+    let installations = std::mem::take(&mut env.fake.state().installations);
+    let (code, v, out) = env.json(&["grant", "resume", &g]);
+    assert_ne!(code, Some(0));
+    let hint = v["error"]["hint"].as_str().unwrap();
+    assert!(
+        hint.contains(&format!("cy grant resume {g}")),
+        "{}",
+        show(&out)
+    );
+    let (_, v, _) = env.json(&["grant", "show", &g]);
+    assert_eq!(v["state"], "approved");
+    assert!(v["error"].is_string(), "{v}");
+    env.fake.state().installations = installations;
+    let (code, v, out) = env.json(&["grant", "resume", &g]);
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert_eq!(v["state"], "active");
+    assert!(v["error"].is_null(), "{v}");
+}
+
+/// The approval is good until its deadline and no longer, and only when someone gave it.
+#[test]
+fn a_failed_issue_does_not_prolong_anything() {
+    let env = Env::new();
+    std::fs::write(env.config.join("policy.toml"), WORD).unwrap();
+    let g = id(&env.grant(&["w1", "--repo", "acme/app"], 3));
+    env.json(&["approve", &g, "--reason", "fine"]);
+    let installations = std::mem::take(&mut env.fake.state().installations);
+    env.json(&["grant", "resume", &g]);
+    let db = rusqlite::Connection::open(env.state.join("cylinder.db")).unwrap();
+    db.execute("UPDATE grants SET approved_until = 1 WHERE id = ?1", [&g])
+        .unwrap();
+    env.fake.state().installations = installations.clone();
+    let (_, v, _) = env.json(&["grant", "resume", &g]);
+    assert_eq!(v["error"]["code"], "grant.expired", "{v}");
+    std::fs::remove_file(env.config.join("policy.toml")).unwrap();
+    env.fake.state().installations.clear();
+    let (code, _, _) = env.json(&["grant", "auto", "--repo", "acme/app"]);
+    assert_ne!(code, Some(0));
+    let state: String = db
+        .query_row("SELECT state FROM grants WHERE subject = 'auto'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(state, "failed", "policy gives it again at once");
+}
