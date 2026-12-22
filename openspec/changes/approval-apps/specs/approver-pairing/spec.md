@@ -73,7 +73,7 @@ When a roster that adds or removes an approver device is accepted, each app SHAL
 
 #### Scenario: New device
 - **WHEN** a newer roster lists a device the app has not seen
-- **THEN** the app shows "New approver device: <name>" on Now and posts one notification
+- **THEN** the app shows "New approver device: <name>" on its first screen and posts one notification
 
 ### Requirement: A removed device forgets its keys when the owner agrees
 On `device_revoked` the app SHALL stop following the hub, disable every action, say that the hub reports this device as removed, and ask the owner; it SHALL delete its keys and pairing record only when the owner agrees, and SHALL offer to look again. When a newer roster that verifies under the pinned owner key does not list the device, the app SHALL delete the same data without asking.

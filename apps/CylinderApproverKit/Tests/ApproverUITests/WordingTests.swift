@@ -1,0 +1,117 @@
+import ApprovalProtocol
+import ApproverCore
+import Foundation
+import HubClient
+import Testing
+
+@testable import ApproverUI
+
+@Suite struct WordingTests {
+    private let fixtures = Fixtures.fixed
+    private var now: Date { fixtures.now }
+
+    @Test func times() {
+        func left(_ seconds: Double) -> String { Wording.timeLeft(until: now.addingTimeInterval(seconds), now: now) }
+        #expect(left(52 * 60) == "52 min left" && left(40) == "40 s left" && left(3 * 3600 + 60) == "3 h left")
+        #expect(left(3599) == "1 h left" || left(3599) == "0 h left")
+        #expect(left(5 * 86_400) == "5 days left" && left(0) == "Ended" && left(-5) == "Ended")
+        #expect(Wording.ago(now.addingTimeInterval(-10), now: now) == "just now")
+        #expect(Wording.ago(now.addingTimeInterval(-240), now: now) == "4 min ago")
+        #expect(Wording.span(.seconds(3600)) == "1 hour" && Wording.span(.seconds(7 * 86_400)) == "7 days")
+        #expect(Wording.span(.seconds(300)) == "5 minutes" && Wording.span(.seconds(24 * 3600)) == "24 hours")
+    }
+
+    @Test func theLifetime() {
+        func grant(idle: Int64, most: Int64) -> GrantSubject {
+            GrantSubject(
+                grant: "g_1", profile: nil, repos: [], mode: "user", idleTtlMs: idle * 3_600_000,
+                maxTtlMs: most * 3_600_000)
+        }
+        #expect(
+            Wording.lifetime(grant(idle: 1, most: 8), shortenedTo: nil) == "Ends 1 hour after last use, 8 hours at most")
+        #expect(Wording.lifetime(grant(idle: 24, most: 2), shortenedTo: nil) == "Ends after 2 hours")
+        #expect(Wording.lifetime(grant(idle: 1, most: 8), shortenedTo: .seconds(3600)) == "Ends after 1 hour")
+    }
+
+    /// Every state of design.md says something, and no two of one kind say the same.
+    @Test func everyStateHasItsOwnWords() {
+        func titles(_ messages: [Message?]) -> [String] { messages.compactMap { $0.map { "\($0.title) \($0.lines)" } } }
+        let outcomes = fixtures.allDecisionPhases.map { Wording.outcome($0.phase, box: "devbox", now: now) }
+        #expect(outcomes.count { $0 == nil } == 4)  // Loading, open, and the two that are on their way.
+        for messages in [
+            titles(outcomes), titles(fixtures.allHubProblems.map { Wording.problem($0.problem, now: now) }),
+            titles(fixtures.allDecisionNotices.map { Wording.notice($0.notice) }),
+            titles(fixtures.allGrantEndings.map { Wording.ending($0.ending, box: "devbox", now: now) }),
+            titles(fixtures.allUnpairedReasons.map { Wording.unpaired($0.reason) }),
+            titles(
+                fixtures.allPairingPhases.map { phase in
+                    if case .failed(let failure) = phase.phase { Wording.pairing(failure, now: now) } else { nil }
+                }),
+        ] {
+            #expect(!messages.isEmpty && Set(messages).count == messages.count)
+        }
+    }
+
+    /// "Approved" here only for this device's own signature; anything else names who it was.
+    @Test func whoDecided() {
+        let elsewhere = Wording.outcome(
+            .decidedElsewhere(fixtures.approvedElsewhere, answerDropped: false), box: "devbox", now: now)
+        #expect(elsewhere?.title == "Already decided" && elsewhere?.lines.first?.hasPrefix("Approved on mac") == true)
+        #expect(elsewhere?.lines.last == "Nothing was sent from this device.")
+        let dropped = Wording.outcome(
+            .decidedElsewhere(fixtures.deniedAtTerminal, answerDropped: true), box: "devbox", now: now)
+        #expect(dropped?.lines.last == "Your answer came later and did not count.")
+    }
+
+    @Test func theRequesterIsSeenOrNot() throws {
+        let strong = try #require(fixtures.strongRequest.content)
+        #expect(
+            Wording.observed(strong.requester, on: "devbox")
+                == "devbox saw: user worker, known by its lease · already holds g_7c1e")
+        let advisory = try #require(fixtures.advisoryRequest.content)
+        #expect(Wording.observed(advisory.requester, on: "mac") == "mac could not see who asks")
+        // Known only by what the caller says about itself.
+        let claimed = try #require(fixtures.hostileTextRequest.content)
+        #expect(Wording.observed(claimed.requester, on: "devbox").hasSuffix("by its own word only"))
+    }
+
+    @Test func aNameInACommandIsOneWord() {
+        #expect(Wording.shellWord("phone") == "phone")
+        #expect(Wording.shellWord("old phone") == "'old phone'")
+        #expect(Wording.shellWord("x; rm -rf ~") == "'x; rm -rf ~'")
+        #expect(Wording.shellWord("it's $(id)") == "'it'\\''s $(id)'")
+        #expect(Wording.shellWord("--all") == "'--all'" && Wording.shellWord("") == "''")
+    }
+
+    @Test func boxesUnderTheTitle() {
+        let boxes = fixtures.boxes
+        #expect(Wording.boxes([boxes[0], boxes[2]], now: now).text == "devbox and mac connected · just now")
+        let silent = Wording.boxes(boxes, now: now)
+        #expect(silent.text == "harbor is silent, last seen 3 days ago" && !silent.isGood)
+    }
+}
+
+/// WCAG 2: 4.5 to 1 for text, 7 to 1 with more contrast; 3 to 1 for symbols.
+@Suite struct ToneTests {
+    private func luminance(_ colour: Tone.RGB) -> Double {
+        func linear(_ part: Double) -> Double { part <= 0.04045 ? part / 12.92 : pow((part + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear(colour.red) + 0.7152 * linear(colour.green) + 0.0722 * linear(colour.blue)
+    }
+    private func contrast(_ a: Tone.RGB, _ b: Tone.RGB) -> Double {
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    @Test(arguments: [false, true], [false, true]) func textCanBeRead(dark: Bool, moreContrast: Bool) {
+        func rgb(_ tone: Tone) -> Tone.RGB { tone.rgb(dark: dark, moreContrast: moreContrast) }
+        // The Mac's dark window is not black.
+        let background = Tone.RGB(dark ? 0x1E1E1E : 0xFFFFFF)
+        let text = moreContrast ? 7.0 : 4.5
+        #expect(contrast(rgb(.dangerFill), Tone.RGB(0xFFFFFF)) >= text)
+        for (tone, tint) in [(Tone.danger, Tone.dangerTint), (.word, .wordTint), (.caution, .cautionTint)] {
+            #expect(contrast(rgb(tone), background) >= text, "\(tone)")
+            #expect(contrast(rgb(tone), rgb(tint)) >= text, "\(tone) on its tint")
+        }
+        #expect(contrast(rgb(.good), background) >= 3)
+    }
+}

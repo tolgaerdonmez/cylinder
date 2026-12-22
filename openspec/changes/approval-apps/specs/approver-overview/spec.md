@@ -6,12 +6,8 @@ What the apps show when nothing waits for the owner, which is nearly always: wha
 
 ## ADDED Requirements
 
-### Requirement: "Now" is shown first
-Each app SHALL open on one view, "Now", that shows in this order: the requests that need the owner, the active grants that were approved by a person, and one line summarising today. With nothing pending it SHALL say so in one row with the time the owner was last asked. An app opened normally SHALL NOT open a request by itself; an app opened by `cylinder-approver://request/<id>` SHALL open that request.
-
-#### Scenario: Quiet day
-- **WHEN** no request is pending
-- **THEN** Now shows "Nothing needs you", the running grants and today's line, and no empty list
+### Requirement: Requests are shown first
+Each app SHALL open on one view, "Requests", that shows in this order: the requests that wait for the owner, what the agents hold now, on the iPhone the earlier requests, and one line summarising today. An app opened normally SHALL NOT open a request by itself; an app opened by `cylinder-approver://request/<id>` SHALL open that request.
 
 #### Scenario: Opened from a link
 - **WHEN** the app is opened by `cylinder-approver://request/ar_1`
@@ -19,7 +15,25 @@ Each app SHALL open on one view, "Now", that shows in this order: the requests t
 
 #### Scenario: One request pending
 - **WHEN** the app is opened normally and exactly one request is pending
-- **THEN** Now is shown with that request in its list, not the request screen
+- **THEN** the view is shown with that request in its list, not the request screen
+
+### Requirement: A quiet day says what the agents hold
+With nothing pending the first view SHALL say so with the time the owner was last asked, and SHALL list the grants a person approved in cylinder's plain words; with something pending the grants SHALL be one line.
+
+#### Scenario: Quiet day
+- **WHEN** no request is pending
+- **THEN** the view shows "Nothing is waiting for you", the grants the owner approved, the number of automatic ones and today's line, and no empty list
+
+#### Scenario: Quiet, and the hub does not answer
+- **WHEN** nothing was pending at the last contact and the hub is unreachable
+- **THEN** the view says that nothing was waiting, with the age of that content, and does not claim that nothing waits now
+
+### Requirement: Earlier requests are for reading
+The apps SHALL keep the last requests that are over, with who decided and the note, and SHALL offer no decision on them. Loading them SHALL NOT delay, change or empty the list of waiting requests.
+
+#### Scenario: The earlier requests cannot be loaded
+- **WHEN** the call for the earlier requests fails or takes long
+- **THEN** the waiting requests are shown as usual
 
 ### Requirement: Activity folds routine events
 The activity view SHALL by default show each `attention` and `notable` event on its own line and `routine` events only as the hub's rollups, one line per box and hour, each of which opens to its events. It SHALL offer the filters "Asked you" (`attention`) and "Everything" (`routine`), a box filter, and a header with the counts of the hub's daily statistics.
@@ -40,7 +54,7 @@ The activity and grant views SHALL state that their content is reported by the h
 - **THEN** a note names the hub as the source and says the list is not signed
 
 ### Requirement: Active grants are grouped by how they were approved
-The grants view SHALL list `strong` grants, then `word` grants, each with the agent's explanation when there is one, cylinder's plain words for each capability, job, box, who approved it, idle expiry and hard expiry, and SHALL fold `auto` grants into one line per profile that opens to the list.
+The grants view SHALL list `strong` grants, then `word` grants, each with cylinder's plain words for what it allows, job, box, who approved it and when it ends, and on its own page every capability, idle and hard expiry and the agent's explanation when there is one, marked as reported by the hub; and SHALL fold `auto` grants into one line per profile that opens to the list.
 
 #### Scenario: Thirty-one read-only grants
 - **WHEN** 31 automatic grants of one profile are active

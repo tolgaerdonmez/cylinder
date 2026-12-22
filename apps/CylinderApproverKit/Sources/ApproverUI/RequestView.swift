@@ -59,6 +59,7 @@ struct RequestPage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.approverClock) private var clock
     @Environment(\.panelHeight) private var panelHeight
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var plan: RequestPlan { RequestPlan(decision.request, decision.phase) }
 
@@ -80,11 +81,12 @@ struct RequestPage: View {
             }
             .onChange(of: decision.notice) {
                 if let notice = decision.notice {
+                    if typeSize.isAccessibilitySize { scroll.scrollTo(edge: .top) }
                     AccessibilityNotification.Announcement(Wording.notice(notice).title).post()
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: decision.phase)
-            .animation(.easeInOut(duration: 0.2), value: decision.notice)
+            .calmChange(of: decision.phase)
+            .calmChange(of: decision.notice)
             .sheet(isPresented: $showsSigned) {
                 if let request = decision.request { SignedRequestView(request: request) }
             }
@@ -95,7 +97,7 @@ struct RequestPage: View {
 
     static func title(_ request: RequestModel?) -> String {
         guard let request else { return "Request" }
-        if request.failure != nil || request.content == nil { return "Not verified" }
+        if request.verifiedContent == nil { return "Not verified" }
         return request.isDangerous ? "Strong request" : "Request"
     }
 
@@ -111,7 +113,7 @@ struct RequestPage: View {
             ForEach(columns.top, id: \.self) { part in view(of: part) }
             if !columns.agent.isEmpty || !columns.facts.isEmpty {
                 HStack(alignment: .top, spacing: 0) {
-                    FittedScroll(maxHeight: panelHeight) {
+                    column {
                         VStack(alignment: .leading, spacing: Metrics.gap + 2) {
                             ForEach(columns.agent, id: \.self) { part in view(of: part) }
                         }
@@ -119,7 +121,7 @@ struct RequestPage: View {
                     }
                     .frame(width: 340)
                     Divider()
-                    FittedScroll(maxHeight: panelHeight) {
+                    column {
                         VStack(alignment: .leading, spacing: Metrics.gap) {
                             ForEach(columns.facts, id: \.self) { part in
                                 if part != .capabilities { Divider() }
@@ -129,7 +131,9 @@ struct RequestPage: View {
                         .padding(Metrics.pad)
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                .fixedSize(horizontal: false, vertical: panelHeight != nil)
+            } else if panelHeight == nil {
+                Spacer(minLength: 0)
             }
             Divider()
             VStack(alignment: .leading, spacing: 10) {
@@ -142,9 +146,21 @@ struct RequestPage: View {
                     }
                     bar.frame(width: plan.actions == .denyOnly || plan.actions == .close ? 160 : 320)
                 }
-                HStack { signedButton; Spacer() }
+                if !plan.parts.contains(.notVerified) { signedButton }
             }
             .padding(.horizontal, Metrics.pad).padding(.vertical, 12)
+        }
+        // A split view asks for the smallest size. Text in a column one letter wide would make that
+        // higher than any window.
+        .frame(minWidth: panelHeight == nil ? 560 : nil)
+        .navigationTitle(Self.title(decision.request))
+    }
+
+    @ViewBuilder private func column(@ViewBuilder _ content: () -> some View) -> some View {
+        if let panelHeight {
+            FittedScroll(maxHeight: panelHeight) { content() }
+        } else {
+            ScrollView { content() }.frame(maxHeight: .infinity)
         }
     }
 
@@ -156,6 +172,10 @@ struct RequestPage: View {
     private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                // Very large, they would cover the page from below. Then they are its first lines.
+                if typeSize.isAccessibilitySize {
+                    VStack(spacing: 10) { notices }.padding(.horizontal, Metrics.pad)
+                }
                 if decision.phase == .loading {
                     ProgressView().frame(maxWidth: .infinity, minHeight: 240)
                 }
@@ -176,7 +196,7 @@ struct RequestPage: View {
         .plainContent()
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) {
-                notices
+                if !typeSize.isAccessibilitySize { notices }
                 bar
             }
             .padding(.horizontal, Metrics.pad).padding(.bottom, 6)
@@ -201,12 +221,13 @@ struct RequestPage: View {
 
     @ViewBuilder private func view(of part: RequestPlan.Part) -> some View {
         let request = decision.request
-        let content = request?.content
+        let content = request?.verifiedContent
         switch part {
         case .danger:
             if let content { DangerBand(content: content) }
         case .outcome: outcome
-        case .notVerified: Banner(Wording.notVerified(request?.failure))
+        case .notVerified:
+            Banner(Wording.notVerified(request?.failure)) { Button("Show what arrived") { showsSigned = true } }
         case .update: Banner(Wording.updateToDecide)
         case .elsewhere:
             if case .elsewhere(let devices)? = request?.decidability { Banner(Wording.elsewhere(devices)) }
@@ -318,12 +339,15 @@ struct OutcomeHeader<Actions: View>: View {
             Text(message.title).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
             ForEach(message.lines, id: \.self) { Text($0).font(.body).foregroundStyle(.secondary) }
             if let command = message.command { CommandText(command) }
-            FlexRow(spacing: 16) { actions }.buttonStyle(.borderless).fontWeight(.semibold)
+            FlexRow(spacing: 16) { actions }.textButtons().fontWeight(.semibold)
+                .multilineTextAlignment(.leading)
             if let receipt {
-                DisclosureGroup("Your signed answer") {
+                DisclosureGroup {
                     Text(verbatim: receipt.digest)
                         .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    Text("Your signed answer").multilineTextAlignment(.leading)
                 }
                 .font(.footnote)
             }
@@ -350,7 +374,7 @@ struct NoticeCard<Actions: View>: View {
                     ForEach(message.lines, id: \.self) { Text($0).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 0)
-                actions.font(.subheadline.weight(.semibold)).buttonStyle(.borderless)
+                actions.font(.subheadline.weight(.semibold)).textButtons()
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -413,6 +437,7 @@ struct SignedRequestView: View {
 }
 
 extension EnvironmentValues {
-    /// The most height the content of the Mac panel may take, without its header and its actions.
-    @Entry var panelHeight: CGFloat = 560
+    /// The most height the content of the Mac panel may take, without its header and its actions. `nil`
+    /// outside the panel: a window has a height of its own.
+    @Entry var panelHeight: CGFloat?
 }

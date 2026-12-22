@@ -85,16 +85,14 @@ struct GrantRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: grant.tier == .auto ? "bolt.fill" : "key.fill")
-                .font(.footnote)
-                .foregroundStyle(grant.tier == .auto ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white))
-                .frame(width: 28, height: 28)
-                .background(
-                    grant.tier == .strong
-                        ? AnyShapeStyle(Tone.dangerFill)
-                        : grant.tier == .auto ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.tint),
-                    in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityLabel(Wording.tier(grant.tier))
+            RowSymbol(
+                name: grant.tier == .auto ? "bolt.fill" : "key.fill",
+                tone: grant.tier == .auto ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white),
+                tile: grant.tier == .strong
+                    ? AnyShapeStyle(Tone.dangerFill)
+                    : grant.tier == .auto ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.tint)
+            )
+            .accessibilityLabel(Wording.tier(grant.tier))
             FlexRow(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: grant.headline).font(.body.weight(.medium))
@@ -116,11 +114,13 @@ struct GrantRow: View {
                 Spacer(minLength: 0)
                 if let end = grant.endsAt {
                     Live { now in
-                        Text(verbatim: Wording.short(end.timeIntervalSince(now)))
+                        let isOver = end <= now
+                        let left = Wording.short(end.timeIntervalSince(now))
+                        Text(verbatim: isOver ? "ending" : left)
                             .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
-                            .accessibilityLabel("Ends in \(Wording.short(end.timeIntervalSince(now)))")
+                            .accessibilityLabel(isOver ? "Ending" : "Ends in \(left)")
                     }
-                    .fixedSize()
+                    .keepsItsWidth()
                 }
             }
             if showsChevron { Chevron().padding(.top, 4) }
@@ -140,10 +140,7 @@ struct AutomaticRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "bolt.fill").font(.footnote).foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityHidden(true)
+            RowSymbol(name: "bolt.fill", tile: AnyShapeStyle(.fill.tertiary)).accessibilityHidden(true)
             FlexRow {
                 Text(verbatim: text).font(.body)
                 Spacer(minLength: 0)
@@ -276,6 +273,7 @@ struct GrantView: View {
             Spacer(minLength: 0)
             AgentName(name: grant.claimedJob)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Metrics.pad).padding(.vertical, 8)
         .accessibilityElement(children: .combine)
         FactRow("Box", grant.id.box)

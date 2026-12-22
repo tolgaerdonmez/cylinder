@@ -89,10 +89,11 @@ struct TimeLeft: View {
     let end: Date
     var withSymbol = true
     var onDanger = false
+    var urgentBelow = Wording.urgentBelow
 
     var body: some View {
         Live(every: 1) { now in
-            let isUrgent = Wording.isUrgent(end, now: now)
+            let isUrgent = end.timeIntervalSince(now) < urgentBelow
             HStack(spacing: 5) {
                 if withSymbol { Image(systemName: "timer").accessibilityHidden(true) }
                 Text(Wording.timeLeft(until: end, now: now)).monospacedDigit()
@@ -100,7 +101,7 @@ struct TimeLeft: View {
             .font(.subheadline.weight(isUrgent || onDanger ? .semibold : .regular))
             .foregroundStyle(
                 onDanger ? AnyShapeStyle(.white) : isUrgent ? AnyShapeStyle(Tone.danger) : AnyShapeStyle(.secondary))
-            .fixedSize()
+            .keepsItsWidth()
         }
     }
 }
@@ -122,12 +123,12 @@ struct Banner<Actions: View>: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(message.title).font(.headline)
                 ForEach(message.lines, id: \.self) { line in
-                    Text(line).font(.subheadline).foregroundStyle(.secondary)
+                    Text(line).font(.subheadline)
                 }
                 if let command = message.command { CommandText(command) }
                 FlexRow(spacing: 16) { actions }
                     .font(.subheadline.weight(.semibold))
-                    .buttonStyle(.borderless)
+                    .textButtons()
                     .padding(.top, 2)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -193,6 +194,7 @@ struct FactRow: View {
     let name: String
     let value: String
     var monospaced = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ name: String, _ value: String, monospaced: Bool = false) {
         self.name = name
@@ -206,10 +208,11 @@ struct FactRow: View {
             Spacer(minLength: 0)
             Text(verbatim: value)
                 .font(monospaced ? .callout.monospaced() : .body)
-                .multilineTextAlignment(.trailing)
+                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 .textSelection(.enabled)
         }
         .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Metrics.pad).padding(.vertical, 8)
         .accessibilityElement(children: .combine)
     }

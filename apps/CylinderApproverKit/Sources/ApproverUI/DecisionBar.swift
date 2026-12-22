@@ -60,6 +60,12 @@ struct ActionBar: View {
         }
     }
 
+    #if os(macOS)
+    private static let smallestScale: CGFloat = 1
+    #else
+    private static let smallestScale: CGFloat = 0.75
+    #endif
+
     private var isWorking: Bool { if case .working = decision.phase { true } else { false } }
 
     private func label(_ text: String) -> some View {
@@ -96,7 +102,7 @@ struct ActionBar: View {
                 }
             }
             .fontWeight(.semibold)
-            .lineLimit(1).minimumScaleFactor(0.75)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(Self.smallestScale)
             .frame(maxWidth: .infinity)
             if isDangerous, readiness == .ready { text.foregroundStyle(Tone.danger) } else { text }
         }

@@ -41,7 +41,7 @@ struct AddDeviceView: View {
                 QRCode(text: link).frame(width: 220, height: 220)
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Open Cylinder Approver on the new device and scan this code.")
-                    TimeLeft(end: expiresAt)
+                    TimeLeft(end: expiresAt, urgentBelow: 120)
                     CopyButton(text: link)
                 }
                 .fixedSize(horizontal: false, vertical: true)
