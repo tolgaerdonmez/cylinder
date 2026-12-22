@@ -21,6 +21,10 @@ import Testing
             """)
         #expect(info.limits.maxWaitS == 300)
         #expect(!info.features.push)
+        // `cy-hub` before its first roster.
+        let json = String(decoding: try ContractJSON.encoder().encode(info), as: UTF8.self)
+        let fresh = json.replacingOccurrences(of: "\"9b1d44c07a2e51f3\"", with: "null")
+        #expect(try decode(HubInfo.self, fresh).ownerKeyFingerprint == nil)
     }
 
     @Test func summary() throws {
