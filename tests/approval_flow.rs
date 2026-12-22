@@ -230,9 +230,7 @@ async fn wait_notices_a_local_approval_without_a_hub() {
         .spawn()
         .unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let code = text(&flow.cy(&["grant", "show", &grant]).await.1, "code");
-    let quote = format!("yes {code}");
-    let approved = flow.cy(&["approve", &grant, "--quote", &quote]).await;
+    let approved = flow.cy(&["approve", &grant, "--reason", "fine"]).await;
     assert_eq!(approved.0, Some(3), "{}", show(&approved.2));
     let (code, v, out) = parsed(waiting.wait_with_output().await.unwrap());
     assert_eq!(code, Some(0), "{}", show(&out));
@@ -454,4 +452,70 @@ fn hot_paths_never_look_for_the_hub() {
             }
         }
     }
+}
+
+/// Off and on again with the hub keeping its folder: neither it nor the phone is stuck.
+#[tokio::test(flavor = "multi_thread")]
+async fn off_and_on_again_with_the_same_hub() {
+    let flow = Flow::new(false).await;
+    let old = flow.pair().await;
+    let (grant, request) = flow.ask("deployer", &[]).await;
+    let pass = flow.pass.to_str().unwrap().to_owned();
+    // A job cannot turn it off.
+    let out = flow
+        .command(&[
+            "approvals",
+            "off",
+            "--remove-devices",
+            "--passphrase-file",
+            &pass,
+        ])
+        .env("CYLINDER_GRANT", "g_1")
+        .output()
+        .await
+        .unwrap();
+    let (code, v, _) = parsed(out);
+    assert_eq!(
+        (code, text(&v["error"], "code")),
+        (Some(1), "approval.job".to_owned())
+    );
+    let off = ["approvals", "off", "--passphrase-file", &pass];
+    let (code, v, out) = flow.cy(&off).await;
+    assert_eq!(code, Some(1), "{}", show(&out));
+    assert_eq!(v["error"]["code"], "approval.devices_paired");
+    let (code, v, out) = flow.cy(&[&off[..], &["--remove-devices"]].concat()).await;
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert!(v["hub_error"].is_null(), "{v}");
+    assert!(old.get("/v1/requests").await.is_err(), "the phone is out");
+    assert_eq!(flow.state(&grant).await, "pending");
+
+    let url = format!("http://{}", flow.addr);
+    let init = [
+        "approvals",
+        "init",
+        "--hub-url",
+        &url,
+        "--passphrase-file",
+        &pass,
+    ];
+    let (code, v, out) = flow.cy(&init).await;
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert!(v["note"].is_null(), "the hub took the roster: {v}");
+    std::fs::remove_dir_all(flow.env.dir.path().join("device")).unwrap();
+    let phone = flow.pair().await;
+    let seen = phone.get(&format!("/v1/requests/{request}")).await.unwrap();
+    assert_eq!(seen["state"], "withdrawn", "{seen}");
+    let (_, request) = flow.ask("deployer", &[]).await;
+    let seen = phone.get(&format!("/v1/requests/{request}")).await.unwrap();
+    assert_eq!(seen["state"], "pending", "{seen}");
+    // The box that came back with a new key hands its log over without a gap.
+    let feed = phone
+        .get("/v1/activity?level=routine&limit=200")
+        .await
+        .unwrap();
+    let items = feed["items"].as_array().unwrap();
+    assert!(
+        items.iter().all(|i| i["action"] != "box.audit_gap"),
+        "{feed}"
+    );
 }

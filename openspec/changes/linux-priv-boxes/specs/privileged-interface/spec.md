@@ -40,7 +40,7 @@ Request fields SHALL be typed values that are never used as filesystem paths; a 
 - **THEN** the operation is refused and nothing is written through the link
 
 ### Requirement: Orchestrator operations
-`grant`, `resume`, `list`, `show`, `run`, `approve` with a quote and `panic` SHALL need a caller in `[priv] orchestrators` (user names, or `uid:<n>`), where the caller is the user in `SUDO_UID` when present, else the real user id.
+`grant`, `resume`, `list`, `show`, `run`, `approve` with a reason and `panic` SHALL need a caller in `[priv] orchestrators` (user names, or `uid:<n>`), where the caller is the user in `SUDO_UID` when present, else the real user id.
 
 #### Scenario: A job cannot grant
 - **WHEN** a caller that is not an orchestrator sends `grant`, even with a valid lease
@@ -54,7 +54,7 @@ Request fields SHALL be typed values that are never used as filesystem paths; a 
 - **THEN** it is refused and nothing is minted
 
 ### Requirement: Owner operations
-`approve` without a quote and `accept` SHALL need the owner's passphrase read from the terminal; `receive`, `rotate-key` and a remote `panic` SHALL need a request signed by the owner signing key; `gc`, `doctor`, `identity` and `status` SHALL be open to any caller.
+`approve` without a reason and `accept` SHALL need the owner's passphrase read from the terminal; `receive`, `rotate-key` and a remote `panic` SHALL need a request signed by the owner signing key; `gc`, `doctor`, `identity` and `status` SHALL be open to any caller.
 
 #### Scenario: Unsigned receive
 - **WHEN** a `receive` arrives with a bad signature

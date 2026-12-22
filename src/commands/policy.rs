@@ -475,7 +475,7 @@ pub async fn accept(app: &App, project: &str) -> CyResult<Report> {
             approve::OwnerAnswer::Factor(factor) => {
                 let approval = Approval {
                     factor: Some(factor),
-                    quote: None,
+                    reason: None,
                 };
                 acceptance::accept(
                     app.journal()?.store(),

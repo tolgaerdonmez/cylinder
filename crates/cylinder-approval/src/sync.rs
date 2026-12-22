@@ -21,7 +21,9 @@ pub enum DecidedBy {
     LocalPresence,
     /// A passphrase the box checked itself.
     LocalPassphrase,
-    /// The owner's word, relayed by the orchestrator.
+    /// An orchestrator in its own name, for a `word` request; the note is its reason.
+    Orchestrator,
+    /// The owner's word, relayed by an orchestrator: only in records from before 1.9.
     Quote,
     /// Withdrawn by the requester.
     Requester,
@@ -73,7 +75,7 @@ pub struct Resolution {
     pub device: Option<String>,
     /// When.
     pub at: i64,
-    /// The owner's note.
+    /// The owner's note, or the reason of an orchestrator that decided.
     pub note: Option<String>,
     /// The last decision the box refused.
     pub refusal: Option<RefusalReport>,
@@ -359,6 +361,7 @@ mod tests {
     fn decided_by_names() {
         let name = |by| serde_json::to_value(by).unwrap();
         assert_eq!(name(DecidedBy::OwnerKey), "owner-key");
+        assert_eq!(name(DecidedBy::Orchestrator), "orchestrator");
         assert_eq!(name(DecidedBy::LocalPassphrase), "local-passphrase");
     }
 }

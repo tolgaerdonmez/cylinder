@@ -101,8 +101,10 @@ pub fn cached(app: &App, grant: &str, owner: &str) -> CyResult<Option<Entry>> {
 ///
 /// # Errors
 ///
-/// A mint error, or a refused cache file.
+/// `grant.once.not_running`, a mint error, or a refused cache file.
 pub async fn token(app: &App, journal: &Journal, grant: &Grant, owner: &str) -> CyResult<Entry> {
+    // Before the cache: a `once` grant has no token outside its run, wherever it is asked for.
+    grant::scope::may_mint(app, grant)?;
     if let Some(entry) = cached(app, &grant.id, owner)? {
         return Ok(entry);
     }
@@ -130,6 +132,7 @@ pub async fn token(app: &App, journal: &Journal, grant: &Grant, owner: &str) -> 
                 "token_type": entry.kind,
                 "expires_at": entry.expires_at,
                 "grant_expires_at": expires,
+                "parent": grant.request.parent,
             }),
         )
     })?;

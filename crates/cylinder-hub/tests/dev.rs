@@ -1,7 +1,7 @@
 //! The development tools against each other.
 mod common;
 
-use cylinder_approval::{Platform, Presence, Verb};
+use cylinder_approval::{Constraints, Platform, Presence, Scope, Verb};
 use cylinder_hub::dev::box_::{Ask, DevBox};
 use cylinder_hub::dev::device::DevDevice;
 use cylinder_hub::serve::{Options, start};
@@ -84,4 +84,100 @@ async fn dev_box_and_dev_device_loop() {
     let feed = device.get("/v1/activity").await.unwrap();
     let text = feed.to_string();
     assert!(text.contains("rollup") && !text.contains("box.audit_gap"));
+}
+
+#[tokio::test]
+async fn dev_device_decides_with_a_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
+    let boxes = DevBox::new(&dir.path().join("box"));
+    let names = ["devbox".to_owned()];
+    boxes.init(&hub.url(), None, &names).await.unwrap();
+    let offer = boxes.offer(60).await.unwrap();
+    let home = dir.path().join("device");
+    let (mut device, offer, _) = DevDevice::claim(
+        &home,
+        &offer.link(),
+        "phone",
+        Platform::Ios,
+        Presence::Biometry,
+    )
+    .await
+    .unwrap();
+    let claim = boxes.claimed(&offer).await.unwrap().unwrap();
+    boxes.confirm(&claim).await.unwrap();
+    device.confirmed(&offer).await.unwrap();
+
+    boxes.grant(None, 1).await.unwrap();
+    let parent = device.get("/v1/grants").await.unwrap()["grants"][0].clone();
+    let parent_id = parent["id"].as_str().unwrap().to_owned();
+    let command = ["git", "push", "origin", "fix"].map(str::to_owned).to_vec();
+
+    // No scope is one run.
+    for (scope, stored) in [
+        (Some(Scope::Job), "job"),
+        (Some(Scope::Once), "once"),
+        (None, "once"),
+    ] {
+        let ask = Ask {
+            parent: Some(parent_id.clone()),
+            command: command.clone(),
+            seconds: 600,
+            ..Ask::default()
+        };
+        let ask = Ask {
+            scenario: "parser-fix".to_owned(),
+            ..ask
+        };
+        let id = boxes.request(&ask).await.unwrap();
+        let request = device.request(&id).await.unwrap();
+        assert_eq!(request.subject.command.as_ref(), Some(&command));
+        assert!(request.subject.offers(Scope::Once) && request.subject.offers(Scope::Job));
+        let constraints = scope.map(|scope| Constraints {
+            scope: Some(scope),
+            ..Constraints::default()
+        });
+        let signed = device
+            .sign_decision(&request, Verb::Approve, None, constraints, false)
+            .unwrap();
+        let (answer, ()) = tokio::join!(device.post_decision(&id, &signed), async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            boxes.sync_all(false).await.unwrap();
+        });
+        assert_eq!(answer.unwrap().status, 200);
+        let path = format!("/v1/grants/devbox/{}", request.subject.grant);
+        let shown = device.get(&path).await.unwrap();
+        assert_eq!(
+            (&shown["state"], &shown["scope"]),
+            (&"active".into(), &stored.into())
+        );
+        assert_eq!(shown["parent_grant"], parent_id.as_str());
+        assert_eq!(shown["command"], serde_json::json!(command));
+        let life = shown["max_expires_at"].as_i64().unwrap() - shown["issued_at"].as_i64().unwrap();
+        assert_eq!(
+            life <= request.subject.once_ttl_ms.unwrap(),
+            stored == "once"
+        );
+    }
+
+    // A request that offers no scope refuses one, and stays pending.
+    let ask = Ask {
+        scenario: "cluster-admin".to_owned(),
+        seconds: 600,
+        ..Ask::default()
+    };
+    let id = boxes.request(&ask).await.unwrap();
+    let request = device.request(&id).await.unwrap();
+    assert!(request.subject.scopes.is_none());
+    let job = Constraints {
+        scope: Some(Scope::Job),
+        ..Constraints::default()
+    };
+    let signed = device
+        .sign_decision(&request, Verb::Approve, None, Some(job), false)
+        .unwrap();
+    let answer = device.post_decision(&id, &signed).await.unwrap();
+    assert!(answer.status >= 400, "{}", answer.body);
+    let list = device.get("/v1/requests").await.unwrap();
+    assert_eq!(list["requests"][0]["id"], id.as_str());
 }

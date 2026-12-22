@@ -93,7 +93,7 @@ A request made from inside a grant SHALL create a child grant: requester `job`, 
 - **THEN** a child grant is `pending` with `needs: "word"`, its parent recorded, and its request names the job
 
 ### Requirement: Child requests are limited
-Cylinder SHALL refuse, before policy and with a `grant.request.refused` audit record: a request from a child grant, a fourth open (pending or approved) request under one parent, and a request whose parent is not active.
+Cylinder SHALL refuse, before policy and with a `grant.request.refused` audit record: a request from a child grant, a fourth open (pending or approved) request under one parent, a request whose parent is not active, and a request for `user` mode under a parent in `app-bot` mode. A request that names no mode SHALL get the parent's. On a box with the privileged interface it SHALL also refuse a job's request that holds a `secret:` capability, because `cy run` cannot deliver secrets there yet.
 
 #### Scenario: Too many open requests
 - **WHEN** a job with three open child requests asks for a fourth
@@ -102,6 +102,14 @@ Cylinder SHALL refuse, before policy and with a `grant.request.refused` audit re
 #### Scenario: A child cannot ask
 - **WHEN** a process inside a child grant requests a grant
 - **THEN** it is refused with `grant.request.depth`
+
+#### Scenario: A job asks for a wider token
+- **WHEN** a job whose grant is in `app-bot` mode asks for `user` mode, on any box and whatever policy says
+- **THEN** it is refused with `grant.request.mode` and audited
+
+#### Scenario: A job asks for a secret it could not use
+- **WHEN** a job on a box with the privileged interface asks for a profile with a `secret:` capability
+- **THEN** it is refused with `grant.request.secrets`, audited, and nothing waits for the owner
 
 ### Requirement: A child never outlives its parent
 A child's maximum lifetime and its approval deadline SHALL not pass the parent's end, and ending or expiring the parent SHALL end its children.
@@ -112,7 +120,7 @@ A child's maximum lifetime and its approval deadline SHALL not pass the parent's
 
 #### Scenario: A child never outlives its parent
 - **WHEN** a child is issued while its parent has two hours left
-- **THEN** the child's maximum expiry is not later than the parent's
+- **THEN** the child's maximum expiry is not later than the parent's, and for a grant for one run not later than `once_ttl` after it was issued either
 
 ### Requirement: A job on a cy-priv box can ask, wait and withdraw
 On a box with `cy-priv`, a job SHALL be able to request a child grant, wait for it, show it and withdraw it by presenting the lease of its own grant. These operations SHALL be refused for a lease that does not belong to the named parent. Approving and denying SHALL stay closed to jobs. Orchestrators SHALL be able to wait and deny.

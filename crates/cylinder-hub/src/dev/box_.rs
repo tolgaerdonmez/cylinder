@@ -72,8 +72,8 @@ pub enum Command {
         request: Option<String>,
         /// `approved`, `denied` or `withdrawn`
         state: String,
-        /// `quote`, `local-presence`, `local-passphrase` or `owner-key`
-        #[arg(long, default_value = "quote")]
+        /// `orchestrator`, `local-presence`, `local-passphrase` or `owner-key`
+        #[arg(long, default_value = "orchestrator")]
         by: String,
     },
     /// Remove a device from the roster
@@ -122,6 +122,12 @@ pub struct Ask {
     /// Wait for the answer, as `cy grant wait` does
     #[arg(long)]
     pub wait: bool,
+    /// The active grant whose job asks; its box and job are used
+    #[arg(long, conflicts_with_all = ["name", "job"])]
+    pub parent: Option<String>,
+    /// The command the job names, after `--`
+    #[arg(last = true)]
+    pub command: Vec<String>,
 }
 
 /// A development box's folder.
@@ -227,10 +233,18 @@ impl DevBox {
     ///
     /// An unknown scenario or box, text that is too long, or a hub that does not answer.
     pub async fn request(&self, ask: &Ask) -> DevResult<String> {
-        let name = self.pick(ask.name.as_deref())?;
-        let id = self
-            .saved
-            .update(|world: &mut World| make_request(world, &name, ask, now()))?;
+        let picked = match &ask.parent {
+            Some(_) => None,
+            None => Some(self.pick(ask.name.as_deref())?),
+        };
+        let (name, id) = self.saved.update(|world: &mut World| {
+            let name = match (picked, &ask.parent) {
+                (Some(name), _) => name,
+                (None, parent) => world.box_of(parent.as_deref().unwrap_or_default())?,
+            };
+            let id = make_request(world, &name, ask, now())?;
+            Ok((name, id))
+        })?;
         self.sync(&name, None, false).await?;
         Ok(id)
     }

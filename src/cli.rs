@@ -54,24 +54,33 @@ enum Command {
     },
     /// Request a grant, or manage one (`wait`, `resume`, `end`, `list`, `show`).
     Grant(GrantArgs),
-    /// Approve a pending grant: `--quote` for `word`; for `strong`, the owner confirms with Touch
-    /// ID or the account password on a Mac whose owner key is in the Keychain, else types the
-    /// owner passphrase at a terminal. With remote approvals on, that Mac takes the owner's
-    /// confirmation for `word` too.
+    /// Approve a pending grant. An orchestrator approves a `word` grant in its own name with
+    /// `--reason`. Without it the owner approves, `word` or `strong`: with Touch ID or the account
+    /// password on a Mac whose owner key is in the Keychain, else with the owner passphrase at a
+    /// terminal.
     Approve {
         /// The grant.
         id: String,
-        /// The owner's words, relayed; must contain the request's code.
-        #[arg(long)]
-        quote: Option<String>,
+        /// Why you, the orchestrator, approve this `word` grant: recorded as your decision and
+        /// shown to the requester and the owner (at most 200 characters).
+        #[arg(long, alias = "quote")]
+        reason: Option<String>,
+        /// For what a running job asked: `once` (one run) or `job` (until the job ends). Without
+        /// it you are asked at a terminal; `once` when there is none.
+        #[arg(long, value_parser = parse_scope)]
+        scope: Option<grant::Scope>,
     },
     /// Deny a pending grant. A job cannot.
     Deny {
         /// The grant.
         id: String,
-        /// A note for the requester, shown as `owner says:` (at most 200 characters).
+        /// A note for the requester, shown as `owner says:` (at most 200 characters). Where the
+        /// owner is not asked to confirm, it is the orchestrator's reason.
         #[arg(long)]
         note: Option<String>,
+        /// Why you, the orchestrator, deny it: recorded as your decision, without asking the owner.
+        #[arg(long, conflicts_with = "note")]
+        reason: Option<String>,
     },
     /// Remote approvals: let paired devices decide what waits for the owner.
     #[command(subcommand)]
@@ -93,8 +102,8 @@ enum Command {
         /// End the grant when the command exits.
         #[arg(long)]
         end_on_exit: bool,
-        /// The command and its arguments.
-        #[arg(last = true, required = true)]
+        /// The command and its arguments; a grant for one run may already name them.
+        #[arg(last = true)]
         command: Vec<String>,
     },
     /// This box's GitHub App and user login.
@@ -202,7 +211,7 @@ struct GrantArgs {
     /// The agent harness named in attribution.
     #[arg(long)]
     harness: Option<String>,
-    /// A maximum lifetime (such as `3d`); past the policy maximum it needs the owner's word.
+    /// A maximum lifetime (such as `3d`); past the policy maximum it needs an approval.
     #[arg(long)]
     max_ttl: Option<String>,
     /// `user` (dual identity) or `app-bot`.
@@ -215,6 +224,18 @@ struct GrantArgs {
     /// Why the task needs this access (at most 400 characters).
     #[arg(long)]
     why: Option<String>,
+    /// From inside a grant: the command you need the access for. The owner sees it and can
+    /// approve one run of it.
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
+fn parse_scope(s: &str) -> Result<grant::Scope, String> {
+    match s {
+        "once" => Ok(grant::Scope::Once),
+        "job" => Ok(grant::Scope::Job),
+        _ => Err("expected `once` or `job`".to_owned()),
+    }
 }
 
 fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -697,8 +718,15 @@ async fn client_grants(
     let job = privileged::job_grant(&app.config.privileged, &client.roots);
     let job = job.as_deref();
     let op = match command {
-        Command::Approve { id, quote } => Op::Approve { grant: id, quote },
-        Command::Deny { id, note } => Op::Deny { grant: id, note },
+        Command::Approve { id, reason, scope } => Op::Approve {
+            grant: id,
+            reason,
+            scope,
+        },
+        Command::Deny { id, note, reason } => Op::Deny {
+            grant: id,
+            note: reason.or(note),
+        },
         Command::Grant(args) => match args.action {
             Some(GrantAction::Wait { id, timeout }) => {
                 return client_wait(client, job, &id, timeout).await;
@@ -732,7 +760,13 @@ async fn client_grants(
                     mode: args.mode,
                     what: args.what,
                     why: args.why,
+                    command: args.command,
                 },
+                // Refused as everywhere: only a job names a command.
+                None if !args.command.is_empty() => {
+                    grant::scope::named_command(args.command, None)?;
+                    return Err(CyError::internal("a command without a job"));
+                }
                 None => Op::Grant {
                     subject: args.subject.unwrap_or_default(),
                     profile: args.profile,
@@ -862,12 +896,15 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
         Command::Gc => Ok(gc(app, maintenance)),
         Command::Doctor { offline } => doctor(app, offline).await,
         Command::Grant(args) => grant_command(app, args).await,
-        Command::Approve { id, quote } => {
+        Command::Approve { id, reason, scope } => {
             redact::disable_core_dumps();
-            approve_command(app, &id, quote)
+            approve_command(app, &id, reason, scope)
         }
-        Command::Deny { id, note } => {
+        Command::Deny { id, note, reason } => {
             redact::disable_core_dumps();
+            if let Some(reason) = reason {
+                return grant::deny(app, &id, grant::DecidedBy::Orchestrator, Some(&reason));
+            }
             approve::deny_here(app, &id, note.as_deref())
         }
         Command::Passphrase {
@@ -960,6 +997,7 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
                     caller: None,
                     what: args.what,
                     why: args.why,
+                    command: args.command,
                 },
             )
             .await
@@ -967,13 +1005,18 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
     }
 }
 
-fn approve_command(app: &App, id: &str, quote: Option<String>) -> CyResult<Report> {
+fn approve_command(
+    app: &App,
+    id: &str,
+    reason: Option<String>,
+    scope: Option<grant::Scope>,
+) -> CyResult<Report> {
     let journal = app.journal()?;
     grant::get(&journal, id)?;
-    if let Some(q) = quote {
-        return approve::approve(app, id, &approve::Evidence::Quote(q));
+    if let Some(reason) = reason {
+        return approve::approve_with(app, id, &approve::Evidence::Reason(reason), scope);
     }
-    approve::approve_strong(app, id)
+    approve::approve_here(app, id, scope)
 }
 
 fn passphrase_set(app: &App) -> CyResult<Report> {
@@ -1095,6 +1138,7 @@ pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
         "clean": clean,
         "gc": report,
         "reaped": m.reaped,
+        "orphaned": m.orphaned,
         "expired": m.expired,
         "secrets": secrets,
     });

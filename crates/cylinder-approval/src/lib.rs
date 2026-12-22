@@ -34,14 +34,15 @@ pub use check::{
 };
 pub use command::{Command, CommandKind, MAX_COMMAND_LIFETIME_MS};
 pub use decision::{
-    Constraints, Decision, MAX_NOTE_CHARS, MIN_TTL_CONSTRAINT_MS, OWNER_DEVICE, Verb,
+    Constraints, Decision, MAX_NOTE_CHARS, MIN_TTL_CONSTRAINT_MS, OWNER_DEVICE, Scope, Verb,
 };
 pub use json_text::JsonText;
 pub use keys::{PublicKey, Signer, b64_decode, b64_encode, device_id, group_fingerprint};
 pub use refusal::Refusal;
 pub use request::{
-    Access, Capability, Explanation, Kind, MAX_WHAT_CHARS, MAX_WHY_CHARS, Observed, ObservedVia,
-    Prompt, Request, Requester, Risk, RiskLevel, Role, Severity, Subject, Tier, Verdict,
+    Access, Capability, Explanation, Kind, MAX_COMMAND_ARGS, MAX_COMMAND_CHARS, MAX_WHAT_CHARS,
+    MAX_WHY_CHARS, Observed, ObservedVia, Prompt, Request, Requester, Risk, RiskLevel, Role,
+    Severity, Subject, Tier, Verdict, validate_command,
 };
 pub use roster::{BoxKind, Device, Hub, KeyRole, Platform, Presence, Roster, RosterBox};
 pub use signed::{Body, Domain, Signed, Verified, digest};

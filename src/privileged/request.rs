@@ -3,13 +3,13 @@
 //! A request is one JSON object on stdin, at most [`MAX_REQUEST`] bytes ([`MAX_SYNC`] for
 //! `sync-in`, which carries what the hub answered): `{"v": 1, "op": …}` and the fields that op
 //! defines, nothing else. Before it is parsed, every string in it is checked not to look like a
-//! path ([`scan`]); after, every field is validated by its type ([`Op::validate`]). No field is
+//! path ([`scan`]; the arguments of a `command` may); after, every field is validated by its type ([`Op::validate`]). No field is
 //! ever used as a filesystem path.
 //!
 //! The response is one JSON object on stdout: `{"ok": true, "outcome", "data", "text"}` or
 //! `{"ok": false, "error": {"code", "message", "hint"}, "exit"}`.
 
-use cylinder_approval::Signed;
+use cylinder_approval::{Scope, Signed};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -23,6 +23,9 @@ pub const MAX_REQUEST: usize = 1 << 20;
 /// The largest `sync-in`: the hub takes sync bodies of 8 MiB and the carrier answers of 8 MiB, and
 /// both travel here in base64.
 pub const MAX_SYNC: usize = 24 << 20;
+
+/// The field that holds a command's arguments, as [`scan`] names them.
+const COMMAND: &str = "command[";
 
 fn bad(message: impl Into<String>) -> CyError {
     CyError::new("priv.bad_request", message).exit(EXIT_USAGE)
@@ -96,6 +99,9 @@ pub enum Op {
         /// Why it needs the access.
         #[serde(default)]
         why: Option<String>,
+        /// The command it needs the access for.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        command: Vec<String>,
     },
     /// Look once whether a pending grant was decided, and issue it when it was approved; the
     /// caller does the waiting (orchestrator, or the job that asked for it).
@@ -186,6 +192,13 @@ pub enum Op {
         /// End the grant when the worker exits.
         #[serde(default)]
         end_on_exit: bool,
+        /// The caller holds the run lock and starts its command next: this uses the run of a
+        /// grant for one run.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        start: bool,
+        /// With `start`, the command; empty takes the one the grant names.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        command: Vec<String>,
     },
     /// The token for one account of a grant (job).
     Mint {
@@ -217,14 +230,17 @@ pub enum Op {
         /// The project (`owner/repo`).
         project: String,
     },
-    /// Approve a pending grant: with a quote (orchestrator) or the owner's passphrase at the
+    /// Approve a pending grant: with a reason (orchestrator) or the owner's passphrase at the
     /// terminal.
     Approve {
         /// The grant.
         grant: String,
-        /// The owner's relayed words.
-        #[serde(default)]
-        quote: Option<String>,
+        /// Why the orchestrator approves a `word` grant, in its own name.
+        #[serde(default, alias = "quote")]
+        reason: Option<String>,
+        /// How long a job gets what it asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<Scope>,
     },
     /// Accept a project's policy (owner's passphrase at the terminal).
     Accept {
@@ -257,7 +273,8 @@ fn default_profile() -> String {
 }
 
 /// Refuses any string that looks like a path: absolute, starting with `~`, with a `..`
-/// segment, or with a NUL.
+/// segment, or with a NUL. The arguments of a `command` may name paths: a command is stored,
+/// compared and audited, never opened or started by `cy-priv`.
 ///
 /// # Errors
 ///
@@ -265,10 +282,11 @@ fn default_profile() -> String {
 pub fn scan(value: &Value, at: &str) -> CyResult<()> {
     match value {
         Value::String(s) => {
-            let looks_like_path = s.starts_with('/')
-                || s.starts_with('~')
-                || s.contains('\0')
-                || s.split(['/', '\\']).any(|seg| seg == "..");
+            let looks_like_path = s.contains('\0')
+                || !at.starts_with(COMMAND)
+                    && (s.starts_with('/')
+                        || s.starts_with('~')
+                        || s.split(['/', '\\']).any(|seg| seg == ".."));
             if looks_like_path {
                 return Err(bad(format!(
                     "`{at}` looks like a path; requests carry no paths"
