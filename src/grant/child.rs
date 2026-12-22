@@ -1,0 +1,134 @@
+//! Child grants: what a running job asked for on top of its own grant (the parent).
+//!
+//! A child is decided by the job rules like any request; what it may be at most is decided here,
+//! by [`ends_by`] (how long) and [`admit`] (whether it may be asked for at all). It ends with its
+//! parent: [`super::end_with`] ends both, and [`super::maintain`] catches what expired.
+
+use cylinder_core::{Cause, Journal};
+use rusqlite::{Connection, params};
+use serde_json::json;
+
+use super::{KERNEL, NewGrant, State, get, live, load};
+use crate::output::{CyError, CyResult};
+
+/// How many requests of one parent may be pending or approved at a time.
+pub const MAX_OPEN: i64 = 3;
+
+/// The reason a grant is ended with when its parent is over.
+pub const PARENT_ENDED: &str = "parent ended";
+
+/// The limit of a child grant: the time (unix ms) neither its approval deadline nor its lifetime
+/// may pass.
+///
+/// # Errors
+///
+/// `grant.request.parent` when the parent is not live at `now`.
+pub(super) fn ends_by(journal: &Journal, parent: &str, now: i64) -> CyResult<i64> {
+    let over = |e: CyError| match e.code {
+        "grant.not_found" | "grant.inactive" | "grant.expired" => parent_over(&e.message),
+        _ => e,
+    };
+    let grant = get(journal, parent).map_err(over)?;
+    live(journal, &grant, now).map_err(over)?;
+    Ok(grant.max_expires_at.unwrap_or(now))
+}
+
+fn parent_over(why: &str) -> CyError {
+    CyError::new(
+        "grant.request.parent",
+        format!("only a job whose own grant is active can have more access: {why}"),
+    )
+}
+
+/// Whether a job in `parent` may ask now: its grant is active, is not itself a child, and has
+/// fewer than [`MAX_OPEN`] open requests. Runs again in the transaction that stores the request,
+/// so that requests made at the same time cannot pass together.
+pub(super) fn admit(conn: &Connection, parent: &str) -> rusqlite::Result<CyResult<()>> {
+    let grant = match load(conn, parent)? {
+        Ok(grant) => grant,
+        Err(e) if e.code == "grant.not_found" => return Ok(Err(parent_over(&e.message))),
+        Err(e) => return Ok(Err(e)),
+    };
+    if grant.request.parent.is_some() {
+        return Ok(Err(CyError::new(
+            "grant.request.depth",
+            format!("grant `{parent}` was itself asked for by a job and cannot ask for more"),
+        )
+        .hint(
+            "say in your result what you need and why; an orchestrator can request it",
+        )));
+    }
+    if grant.state != State::Active {
+        return Ok(Err(parent_over(&format!(
+            "grant `{parent}` is {}",
+            grant.state.as_str()
+        ))));
+    }
+    let open: i64 = conn.query_row(
+        "SELECT count(*) FROM grants
+         WHERE json_extract(request, '$.parent') = ?1 AND state IN ('pending', 'approved')",
+        [parent],
+        |r| r.get(0),
+    )?;
+    if open >= MAX_OPEN {
+        return Ok(Err(CyError::new(
+            "grant.request.limit",
+            format!("grant `{parent}` already has {open} open requests (at most {MAX_OPEN})"),
+        )
+        .hint(
+            "wait for an answer with `cy grant wait <id>`, or withdraw one with \
+             `cy grant end <id>`",
+        )));
+    }
+    Ok(Ok(()))
+}
+
+/// Audits a refused request and returns why it was refused.
+pub(super) fn refuse(journal: &Journal, parent: &str, new: &NewGrant, why: CyError) -> CyError {
+    let audited = journal.store().write(|tx| {
+        tx.audit(
+            &Cause::new(KERNEL),
+            "grant.request.refused",
+            parent,
+            &json!({
+                "reason": why.code,
+                "message": why.message,
+                "requester": "job",
+                "subject": new.subject,
+                "profile": new.profile,
+                "repos": new.repos,
+            }),
+        )
+    });
+    audited.map_or_else(CyError::from, |()| why)
+}
+
+/// The grants made from `parent` that are not over.
+pub(super) fn open_children(journal: &Journal, parent: &str) -> CyResult<Vec<String>> {
+    Ok(journal.store().read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM grants
+             WHERE json_extract(request, '$.parent') = ?1
+               AND state IN ('pending', 'approved', 'active')
+             ORDER BY created_at, id",
+        )?;
+        let ids = stmt.query_map(params![parent], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    })?)
+}
+
+/// The grants that are not over although the grant they were made from is.
+pub(super) fn orphans(journal: &Journal) -> CyResult<Vec<String>> {
+    Ok(journal.store().read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT c.id FROM grants c
+             LEFT JOIN grants p ON p.id = json_extract(c.request, '$.parent')
+             WHERE c.state IN ('pending', 'approved', 'active')
+               AND json_extract(c.request, '$.parent') IS NOT NULL
+               AND COALESCE(p.state, '') <> 'active'
+             ORDER BY c.created_at, c.id",
+        )?;
+        let ids = stmt.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    })?)
+}

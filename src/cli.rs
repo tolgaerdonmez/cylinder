@@ -1095,6 +1095,7 @@ pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
         "clean": clean,
         "gc": report,
         "reaped": m.reaped,
+        "orphaned": m.orphaned,
         "expired": m.expired,
         "secrets": secrets,
     });

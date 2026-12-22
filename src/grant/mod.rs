@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 pub mod approve;
+pub mod child;
 pub mod wait;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1093,6 +1094,19 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         );
     }
     let journal = app.journal()?;
+    let mut max_ttl = max_ttl;
+    let mut child_ends_by = None;
+    if let Some(parent) = &parent {
+        sweep(app)?;
+        let now = app.clock.now_ms();
+        let ends_by = journal
+            .store()
+            .read(|conn| Ok(child::admit(conn, parent)?))?
+            .and_then(|()| child::ends_by(&journal, parent, now))
+            .map_err(|e| child::refuse(&journal, parent, &new, e))?;
+        max_ttl = max_ttl.min(ends_by - now);
+        child_ends_by = Some(ends_by);
+    }
     let host = Host::start(app).await?;
     let kernel = Kernel::new(
         app.config.kernel.clone(),
@@ -1155,7 +1169,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let code = (verdict == Verdict::Word).then(word_code);
     let summary = summary(&new.subject, &request, reason.as_deref());
     let pending = state == State::Pending;
-    let pending_until = pending.then(|| now + pending_ttl);
+    let pending_until = pending.then(|| (now + pending_ttl).min(child_ends_by.unwrap_or(i64::MAX)));
     let approved_until = (state == State::Approved).then(|| now + approved_ttl);
     let prompt = explanation
         .clone()
@@ -1184,7 +1198,12 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         return Err(e);
     }
     let text = serde_json::to_string(&request).map_err(CyError::internal)?;
-    journal.store().write(|tx| {
+    let stored = journal.store().write(|tx| {
+        if let Some(parent) = &request.parent
+            && let Err(e) = child::admit(tx.conn(), parent)?
+        {
+            return Ok(Err(e));
+        }
         tx.conn().execute(
             "INSERT INTO grants (id, subject, profile, requester, state, request, verdict, summary,
                                  code, error, created_at, decided_at, pending_until, explanation,
@@ -1215,7 +1234,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             State::Pending => "grant.pending",
             _ => "grant.approved",
         };
-        let request = if let Some(me) = &approvals {
+        let approval = if let Some(me) = &approvals {
             let grant = load(tx.conn(), &id)?.map_err(rolled_back)?;
             stored_prompt(&grant)
                 .map(|p| {
@@ -1236,7 +1255,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             action,
             &id,
             &json!({
-                "request": request,
+                "request": approval,
                 "subject": new.subject,
                 "profile": new.profile,
                 "requester": requester,
@@ -1247,8 +1266,14 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 "explanation": explanation,
                 "decided_by": decided_by,
             }),
-        )
+        )?;
+        Ok(Ok(()))
     })?;
+    if let Err(e) = stored {
+        host.stop().await;
+        let parent = request.parent.as_deref().unwrap_or_default();
+        return Err(child::refuse(&journal, parent, &new, e));
+    }
     let grant = get(&journal, &id)?;
     if grant.state == State::Approved {
         let grant = issue(app, &host, grant).await?;
@@ -1381,9 +1406,12 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
         }
     }
     let now = app.clock.now_ms();
-    let max_expires = now + grant.request.max_ttl_ms;
-    let expires = (now + grant.request.idle_ttl_ms).min(max_expires);
     let journal = &host.journal()?;
+    let mut max_expires = now + grant.request.max_ttl_ms;
+    if let Some(parent) = &grant.request.parent {
+        max_expires = max_expires.min(child::ends_by(journal, parent, now)?);
+    }
+    let expires = (now + grant.request.idle_ttl_ms).min(max_expires);
     let fiber = journal.open_fiber(
         &cause,
         "grant",
@@ -1421,8 +1449,17 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
             let n = tx.conn().execute(
                 "UPDATE grants SET state = 'active', request = ?1, fiber_id = ?2, lease_hash = ?3,
                                issued_at = ?4, max_expires_at = ?5, last_used_at = ?4, error = NULL
-             WHERE id = ?6 AND state = 'approved'",
-                params![text, fiber, lease_hash, now, max_expires, grant.id],
+             WHERE id = ?6 AND state = 'approved'
+               AND (?7 IS NULL OR EXISTS (SELECT 1 FROM grants WHERE id = ?7 AND state = 'active'))",
+                params![
+                    text,
+                    fiber,
+                    lease_hash,
+                    now,
+                    max_expires,
+                    grant.id,
+                    grant.request.parent
+                ],
             )?;
             if n == 0 {
                 return Err(cylinder_core::Error::Journal(format!(
@@ -1476,7 +1513,11 @@ pub fn live(journal: &Journal, grant: &Grant, now: i64) -> CyResult<()> {
         )
         .hint("request a new grant"));
     }
-    Ok(())
+    // A child is never alive without its parent, also before the next command ends it.
+    match &grant.request.parent {
+        Some(parent) => live(journal, &get(journal, parent)?, now),
+        None => Ok(()),
+    }
 }
 
 /// Slides an active grant's expiry after a mint or privileged call at `now`: `idle_ttl` from
@@ -1596,12 +1637,54 @@ pub async fn end(app: &App, host: &Host, id: &str, reason: &str) -> CyResult<Rep
     end_with(app, host, id, &ending).await
 }
 
-/// [`end`] for someone else than the requester, with what backs it.
+/// [`end`] for someone else than the requester, with what backs it. Every grant made from this
+/// one ends with it, also when this one was over before; `children` in the report names them.
 ///
 /// # Errors
 ///
 /// As [`end`].
 pub async fn end_with(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyResult<Report> {
+    let journal = host.journal()?;
+    // The parent first, so that nothing new can be made from it. One that cannot be finished now
+    // still takes its children with it.
+    let ended = end_one(app, host, id, ending).await;
+    let below = Ending {
+        reason: child::PARENT_ENDED,
+        by: ending.by,
+        device: ending.device,
+        audit: ending.audit.clone(),
+    };
+    let mut queue = child::open_children(&journal, id)?;
+    let mut children = Vec::new();
+    let mut failed = None;
+    while let Some(next) = queue.pop() {
+        if children.contains(&next) {
+            continue;
+        }
+        if let Err(e) = end_one(app, host, &next, &below).await {
+            failed.get_or_insert(e);
+        }
+        // Grants made before the depth was limited may have children too.
+        queue.extend(child::open_children(&journal, &next)?);
+        children.push(next);
+    }
+    let mut report = ended?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    if !children.is_empty() {
+        let _ = write!(
+            report.text,
+            "; {} grant(s) made from it ended too",
+            children.len()
+        );
+        report.json["children"] = json!(children);
+    }
+    Ok(report)
+}
+
+/// Ends one grant and nothing below it.
+async fn end_one(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyResult<Report> {
     let journal = host.journal()?;
     let grant = get(&journal, id)?;
     let cause = Cause::new(KERNEL);
@@ -1704,6 +1787,8 @@ pub struct Maintenance {
     /// Grants marked expired: not approved or not issued in time, or their fiber was disposed by
     /// expiry.
     pub expired: Vec<String>,
+    /// Grants ended because the grant they were made from is over.
+    pub orphaned: Vec<String>,
     /// The journal's garbage collection.
     pub gc: cylinder_core::journal::GcReport,
 }
@@ -1763,6 +1848,18 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
                 tx.audit(&Cause::new(KERNEL), "grant.expired", &grant.id, &json!({}))
             })?;
             out.expired.push(grant.id.clone());
+        }
+    }
+    let ending = Ending {
+        reason: child::PARENT_ENDED,
+        by: DecidedBy::System,
+        device: None,
+        audit: Value::Null,
+    };
+    for id in child::orphans(&journal)? {
+        // One that cannot be finished now is tried again by the next command.
+        if end_with(app, host, &id, &ending).await.is_ok() {
+            out.orphaned.push(id);
         }
     }
     Ok(out)

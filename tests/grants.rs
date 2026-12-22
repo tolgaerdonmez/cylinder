@@ -7,6 +7,7 @@ use std::sync::Arc;
 use cylinder::clock::{DAY, HOUR, MINUTE, ManualClock};
 use cylinder::grant::wait::{NoSync, Syncer, wait};
 use cylinder::grant::{self, DecidedBy, NewGrant, State};
+use cylinder::kernel::Requester;
 use cylinder::redact::Secret;
 use support::{Env, show};
 
@@ -858,4 +859,235 @@ fn waiters_issue_an_approved_grant_once() {
     assert_eq!(*hub.asked.borrow(), [Some(("ar_1".to_owned(), 25))]);
     assert_eq!(records(&env, "grant.issued", &g).len(), 1);
     assert!(env.ws.join(&g).join("env").exists());
+}
+
+/// `cy --json grant <subject> --repo acme/lib` as a job in `parent`'s workspace.
+fn ask_as_job(env: &Env, parent: &str, subject: &str, profile: &str) -> (i32, serde_json::Value) {
+    let out = env
+        .cy()
+        .envs(env.workspace_env(parent))
+        .args(["--json", "grant", subject, "--profile", profile])
+        .args(["--repo", "acme/lib"])
+        .args(support::EXPLAINED)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", show(&out))),
+    )
+}
+
+fn child_of(parent: &str) -> NewGrant {
+    NewGrant {
+        subject: "more".into(),
+        profile: "github-reader".into(),
+        repos: vec!["acme/lib".into()],
+        requester: Some((Requester::Job, Some(parent.to_owned()))),
+        what: Some("Read the parser".into()),
+        why: Some("The bug is in its error path".into()),
+        ..NewGrant::default()
+    }
+}
+
+/// An active parent that may live two hours, on a clock the test moves.
+fn short_parent(env: &Env) -> (Arc<ManualClock>, cylinder::app::App, String) {
+    let clock = Arc::new(ManualClock::at(jiff::Timestamp::now().as_millisecond()));
+    let app = env.app_with(clock.clone());
+    let new = NewGrant {
+        subject: "w1".into(),
+        profile: "github-worker".into(),
+        repos: vec!["acme/app".into()],
+        max_ttl: Some("2h".into()),
+        ..NewGrant::default()
+    };
+    let parent = id(&runtime().block_on(grant::request(&app, new)).unwrap().json);
+    (clock, app, parent)
+}
+
+fn issued_child(app: &cylinder::app::App, parent: &str) -> String {
+    let child = id(&runtime()
+        .block_on(grant::request(app, child_of(parent)))
+        .unwrap()
+        .json);
+    grant::approve::apply_factor(app, &child, device(None)).unwrap();
+    let r = runtime().block_on(grant::resume(app, &child)).unwrap();
+    assert_eq!(r.json["state"], "active");
+    child
+}
+
+#[test]
+fn a_job_asks_for_a_child_grant() {
+    let env = Env::new();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let (code, v) = ask_as_job(&env, &parent, "w1-read", "github-reader");
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["needs"], "word");
+    assert_eq!(v["requester"], "job");
+    let stored = grant::get(&env.app().journal().unwrap(), &id(&v)).unwrap();
+    assert_eq!(stored.request.parent.as_deref(), Some(parent.as_str()));
+    // Writing needs an owner factor, although an orchestrator would get it at once.
+    let (code, v) = ask_as_job(&env, &parent, "w1-write", "github-worker");
+    assert_eq!((code, v["needs"].as_str()), (3, Some("strong")), "{v}");
+    // Raw capabilities are not a thing a job can name; a profile that does not exist is refused.
+    let (code, v) = ask_as_job(&env, &parent, "w1-x", "github:acme/lib#contents=write");
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["error"]["code"], "grant.unknown_profile");
+}
+
+#[test]
+fn a_fourth_open_request_is_refused() {
+    let env = Env::new();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let first = id(&ask_as_job(&env, &parent, "a", "github-reader").1);
+    for subject in ["b", "c"] {
+        assert_eq!(ask_as_job(&env, &parent, subject, "github-reader").0, 3);
+    }
+    let (code, v) = ask_as_job(&env, &parent, "d", "github-reader");
+    assert_eq!(code, 1);
+    assert_eq!(v["error"]["code"], "grant.request.limit");
+    let refused = records(&env, "grant.request.refused", &parent);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0]["reason"], "grant.request.limit");
+    assert_eq!(refused[0]["subject"], "d");
+    // An approved one is still open; a withdrawn one makes room.
+    grant::approve::apply_factor(&env.app(), &first, device(None)).unwrap();
+    assert_eq!(ask_as_job(&env, &parent, "d", "github-reader").0, 1);
+    env.json(&["grant", "end", &first]);
+    assert_eq!(ask_as_job(&env, &parent, "d", "github-reader").0, 3);
+    // Another job has its own three.
+    let other = id(&env.grant(&["w2", "--repo", "acme/app"], 0));
+    assert_eq!(ask_as_job(&env, &other, "e", "github-reader").0, 3);
+}
+
+#[test]
+fn a_child_cannot_ask() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let child = issued_child(&app, &parent);
+    let (code, v) = ask_as_job(&env, &child, "deeper", "github-reader");
+    assert_eq!(code, 1);
+    assert_eq!(v["error"]["code"], "grant.request.depth");
+    assert_eq!(
+        records(&env, "grant.request.refused", &child)[0]["reason"],
+        "grant.request.depth"
+    );
+}
+
+#[test]
+fn a_job_whose_grant_is_over_cannot_ask() {
+    let env = Env::new();
+    let (clock, app, parent) = short_parent(&env);
+    let ask = |parent: &str| {
+        runtime()
+            .block_on(grant::request(&app, child_of(parent)))
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(ask("g_missing"), "grant.request.parent");
+    // Past its end, although no command has marked it expired yet.
+    clock.advance(2 * HOUR + 1);
+    assert_eq!(ask(&parent), "grant.request.parent");
+    env.json(&["grant", "end", &parent]);
+    assert_eq!(ask(&parent), "grant.request.parent");
+    assert_eq!(records(&env, "grant.request.refused", &parent).len(), 2);
+}
+
+#[test]
+fn ending_a_parent_ends_its_children() {
+    let env = Env::new();
+    let app = env.app();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let active = issued_child(&app, &parent);
+    let (_, v) = ask_as_job(&env, &parent, "waiting", "github-reader");
+    let waiting = id(&v);
+    let unrelated = id(&env.grant(&["w2", "--repo", "acme/app"], 0));
+    let (code, v, out) = env.json(&["grant", "end", &parent]);
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert_eq!(v["children"].as_array().unwrap().len(), 2);
+    for child in [&active, &waiting] {
+        assert_eq!(env.json(&["grant", "show", child]).1["state"], "ended");
+        assert_eq!(
+            records(&env, "grant.ended", child)[0]["reason"],
+            "parent ended"
+        );
+    }
+    assert!(!env.ws.join(&active).exists());
+    assert_eq!(
+        env.json(&["grant", "show", &unrelated]).1["state"],
+        "active"
+    );
+}
+
+#[test]
+fn an_expired_parent_ends_its_children() {
+    let env = Env::new();
+    let (clock, app, parent) = short_parent(&env);
+    let child = issued_child(&app, &parent);
+    let journal = app.journal().unwrap();
+    // The parent goes idle while its child would live on.
+    let fiber = grant::get(&journal, &parent).unwrap().fiber_id.unwrap();
+    let now = clock.now();
+    journal
+        .set_expiry(
+            &cylinder_core::Cause::new("test"),
+            &fiber,
+            Some(now + MINUTE),
+        )
+        .unwrap();
+    let record = || grant::get(&journal, &child).unwrap();
+    grant::live(&journal, &record(), clock.now()).unwrap();
+    clock.advance(2 * MINUTE);
+    assert_eq!(
+        grant::live(&journal, &record(), clock.now())
+            .unwrap_err()
+            .code,
+        "grant.expired",
+        "not alive without its parent, before any command noticed"
+    );
+    // What a later command finds: the parent is expired, the child follows.
+    journal
+        .set_expiry(&cylinder_core::Cause::new("test"), &fiber, Some(1))
+        .unwrap();
+    let (code, v, out) = env.json(&["gc"]);
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert_eq!(v["orphaned"][0], child.as_str());
+    assert_eq!(grant::get(&journal, &parent).unwrap().state, State::Expired);
+    assert_eq!(record().state, State::Ended);
+    let ended = &records(&env, "grant.ended", &child)[0];
+    assert_eq!(ended["reason"], "parent ended");
+    assert_eq!(ended["decided_by"], "system");
+}
+
+#[test]
+fn a_child_is_capped_by_its_parent() {
+    let env = Env::new();
+    let (clock, app, parent) = short_parent(&env);
+    let journal = app.journal().unwrap();
+    let ends = grant::get(&journal, &parent)
+        .unwrap()
+        .max_expires_at
+        .unwrap();
+    let child = issued_child(&app, &parent);
+    let child = grant::get(&journal, &child).unwrap();
+    assert!(child.max_expires_at.unwrap() <= ends);
+    // The owner is told the lifetime it can really have.
+    assert!(child.request.max_ttl_ms <= 2 * HOUR);
+    // Nor may the request wait longer than the parent lives; issuing late gives what is left.
+    clock.advance(HOUR + 30 * MINUTE);
+    let late = id(&runtime()
+        .block_on(grant::request(&app, child_of(&parent)))
+        .unwrap()
+        .json);
+    assert_eq!(
+        grant::get(&journal, &late).unwrap().pending_until,
+        Some(ends)
+    );
+    grant::approve::apply_factor(&app, &late, device(None)).unwrap();
+    clock.advance(20 * MINUTE);
+    runtime().block_on(grant::resume(&app, &late)).unwrap();
+    assert_eq!(
+        grant::get(&journal, &late).unwrap().max_expires_at,
+        Some(ends)
+    );
 }
