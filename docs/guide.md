@@ -299,8 +299,15 @@ cy device remove <name>
 ```
 
 Open the link on the device, or scan the code.
-Both sides then show six words. **Compare them, and confirm the prompt only when they are the same and you started the pairing yourself.**
-The prompt says `add an approver device`, the device's name and the words.
+The device then shows six words, and this Mac asks you for them.
+A prompt says `add an approver device`, the device's name and six words. **Confirm it only when the device shows exactly these words. Otherwise cancel, and `cy` asks again with other words,** up to three times.
+Some words are wrong on purpose, the first ones always, so that you look at the device: strange words are no sign of an attack.
+Each prompt waits three minutes.
+If you confirm wrong words or cancel all three, nothing is added and the link is used up; start again.
+If the words on the device never came up, another program opened your link: find out which before you pair again.
+Take the words only from the device's own screen, never from a terminal, a chat or an agent.
+
+When your owner key is behind a passphrase, `cy` shows four lines in the terminal instead, and asks for the passphrase after you choose the right one.
 Whoever holds a paired device can approve for every box on the roster, so decline a prompt you did not start.
 
 `--tiers word` limits a device to `word` requests.

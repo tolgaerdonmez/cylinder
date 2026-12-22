@@ -25,6 +25,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::carrier::{Call, Carrier, HubError, Method, TOTAL, WAIT_EXTRA, check_url};
+use super::compare::{Answer, Question};
 use super::request::clean;
 use super::store::{self, Me};
 use super::{PLUGIN, apply, refusal_error, sync};
@@ -32,7 +33,7 @@ use crate::app::App;
 use crate::fsutil;
 use crate::kernel::prompt::quoted;
 use crate::output::{CyError, CyResult, EXIT_USAGE};
-use crate::presence::PresenceError;
+use crate::presence::{self, PresenceError};
 use crate::redact::{self, Secret};
 use crate::secrets::{identity, root};
 
@@ -51,6 +52,24 @@ pub trait OwnerKey {
     ///
     /// `approval.not_confirmed` when the owner said no, or the key cannot be read.
     fn confirm(&self, reason: &str) -> CyResult<SigningKey>;
+
+    /// The key, after the owner found the words of a new device among wrong ones.
+    ///
+    /// # Errors
+    ///
+    /// The owner cannot be asked, or the key cannot be read.
+    fn compare(&self, question: &Question) -> CyResult<Answer<SigningKey>> {
+        question.in_turn(|text| unless_declined(self.confirm(text)))
+    }
+}
+
+/// A no as `None`; every other error stays one.
+fn unless_declined<T>(answer: CyResult<T>) -> CyResult<Option<T>> {
+    match answer {
+        Ok(yes) => Ok(Some(yes)),
+        Err(e) if e.code == "approval.not_confirmed" => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// The owner key where cylinder keeps it: in the Keychain root behind Touch ID or the account
@@ -106,29 +125,67 @@ impl OwnerKey for LocalOwner<'_> {
             }
             let key =
                 root::owner_signing_key(&self.app.state_dir).map_err(crate::boxes::secret_error)?;
-            confirm_presence(self.app, reason)?;
+            confirm_presence(self.app, reason, presence::TIMEOUT)?;
             return Ok(key);
         }
         crate::output::errln(&format!("cy: your passphrase will {reason}"));
         crate::boxes::owner_key(self.app, self.passphrase_file.clone(), reason)
     }
+
+    fn compare(&self, question: &Question) -> CyResult<Answer<SigningKey>> {
+        let left = || question.time_left(self.app.clock.now_ms());
+        if self.in_keychain()? && self.passphrase_file.is_none() {
+            let key =
+                root::owner_signing_key(&self.app.state_dir).map_err(crate::boxes::secret_error)?;
+            return question.in_turn(|text| {
+                // Out of time is a no.
+                let Some(left) = left() else {
+                    return Ok(None);
+                };
+                Ok(unless_declined(confirm_presence(self.app, text, left))?.map(|()| key.clone()))
+            });
+        }
+        let Some(mut tty) = crate::grant::approve::terminal() else {
+            if self.passphrase_file.is_some() {
+                // The owner gave the passphrase away, and there is nobody to ask.
+                return self.confirm(&question.without_words()).map(Answer::Right);
+            }
+            return Err(CyError::new(
+                "approval.no_tty",
+                "the owner has to compare the device's words at a terminal",
+            )
+            .exit(crate::output::EXIT_PENDING));
+        };
+        let mut input = std::io::BufReader::new(tty.try_clone().map_err(CyError::internal)?);
+        Ok(match question.in_list(&mut input, &mut tty)? {
+            Answer::Right(()) => Answer::Right(crate::boxes::owner_key(
+                self.app,
+                self.passphrase_file.clone(),
+                "add an approver device",
+            )?),
+            Answer::Wrong => Answer::Wrong,
+            Answer::None => Answer::None,
+        })
+    }
 }
 
-fn confirm_presence(app: &App, reason: &str) -> CyResult<()> {
-    app.presence.confirm(reason).map_err(|e| match e {
-        PresenceError::Declined(why) => CyError::new(
-            "approval.not_confirmed",
-            format!("the owner did not confirm ({why})"),
-        ),
-        PresenceError::Unavailable(why) => CyError::new(
-            "approval.no_presence",
-            format!(
-                "this needs the owner at this Mac to confirm with Touch ID or the account \
-                 password ({why})"
+fn confirm_presence(app: &App, reason: &str, within: Duration) -> CyResult<()> {
+    app.presence
+        .confirm_within(reason, within)
+        .map_err(|e| match e {
+            PresenceError::Declined(why) => CyError::new(
+                "approval.not_confirmed",
+                format!("the owner did not confirm ({why})"),
             ),
-        )
-        .exit(crate::output::EXIT_PENDING),
-    })
+            PresenceError::Unavailable(why) => CyError::new(
+                "approval.no_presence",
+                format!(
+                    "this needs the owner at this Mac to confirm with Touch ID or the account \
+                 password ({why})"
+                ),
+            )
+            .exit(crate::output::EXIT_PENDING),
+        })
 }
 
 fn audit(app: &App, action: &str, subject: &str, data: &serde_json::Value) -> CyResult<()> {
@@ -557,7 +614,7 @@ pub enum Step {
         /// When it ends.
         expires_at: i64,
     },
-    /// A device claimed it and its claim holds; the owner has to compare the words now.
+    /// A device claimed it and its claim holds; the owner is asked for its words now.
     Claimed {
         /// Its id.
         device_id: String,
@@ -567,8 +624,8 @@ pub enum Step {
         platform: Platform,
         /// What its decide key needs, as it says.
         presence: Presence,
-        /// The six words.
-        words: [&'static str; 6],
+        /// Always empty: the words are on the device, and the owner has to look there.
+        words: [&'static str; 0],
         /// The device the new roster will drop.
         replaces: Option<String>,
     },
@@ -717,30 +774,37 @@ fn replaced(roster: &Roster, name: &str, claim: &Claim) -> Vec<Device> {
         .collect()
 }
 
-/// The reason in the prompt: what is added, the name, the words, and nothing the device did not
+/// What the owner is asked: what is added, the name, the words, and nothing the device did not
 /// sign. The name is quoted, so that text in it cannot pass for the words.
-fn pair_reason(name: &str, claim: &Claim, words: &str, replaces: &[Device]) -> String {
-    let mut reason = format!(
-        "add an approver device {} with the words: {words}",
-        quoted(name)
-    );
+fn pair_question(name: &str, claim: &Claim, replaces: &[Device], ends_at: i64) -> Question {
+    let mut more = String::new();
     if claim.name != name {
-        let _ = write!(reason, "; it calls itself {}", quoted(&claim.name));
+        let _ = write!(more, "; it calls itself {}", quoted(&claim.name));
     }
     for old in replaces {
-        let _ = write!(reason, "; it replaces the device {}", quoted(&old.name));
+        let _ = write!(more, "; it replaces the device {}", quoted(&old.name));
     }
     if claim.presence == Presence::None {
-        reason.push_str("; it approves WITHOUT a presence check");
+        more.push_str("; it approves WITHOUT a presence check");
         if claim.platform == Platform::Macos {
-            reason.push_str(" (--allow-no-presence)");
+            more.push_str(" (--allow-no-presence)");
         }
     }
-    reason
+    let what = format!("add an approver device {}", quoted(name));
+    Question::new(what, more, claim.words(), ends_at)
 }
 
-/// `cy device pair`: opens an offer, waits for a device to claim it, checks the claim, shows the
-/// six words and, when the owner confirms them, signs and publishes the next roster.
+/// Why nothing was added, without saying which words were right.
+const WRONG_WORDS: &str = "the words you chose are not the ones of the device that opened this \
+                           link. Some words are wrong on purpose; start again and look at the \
+                           device";
+const NO_WORDS: &str = "you confirmed none of the words. If the device did show six words and they \
+                        were never offered, another program opened the link: find out which before \
+                        you pair again";
+
+/// `cy device pair`: opens an offer, waits for a device to claim it, checks the claim, asks the
+/// owner for the six words on the device and, when they are right, signs and publishes the next
+/// roster.
 ///
 /// `show` gets every step; `cancelled` ends an open offer.
 ///
@@ -838,7 +902,8 @@ pub async fn pair(
     confirm_claim(&pairing, owner, options, show, &claim).await
 }
 
-/// Shows the owner the keys that claimed the offer and, on a yes, puts them on the roster.
+/// Asks the owner about the keys that claimed the offer and, when he finds their words, puts them on
+/// the roster.
 async fn confirm_claim(
     pairing: &Pairing<'_>,
     owner: &dyn OwnerKey,
@@ -878,23 +943,32 @@ async fn confirm_claim(
         show(&Step::Rejected { reason });
         return Ok(PairEnd::Rejected(e.message));
     }
-    let words = claim.words();
     show(&Step::Claimed {
         device_id: device.id.clone(),
         name: name.clone(),
         platform: device.platform,
         presence: device.presence,
-        words,
+        words: [],
         replaces: replaces.first().map(|d| d.id.clone()),
     });
-    let reason = pair_reason(&name, claim, &words.join(" "), &replaces);
-    let key = match owner.confirm(&reason) {
+    let question = pair_question(&name, claim, &replaces, pairing.expires_at);
+    let answer = match owner.compare(&question) {
+        Ok(Answer::Right(key)) => Ok(key),
+        Ok(Answer::Wrong) => Err(WRONG_WORDS.to_owned()),
+        Ok(Answer::None) if pairing.over() => {
+            show(&Step::Expired);
+            return Ok(PairEnd::Expired);
+        }
+        Ok(Answer::None) => Err(NO_WORDS.to_owned()),
+        Err(e) => Err(e.message),
+    };
+    let key = match answer {
         Ok(key) => key,
-        Err(e) => {
+        Err(why) => {
             let reason = RejectReason::Declined;
             pairing.reject(reason).await?;
             show(&Step::Rejected { reason });
-            return Ok(PairEnd::Rejected(e.message));
+            return Ok(PairEnd::Rejected(why));
         }
     };
     if pairing.over() {

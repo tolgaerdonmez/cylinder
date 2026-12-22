@@ -21,7 +21,7 @@ use cylinder::grant::{self, DecidedBy, State};
 use cylinder_approval::pairing::{Claim, Offer, RejectReason, Secret};
 use cylinder_approval::soft::ed25519_from_seed;
 use cylinder_approval::{Platform, Presence, Roster, Signer as _, Tier, b64_encode};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn roster(w: &World) -> Roster {
     store::roster(&w.app).unwrap().unwrap().into_body()
@@ -37,12 +37,15 @@ async fn pair(
 ) -> (PairEnd, Vec<Value>) {
     let steps: Arc<Mutex<Vec<Value>>> = Arc::default();
     let seen = steps.clone();
+    let screen = key.screen.clone();
     w.hub.with(|s| {
         s.pairing = None;
         s.rejected = None;
         s.on_poll = Some(Box::new(move || {
             let link = seen.lock().unwrap()[0]["link"].as_str().unwrap().to_owned();
-            claim(&link)
+            let claim = claim(&link);
+            *screen.lock().unwrap() = claim.as_ref().map(|c| c.words().join(" "));
+            claim
         }));
     });
     let mut show = |step: &owner::Step| {
@@ -322,13 +325,7 @@ async fn a_device_is_paired() {
     assert_eq!(w.hub.with(|s| s.roster.as_ref().unwrap().version), 3);
 
     let claimed = step(&steps, "claimed");
-    let words: Vec<&str> = claimed["words"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|w| w.as_str().unwrap())
-        .collect();
-    assert_eq!(words.len(), 6);
+    assert_eq!(claimed["words"], json!([]), "the words are on the device");
     assert_eq!(claimed["device_id"], new.id().as_str());
     assert_eq!(claimed["platform"], "ios");
     assert_eq!(claimed["presence"], "biometry");
@@ -337,15 +334,17 @@ async fn a_device_is_paired() {
     assert_eq!(confirmed["roster_version"], 3);
     assert_eq!(confirmed["device_id"], new.id().as_str());
 
-    // The prompt: what is added, the name and the words, and not the unsigned model.
+    // The prompts: what is added, the name and the words, and not the unsigned model. The first
+    // is wrong and the last is right.
+    let words = w.owner.screen.lock().unwrap().clone().unwrap();
     let asked = w.owner.presence.asked();
-    assert_eq!(
-        asked.last().unwrap(),
-        &format!(
-            "add an approver device \"tablet\" with the words: {}",
-            words.join(" ")
-        )
-    );
+    let asked: Vec<&String> = asked.iter().filter(|a| a.contains("the words: ")).collect();
+    assert!(asked.len() == 2 || asked.len() == 3, "{asked:?}");
+    for (i, reason) in asked.iter().enumerate() {
+        assert!(reason.starts_with("add an approver device \"tablet\" with the words: "));
+        assert!(reason.contains("wrong on purpose") && !reason.contains("Model-X"));
+        assert_eq!(reason.contains(&words), i == asked.len() - 1, "{reason}");
+    }
     assert!(steps.iter().all(|s| !s.to_string().contains("Model-X")));
 
     // It can decide now.
@@ -373,7 +372,7 @@ async fn the_prompt_names_what_the_owner_must_know() {
         "{reason}"
     );
     assert!(
-        reason.ends_with("; it calls itself \"x\\\" with the words: able about\""),
+        reason.contains("; it calls itself \"x\\\" with the words: able about\". Confirm only if"),
         "{reason}"
     );
     assert_eq!(roster(&w).devices[1].name, "tablet");
@@ -413,9 +412,58 @@ async fn a_declined_prompt_rejects() {
     let no = TestOwner::declining();
     let (end, steps) = pair(&w, &no, &PairOptions::default(), phone_claim(5, "tablet")).await;
     assert!(matches!(end, PairEnd::Rejected(_)));
-    assert_eq!(no.presence.asked().len(), 1);
+    assert_eq!(no.presence.asked().len(), 3);
     assert_eq!(step(&steps, "rejected")["reason"], "declined");
     assert_eq!(w.hub.with(|s| s.rejected), Some(RejectReason::Declined));
+    assert_eq!(roster(&w), before);
+}
+
+/// Whoever confirms without a look at the device adds nothing, and nothing says which words were
+/// right.
+#[tokio::test]
+async fn confirming_at_once_adds_nothing() {
+    let w = World::new();
+    let before = roster(&w);
+    for _ in 0..5 {
+        let blind = TestOwner::blind();
+        let (end, steps) = pair(
+            &w,
+            &blind,
+            &PairOptions::default(),
+            phone_claim(5, "tablet"),
+        )
+        .await;
+        assert_eq!(
+            blind.presence.asked().len(),
+            1,
+            "it is over after the first"
+        );
+        assert_eq!(step(&steps, "rejected")["reason"], "declined");
+        assert_eq!(w.hub.with(|s| s.rejected), Some(RejectReason::Declined));
+        assert_eq!(roster(&w), before);
+
+        let words = blind.screen.lock().unwrap().clone().unwrap();
+        for text in [
+            format!("{end:?}"),
+            json!(steps).to_string(),
+            format!("{:?}", w.env.audit()),
+        ] {
+            assert!(!text.contains(&words), "{text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_right_words_too_late_add_nothing() {
+    let w = World::new();
+    let before = roster(&w);
+    let slow = TestOwner {
+        takes: Some((w.clock.clone(), 6 * MINUTE)),
+        ..TestOwner::new()
+    };
+    let (end, steps) = pair(&w, &slow, &PairOptions::default(), phone_claim(5, "tablet")).await;
+    assert_eq!(end, PairEnd::Expired);
+    assert_eq!(steps.last().unwrap()["step"], "expired");
     assert_eq!(roster(&w), before);
 }
 
@@ -433,12 +481,9 @@ async fn a_mac_device_needs_presence() {
     };
     pair(&w, &w.owner, &options, mac).await;
     assert!(
-        w.owner
-            .presence
-            .asked()
-            .last()
-            .unwrap()
-            .ends_with("; it approves WITHOUT a presence check (--allow-no-presence)")
+        w.owner.presence.asked().last().unwrap().contains(
+            "; it approves WITHOUT a presence check (--allow-no-presence). Confirm only if"
+        )
     );
     assert_eq!(roster(&w).devices[1].tiers, [Tier::Word]);
 }
@@ -474,7 +519,7 @@ async fn the_same_name_replaces() {
             .asked()
             .last()
             .unwrap()
-            .ends_with("; it replaces the device \"phone\"")
+            .contains("; it replaces the device \"phone\". Confirm only if")
     );
     let held = roster(&w);
     let names: Vec<_> = held.devices.iter().map(|d| (&d.name, &d.id)).collect();

@@ -566,7 +566,10 @@ pub async fn run(dir: &Path, command: Command) -> DevResult<()> {
         let presence = serde_json::from_value(json!(presence)).map_err(text)?;
         let (mut device, offer, words) =
             DevDevice::claim(dir, &link, &name, platform, presence).await?;
-        say(&format!("compare with the Mac: {}", words.join(" ")));
+        say(&format!(
+            "the Mac asks for these words: {}",
+            words.join(" ")
+        ));
         let roster = device.confirmed(&offer).await?;
         say(&format!(
             "paired as {} (roster {})",

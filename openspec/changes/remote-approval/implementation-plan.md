@@ -124,6 +124,10 @@
   - The BIP-39 English list (2048 words, widely available in Swift and Rust), embedded as a text file.
 - **Choice**: BIP-39 English, six words (66 bits).
 - **Rationale**: contract 5.3; a same-user attacker can grind short codes.
+- **How they are compared**: the prompt is a question. It comes up to three times, and only one set of words is the device's, never the first. In the first real try a prompt with the right words was confirmed within three seconds, without a look at the device.
+  - Not a dialog of cy's own: a program of the same user can click it. No program can answer the macOS prompt.
+  - Not the right words in the terminal as well: the owner would compare the Mac with itself.
+  - What is left: cancelling once and then guessing is right half the time.
 
 ### D16: Hub settings
 
