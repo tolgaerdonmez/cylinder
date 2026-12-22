@@ -1,0 +1,287 @@
+//! The body of a box's sync call and the hub's answer (design, "The box sync").
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::keys::is_hex;
+use crate::{Body, Domain, JsonText, Refusal, Signed};
+
+/// The longest wait a sync may ask for.
+pub const MAX_WAIT_SECONDS: u32 = 25;
+
+/// Who decided a request (contract 5.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecidedBy {
+    /// A device's signature.
+    Device,
+    /// The owner key's signature.
+    OwnerKey,
+    /// A presence prompt the box checked itself.
+    LocalPresence,
+    /// A passphrase the box checked itself.
+    LocalPassphrase,
+    /// The owner's word, relayed by the orchestrator.
+    Quote,
+    /// Withdrawn by the requester.
+    Requester,
+    /// Expired.
+    System,
+    /// Policy alone.
+    Policy,
+}
+
+/// What became of a request on its box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResolutionState {
+    /// Still pending: the resolution reports a refused decision.
+    Pending,
+    /// Approved.
+    Approved,
+    /// Denied.
+    Denied,
+    /// Expired.
+    Expired,
+    /// Withdrawn by the requester.
+    Withdrawn,
+}
+
+/// A decision the box refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusalReport {
+    /// [`Refusal::code`].
+    pub code: String,
+    /// For people.
+    pub message: String,
+    /// When.
+    pub at: i64,
+    /// The device the decision named, if any.
+    pub device: Option<String>,
+}
+
+/// What happened to a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolution {
+    /// The request's id.
+    pub request: String,
+    /// Its state on the box.
+    pub state: ResolutionState,
+    /// Who decided it.
+    pub decided_by: Option<DecidedBy>,
+    /// The device, when one decided.
+    pub device: Option<String>,
+    /// When.
+    pub at: i64,
+    /// The owner's note.
+    pub note: Option<String>,
+    /// The last decision the box refused.
+    pub refusal: Option<RefusalReport>,
+}
+
+/// One audit record, as the box stores it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditRecord {
+    /// Its number.
+    pub seq: i64,
+    /// When.
+    pub at: i64,
+    /// The plugin.
+    pub plugin: String,
+    /// The action.
+    pub action: String,
+    /// The subject.
+    pub subject: String,
+    /// The details, as the exact text the hash covers.
+    pub data: JsonText,
+    /// The hash of the record before.
+    pub prev_hash: String,
+    /// Its hash.
+    pub hash: String,
+}
+
+/// New audit records.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Audit {
+    /// The last record the hub acknowledged.
+    pub after: i64,
+    /// The records after it.
+    pub records: Vec<AuditRecord>,
+}
+
+/// What a box did with a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandState {
+    /// Done.
+    Applied,
+    /// The grant was over already.
+    AlreadyEnded,
+    /// Refused.
+    Refused,
+    /// It came too late.
+    Expired,
+}
+
+/// The result of a command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandResult {
+    /// The command's id.
+    pub id: String,
+    /// What happened.
+    pub state: CommandState,
+    /// When.
+    pub at: i64,
+    /// Why, when it was refused.
+    pub message: Option<String>,
+}
+
+/// A wait for a decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    /// The request.
+    pub request: String,
+    /// At most [`MAX_WAIT_SECONDS`].
+    pub seconds: u32,
+}
+
+/// What a box hands to the hub, signed by the box key as one body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncBody {
+    /// The version, 1.
+    pub v: u64,
+    /// The box.
+    #[serde(rename = "box")]
+    pub box_name: String,
+    /// When.
+    pub time: i64,
+    /// 32 hex characters; the hub takes each once.
+    pub nonce: String,
+    /// The roster version the box holds.
+    pub roster_version: u64,
+    /// New requests, each signed on its own.
+    pub requests: Vec<Signed>,
+    /// What happened to requests.
+    pub resolutions: Vec<Resolution>,
+    /// Changed grants, as rows of `GET /v1/grants` (contract 5.3).
+    pub grants: Vec<Value>,
+    /// New audit records.
+    pub audit: Audit,
+    /// Results of commands.
+    pub commands: Vec<CommandResult>,
+    /// Wait for a decision on this request.
+    pub wait: Option<Wait>,
+}
+
+impl Body for SyncBody {
+    const DOMAIN: Domain = Domain::BoxSync;
+
+    fn validate(&self) -> Result<(), Refusal> {
+        if !is_hex(&self.nonce, 32) {
+            Err(Refusal::malformed("`nonce` is not 32 hex characters"))
+        } else if self
+            .wait
+            .as_ref()
+            .is_some_and(|w| w.seconds > MAX_WAIT_SECONDS)
+        {
+            Err(Refusal::malformed("`wait.seconds` is above 25"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// What the hub stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Acked {
+    /// The last audit record.
+    pub audit_seq: i64,
+    /// Request ids.
+    pub requests: Vec<String>,
+    /// Request ids whose resolution was stored.
+    pub resolutions: Vec<String>,
+    /// Command ids whose result was stored.
+    pub commands: Vec<String>,
+}
+
+/// A decision on its way to the box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionDelivery {
+    /// The request it is for, as the hub says.
+    pub request: String,
+    /// The decision.
+    pub signed: Signed,
+}
+
+/// The hub's answer. It is not signed: the box checks each signed object in it, the roster
+/// first, then decisions, then commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncAnswer {
+    /// What need not be sent again.
+    pub acked: Acked,
+    /// A newer roster, if there is one.
+    pub roster: Option<Signed>,
+    /// Decisions.
+    pub decisions: Vec<DecisionDelivery>,
+    /// Commands.
+    pub commands: Vec<Signed>,
+    /// The hub's clock.
+    pub time: i64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::soft::ed25519_from_seed;
+
+    #[test]
+    fn a_sync_body_keeps_the_audit_text_byte_for_byte() {
+        let text = r#"{"z": 1.50,"a":[true, null]}"#;
+        let body = SyncBody {
+            v: 1,
+            box_name: "devbox".into(),
+            time: 1,
+            nonce: "0".repeat(32),
+            roster_version: 1,
+            requests: vec![],
+            resolutions: vec![],
+            grants: vec![serde_json::json!({ "id": "g_1" })],
+            audit: Audit {
+                after: 0,
+                records: vec![AuditRecord {
+                    seq: 1,
+                    at: 1,
+                    plugin: "p".into(),
+                    action: "a".into(),
+                    subject: "s".into(),
+                    data: JsonText::new(text.into()).unwrap(),
+                    prev_hash: "0".into(),
+                    hash: "1".into(),
+                }],
+            },
+            commands: vec![],
+            wait: Some(Wait {
+                request: "ar_1".into(),
+                seconds: MAX_WAIT_SECONDS,
+            }),
+        };
+        let key = ed25519_from_seed(&[1; 32]);
+        let read = Signed::seal(&body, &key).unwrap();
+        assert_eq!(*read, body);
+        assert_eq!(read.audit.records[0].data.as_str(), text);
+
+        let mut longer = body;
+        longer.wait = Some(Wait {
+            request: "ar_1".into(),
+            seconds: MAX_WAIT_SECONDS + 1,
+        });
+        assert_eq!(Signed::seal(&longer, &key).unwrap_err().code(), "malformed");
+    }
+
+    #[test]
+    fn decided_by_names() {
+        let name = |by| serde_json::to_value(by).unwrap();
+        assert_eq!(name(DecidedBy::OwnerKey), "owner-key");
+        assert_eq!(name(DecidedBy::LocalPassphrase), "local-passphrase");
+    }
+}

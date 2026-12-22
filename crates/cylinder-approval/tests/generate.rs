@@ -1,0 +1,1230 @@
+//! Writes `vectors/v1`. The keys are derived from public text and sign nothing else.
+//!
+//! `cargo test -p cylinder-approval --test generate` checks that the files are what this code
+//! makes; with `CYLINDER_WRITE_VECTORS=1` it writes them.
+
+// The generator reads as a list of cases; borrowing and splitting would only add noise.
+#![allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+
+use std::path::Path;
+
+use cylinder_approval::hubauth::{self, Call, CallAuth};
+use cylinder_approval::pairing::{
+    BoxPairing, Claim, NewDevice, Offer, PairingAction, RejectReason, Secret, words_input,
+};
+use cylinder_approval::soft::{P256Key, ed25519_from_seed, has_high_s, other_s};
+use cylinder_approval::{
+    Access, Body, BoxKind, Capability, Command, CommandKind, Constraints, Decision, Device, Domain,
+    Explanation, Hub, Kind, OWNER_DEVICE, Observed, ObservedVia, Platform, Presence, Prompt,
+    Request, Requester, Risk, RiskLevel, Role, Roster, RosterBox, Severity, Signed, Signer,
+    Subject, Tier, Verb, Verdict, Verified, b64_encode, device_id, digest,
+};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+const CREATED: i64 = 1_797_175_000_000;
+const DECIDED: i64 = 1_797_175_400_000;
+const NOW: i64 = 1_797_175_401_000;
+const EXPIRES: i64 = 1_797_178_600_000;
+const PAIRING: &str = "pr_4b6n5h2k9q0v";
+
+fn secret(name: &str) -> [u8; 32] {
+    Sha256::digest(format!("cylinder-approval test vector key: {name}").as_bytes()).into()
+}
+
+fn p256(name: &str) -> P256Key {
+    P256Key::from_bytes(&secret(name)).unwrap()
+}
+
+fn ed25519(name: &str) -> ed25519_dalek::SigningKey {
+    ed25519_from_seed(&secret(name))
+}
+
+/// The keys named in a file, with their private halves.
+fn keys(names: &[&str]) -> Value {
+    let all = names.iter().map(|name| {
+        let public = if is_ed25519(name) {
+            ed25519(name).public_key()
+        } else {
+            p256(name).public_key()
+        };
+        let entry = json!({
+            "private_b64": b64_encode(&secret(name)),
+            "public": public.to_string(),
+            "fingerprint": public.fingerprint(),
+        });
+        ((*name).to_owned(), entry)
+    });
+    Value::Object(all.collect())
+}
+
+fn is_ed25519(name: &str) -> bool {
+    name.starts_with("owner") || name.starts_with("box")
+}
+
+fn signer(name: &str) -> Box<dyn Signer> {
+    if is_ed25519(name) {
+        Box::new(ed25519(name))
+    } else {
+        Box::new(p256(name))
+    }
+}
+
+fn id(device: &str) -> String {
+    device_id(&p256(&format!("{device}_auth")).public_key())
+}
+
+fn device(name: &str, platform: Platform, presence: Presence, tiers: &[Tier]) -> Device {
+    let key = |role: &str| p256(&format!("{name}_{role}")).public_key();
+    Device {
+        id: id(name),
+        name: name.into(),
+        platform,
+        auth_key: key("auth"),
+        decide_key: key("decide"),
+        kem_key: Some(key("kem")),
+        presence,
+        tiers: tiers.to_vec(),
+        added_at: 1_797_170_000_000,
+    }
+}
+
+fn roster(version: u64) -> Roster {
+    let both = [Tier::Word, Tier::Strong];
+    let a_box = |name: &str, kind, enforced| RosterBox {
+        name: name.into(),
+        key: ed25519(&format!("box_{name}")).public_key(),
+        kind,
+        enforced,
+    };
+    Roster {
+        v: 1,
+        version,
+        issued_at: 1_797_170_000_000,
+        owner_key: ed25519("owner").public_key(),
+        hub: Hub {
+            urls: vec!["https://mac.example-tailnet.ts.net:8443".into()],
+        },
+        boxes: vec![
+            a_box("mac", BoxKind::Macos, false),
+            a_box("devbox", BoxKind::Linux, true),
+        ],
+        devices: vec![
+            device("phone", Platform::Ios, Presence::Biometry, &both),
+            device("tablet", Platform::Ios, Presence::None, &[Tier::Word]),
+        ],
+    }
+}
+
+/// The request of contract 4.1.
+fn request() -> Request {
+    let capability = "github:acme/lib#contents=write";
+    let risk = |text: &str| Risk {
+        level: RiskLevel::Warn,
+        text: format!("{text}: {capability}"),
+    };
+    Request {
+        v: 1,
+        id: "ar_5h2k9q0v7c3m1x8d4b6n".into(),
+        kind: Kind::Grant,
+        box_name: "devbox".into(),
+        tier: Tier::Strong,
+        title: "github-worker on acme/lib".into(),
+        requester: Requester {
+            role: Role::Job,
+            job: Some("fix-123".into()),
+            harness: Some("claude-code".into()),
+            parent_grant: Some("g_7c1e".into()),
+            observed: Some(Observed {
+                uid: 1001,
+                user: "worker".into(),
+                via: ObservedVia::Lease,
+            }),
+        },
+        subject: Subject {
+            grant: "g_91ab".into(),
+            profile: Some("github-worker".into()),
+            repos: vec!["acme/lib".into()],
+            mode: "user".into(),
+            idle_ttl_ms: 86_400_000,
+            max_ttl_ms: 604_800_000,
+        },
+        prompt: Prompt {
+            severity: Severity::High,
+            capabilities: vec![Capability {
+                capability: capability.into(),
+                verdict: Verdict::Strong,
+                labels: vec!["release".into()],
+                access: Access::Write,
+                severity: Severity::High,
+                text: "Change code in acme/lib".into(),
+            }],
+            risk: vec![risk("write access"), risk("labelled release")],
+            explanation: Explanation {
+                what: "Push the parser fix to a branch in acme/lib and open a pull request".into(),
+                why: "The release build fails on empty input. The fix belongs in acme/lib, and \
+                      this job can only write to acme/app."
+                    .into(),
+            },
+        },
+        created_at: CREATED,
+        expires_at: EXPIRES,
+        nonce: "5f1c0a9e2b7d4c61a8f03e5d7b9c1a2f".into(),
+        roster_version: 7,
+    }
+}
+
+/// A request with the fields that may be null set to null, from an orchestrator on the Mac.
+fn word_request() -> Request {
+    let mut r = request();
+    r.id = "ar_1x8d4b6n5h2k9q0v7c3m".into();
+    r.box_name = "mac".into();
+    r.tier = Tier::Word;
+    r.requester = Requester {
+        role: Role::Orchestrator,
+        job: None,
+        harness: None,
+        parent_grant: None,
+        observed: None,
+    };
+    r.subject.profile = None;
+    r.prompt.severity = Severity::Elevated;
+    let capability = &mut r.prompt.capabilities[0];
+    capability.verdict = Verdict::Word;
+    capability.labels = vec![];
+    capability.severity = Severity::Elevated;
+    r.prompt.risk.truncate(1);
+    r.prompt.explanation.what = "Größe prüfen und \"push\" – 修正 🚀".into();
+    r
+}
+
+fn sealed_request() -> Verified<Request> {
+    Signed::seal(&request(), &ed25519("box_devbox")).unwrap()
+}
+
+fn decision(device: &str, verb: Verb) -> Decision {
+    let r = sealed_request();
+    Decision {
+        v: 1,
+        request: r.id.clone(),
+        request_digest: r.digest(),
+        box_name: "devbox".into(),
+        decision: verb,
+        device: device.into(),
+        decided_at: DECIDED,
+        constraints: None,
+        note: None,
+    }
+}
+
+fn command() -> Command {
+    Command {
+        v: 1,
+        id: "cm_8d4b6n5h2k9q0v7c3m1x".into(),
+        command: CommandKind::GrantEnd,
+        box_name: "devbox".into(),
+        grant: "g_91ab".into(),
+        device: id("phone"),
+        issued_at: DECIDED,
+        expires_at: 1_797_176_000_000,
+    }
+}
+
+/// Signs any bytes, valid or not.
+fn sign_raw(domain: Domain, key: &str, body: &[u8]) -> Signed {
+    let key = signer(key);
+    Signed {
+        body_b64: b64_encode(body),
+        sig: b64_encode(&key.sign(&domain.signing_bytes(body))),
+        key: key.public_key().to_string(),
+    }
+}
+
+fn positive(name: &str, note: &str, domain: Domain, key: &str, body: &[u8]) -> Value {
+    json!({
+        "name": name,
+        "note": note,
+        "signer": key,
+        "domain": domain.as_str(),
+        "body": String::from_utf8(body.to_vec()).unwrap(),
+        "body_sha256": digest(body),
+        "signed_bytes_b64": b64_encode(&domain.signing_bytes(body)),
+        "signed": sign_raw(domain, key, body),
+    })
+}
+
+fn body_case<T: Body>(name: &str, note: &str, key: &str, body: &T) -> Value {
+    // Refuses to make a positive vector from an invalid body.
+    let sealed = Signed::seal(body, &*signer(key)).unwrap();
+    positive(name, note, T::DOMAIN, key, sealed.bytes())
+}
+
+/// What the cases of a file are checked against, unless a case says otherwise.
+fn context() -> Value {
+    json!({
+        "box": "devbox",
+        "now": NOW,
+        "pending": true,
+        "handled": false,
+        "held_roster_version": 6,
+        "owner_key": ed25519("owner").public_key().to_string(),
+        "roster": sign_raw(Domain::Roster, "owner", &serde_json::to_vec(&roster(7)).unwrap()),
+        "request": sealed_request().signed(),
+        "pairing": PAIRING,
+    })
+}
+
+fn request_file() -> Value {
+    let mut newer = serde_json::to_value(request()).unwrap();
+    newer["prompt"]["later"] = json!({ "field": [1, 2] });
+    newer["later"] = "a field this version does not know".into();
+    json!({
+        "description": "Requests, signed by a box key. `body_sha256` is the request_digest.",
+        "keys": keys(&["owner", "box_devbox", "box_mac"]),
+        "context": context(),
+        "cases": [
+            body_case("strong", "The request of contract 4.1.", "box_devbox", &request()),
+            body_case("word", "Null fields, and text beyond ASCII.", "box_mac", &word_request()),
+            positive(
+                "unknown_fields", "Unknown fields in a request are ignored.",
+                Domain::Request, "box_devbox", newer.to_string().as_bytes()
+            ),
+        ],
+    })
+}
+
+fn approve_file() -> Value {
+    let phone = id("phone");
+    let mut full = decision(&phone, Verb::Approve);
+    full.constraints = Some(Constraints {
+        max_ttl_ms: Some(3_600_000),
+    });
+    full.note = Some("ok for today".into());
+    let plain = decision(&phone, Verb::Approve);
+
+    // One body, one key, both forms of `s`.
+    let mut low = body_case("low_s", "`s` in the lower half.", "phone_decide", &plain);
+    let mut high = low.clone();
+    high["name"] = "high_s".into();
+    high["note"] = "The same signature with `s` replaced by `n - s`: not normalized, valid.".into();
+    let body = serde_json::to_vec(&plain).unwrap();
+    let one = p256("phone_decide").sign(&Domain::Decision.signing_bytes(&body));
+    let other = other_s(&one).unwrap();
+    let (low_sig, high_sig) = if has_high_s(&one) {
+        (other, one)
+    } else {
+        (one, other)
+    };
+    assert!(has_high_s(&high_sig) && !has_high_s(&low_sig));
+    low["signed"]["sig"] = b64_encode(&low_sig).into();
+    high["signed"]["sig"] = b64_encode(&high_sig).into();
+
+    json!({
+        "description": "Decisions that approve the request in `context`.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": context(),
+        "cases": [
+            body_case("full", "All fields.", "phone_decide", &full),
+            low,
+            high,
+            body_case(
+                "owner_key", "Signed by the owner key.", "owner",
+                &decision(OWNER_DEVICE, Verb::Approve)
+            ),
+        ],
+    })
+}
+
+fn deny_file() -> Value {
+    let phone = id("phone");
+    let mut noted = decision(&phone, Verb::Deny);
+    noted.note = Some("use the reader profile".into());
+    json!({
+        "description": "Decisions that deny the request in `context`.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": context(),
+        "cases": [
+            body_case("auth_key", "Deny needs no presence. With a note.", "phone_auth", &noted),
+            body_case(
+                "decide_key", "The decide key may deny too.", "phone_decide",
+                &decision(&phone, Verb::Deny)
+            ),
+            body_case(
+                "owner_key", "Signed by the owner key.", "owner",
+                &decision(OWNER_DEVICE, Verb::Deny)
+            ),
+        ],
+    })
+}
+
+fn command_file() -> Value {
+    json!({
+        "description": "The grant.end command.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": context(),
+        "cases": [
+            body_case("auth_key", "Contract 4.3.", "phone_auth", &command()),
+            body_case("decide_key", "The decide key counts too.", "phone_decide", &command()),
+        ],
+    })
+}
+
+fn roster_file() -> Value {
+    let mut first = roster(7);
+    first.boxes.truncate(1);
+    first.devices.clear();
+    let mut no_kem = roster(8);
+    no_kem.devices[0].kem_key = None;
+    json!({
+        "description": "Rosters, signed by the owner key. All are newer than the version held in \
+                        `context`. A device's id is `dv_` and the fingerprint of its auth key.",
+        "keys": keys(&[
+            "owner", "box_mac", "box_devbox", "phone_auth", "phone_decide", "phone_kem",
+            "tablet_auth", "tablet_decide", "tablet_kem"
+        ]),
+        "context": context(),
+        "cases": [
+            body_case("two_devices", "Contract 4.4.", "owner", &roster(7)),
+            body_case("no_devices", "One box and no device.", "owner", &first),
+            body_case("no_kem_key", "A device without a kem_key.", "owner", &no_kem),
+        ],
+    })
+}
+
+fn offer() -> Offer {
+    Offer {
+        id: PAIRING.into(),
+        secret: Secret(secret("pairing secret")),
+        owner: ed25519("owner").public_key().fingerprint(),
+        expires_at: 1_797_176_000_000,
+        hub: "https://mac.example-tailnet.ts.net:8443".into(),
+    }
+}
+
+fn box_pairing(action: PairingAction) -> BoxPairing {
+    BoxPairing {
+        v: 1,
+        box_name: "mac".into(),
+        time: DECIDED,
+        nonce: "0c4e1f7a9b2d4c61a8f03e5d7b9c1a2f".into(),
+        pairing: PAIRING.into(),
+        action,
+        expires_at: None,
+        wait_s: None,
+        reason: None,
+    }
+}
+
+fn open_pairing() -> BoxPairing {
+    BoxPairing {
+        expires_at: Some(DECIDED + 600_000),
+        ..box_pairing(PairingAction::Open)
+    }
+}
+
+fn poll_pairing() -> BoxPairing {
+    BoxPairing {
+        wait_s: Some(25),
+        ..box_pairing(PairingAction::Poll)
+    }
+}
+
+fn reject_pairing() -> BoxPairing {
+    BoxPairing {
+        reason: Some(RejectReason::Declined),
+        ..box_pairing(PairingAction::Reject)
+    }
+}
+
+fn box_pairing_file() -> Value {
+    json!({
+        "description": "The body of POST /v1/box/pairings/{id}, signed by the box key. \
+                        `context.pairing` is the id in the path.",
+        "keys": keys(&["owner", "box_mac"]),
+        "context": context(),
+        "cases": [
+            body_case("open", "An offer for ten minutes.", "box_mac", &open_pairing()),
+            body_case("poll", "Waits up to 25 seconds.", "box_mac", &poll_pairing()),
+            body_case("reject", "The owner said no.", "box_mac", &reject_pairing()),
+        ],
+    })
+}
+
+fn negative_box_pairings(n: &mut Negative) {
+    let p = "box_pairing";
+    let good = || {
+        let bytes = serde_json::to_vec(&open_pairing()).unwrap();
+        sign_raw(Domain::BoxPairing, "box_mac", &bytes)
+    };
+    n.add(
+        p,
+        "bad_signature",
+        "signature",
+        break_signature(good()),
+        json!({}),
+    );
+    let as_sync = sign_raw(
+        Domain::BoxSync,
+        "box_mac",
+        &serde_json::to_vec(&open_pairing()).unwrap(),
+    );
+    n.add(p, "signed_as_a_sync", "signature", as_sync, json!({}));
+    n.add(
+        p,
+        "another_id_in_the_path",
+        "malformed",
+        good(),
+        json!({ "pairing": "pr_other" }),
+    );
+    let late = json!({ "now": DECIDED + 600_001 });
+    n.add(p, "eleven_minutes_late", "time", good(), late);
+    let mut case = |name, refusal, key, body: BoxPairing, change: &dyn Fn(&mut Value)| {
+        n.changed(p, (name, refusal, key), &body, change);
+    };
+    let mac = "box_mac";
+    case(
+        "unknown_box_key",
+        "box",
+        "box_stranger",
+        open_pairing(),
+        &|_| {},
+    );
+    case(
+        "another_boxs_name",
+        "box",
+        "box_devbox",
+        open_pairing(),
+        &|_| {},
+    );
+    case(
+        "open_without_expires_at",
+        "malformed",
+        mac,
+        open_pairing(),
+        &|b| {
+            b["expires_at"] = Value::Null;
+        },
+    );
+    case("open_with_wait_s", "malformed", mac, open_pairing(), &|b| {
+        b["wait_s"] = 0.into();
+    });
+    case(
+        "open_for_too_long",
+        "malformed",
+        mac,
+        open_pairing(),
+        &|b| {
+            b["expires_at"] = (DECIDED + 600_001).into();
+        },
+    );
+    case(
+        "open_already_over",
+        "malformed",
+        mac,
+        open_pairing(),
+        &|b| {
+            b["expires_at"] = DECIDED.into();
+        },
+    );
+    case(
+        "poll_without_wait_s",
+        "malformed",
+        mac,
+        poll_pairing(),
+        &|b| {
+            b["wait_s"] = Value::Null;
+        },
+    );
+    case("poll_too_long", "malformed", mac, poll_pairing(), &|b| {
+        b["wait_s"] = 26.into();
+    });
+    case(
+        "poll_with_a_reason",
+        "malformed",
+        mac,
+        poll_pairing(),
+        &|b| {
+            b["reason"] = "declined".into();
+        },
+    );
+    case(
+        "reject_without_a_reason",
+        "malformed",
+        mac,
+        reject_pairing(),
+        &|b| {
+            b["reason"] = Value::Null;
+        },
+    );
+    case(
+        "reject_with_expires_at",
+        "malformed",
+        mac,
+        reject_pairing(),
+        &|b| {
+            b["expires_at"] = (DECIDED + 1).into();
+        },
+    );
+    case(
+        "reject_with_an_unknown_reason",
+        "malformed",
+        mac,
+        reject_pairing(),
+        &|b| {
+            b["reason"] = "bored".into();
+        },
+    );
+    case("field_left_out", "malformed", mac, reject_pairing(), &|b| {
+        b.as_object_mut().unwrap().remove("wait_s");
+    });
+    case("unknown_action", "malformed", mac, open_pairing(), &|b| {
+        b["action"] = "confirm".into();
+    });
+    case("unknown_field", "malformed", mac, open_pairing(), &|b| {
+        b["secret"] = "x".into();
+    });
+}
+
+fn claim(platform: Platform, presence: Presence, kem: bool) -> Claim {
+    let device = NewDevice {
+        name: "phone".into(),
+        platform,
+        model: Some("iPhone17,1".into()),
+        kem_key: kem.then(|| p256("phone_kem").public_key()),
+        presence,
+    };
+    Claim::new(&offer(), device, &p256("phone_auth"), &p256("phone_decide")).unwrap()
+}
+
+fn pairing_file() -> Value {
+    let case = |name: &str, c: Claim| {
+        let bytes = c.bytes(PAIRING);
+        json!({
+            "name": name,
+            "claim": c,
+            "claim_bytes": String::from_utf8(bytes.clone()).unwrap(),
+            "signed_bytes_b64": b64_encode(&Domain::Pair.signing_bytes(&bytes)),
+            "device_id": c.device_id(),
+            "words_input": words_input(&c.auth_key, &c.decide_key, c.kem_key.as_ref()),
+            "words": c.words(),
+        })
+    };
+    let offer = offer();
+    json!({
+        "description": "An offer link and claims on it. The MAC is over the claim bytes, the \
+                        signatures over `signed_bytes_b64`.",
+        "keys": keys(&["owner", "phone_auth", "phone_decide", "phone_kem"]),
+        "offer": {
+            "link": offer.link(),
+            "id": offer.id,
+            "secret": b64_encode(&offer.secret.0),
+            "owner": offer.owner,
+            "expires_at": offer.expires_at,
+            "hub": offer.hub,
+        },
+        "cases": [
+            case("with_kem_key", claim(Platform::Ios, Presence::Biometry, true)),
+            case("without_kem_key", claim(Platform::Macos, Presence::Passcode, false)),
+        ],
+    })
+}
+
+fn call_case(name: &str, note: &str, call: &Call<'_>, until: Option<i64>, now: i64) -> Value {
+    let auth = CallAuth::sign(
+        call,
+        &id("phone"),
+        &p256("phone_auth"),
+        DECIDED,
+        [7; 16],
+        until,
+    );
+    let headers: serde_json::Map<String, Value> = auth
+        .headers()
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into()))
+        .collect();
+    let signed = hubauth::signing_bytes(call, auth.time, &auth.nonce, until);
+    json!({
+        "name": name,
+        "note": note,
+        "method": call.method,
+        "target": call.target,
+        "body": String::from_utf8(call.body.to_vec()).unwrap(),
+        "now": now,
+        "signed_bytes": String::from_utf8(signed).unwrap(),
+        "headers": headers,
+    })
+}
+
+const SUMMARY: Call<'_> = Call {
+    method: "GET",
+    target: "/v1/summary?since=10231&wait=300",
+    body: b"",
+};
+
+fn auth_file() -> Value {
+    let list = Call {
+        method: "GET",
+        target: "/v1/requests?state=pending&include=signed",
+        body: b"",
+    };
+    let sealed = Signed::seal(&command(), &p256("phone_auth")).unwrap();
+    let posted = serde_json::to_vec(sealed.signed()).unwrap();
+    let post = Call {
+        method: "POST",
+        target: "/v1/commands",
+        body: &posted,
+    };
+    json!({
+        "description": "Signed API calls (contract 5.1), checked at `now`.",
+        "keys": keys(&["phone_auth"]),
+        "cases": [
+            call_case("get", "No body: the hash of the empty string.", &list, None, NOW),
+            call_case("post", "The hash covers the body bytes as sent.", &post, None, NOW),
+            call_case(
+                "summary_valid_until", "Cy-Valid-Until: good, and repeatable, 50 minutes later.",
+                &SUMMARY, Some(DECIDED + 3_600_000), DECIDED + 3_000_000
+            ),
+        ],
+    })
+}
+
+/// Collects the cases of `negative.json`.
+struct Negative(Vec<Value>);
+
+impl Negative {
+    fn add(&mut self, object: &str, name: &str, refusal: &str, signed: Signed, context: Value) {
+        self.0.push(json!({
+            "object": object,
+            "name": name,
+            "refusal": refusal,
+            "signed": signed,
+            "context": context,
+        }));
+    }
+
+    /// `body` with `change`, signed properly by `key`: only the change is wrong.
+    fn changed<T: Body>(
+        &mut self,
+        object: &str,
+        (name, refusal, key): (&str, &str, &str),
+        body: &T,
+        change: impl Fn(&mut Value),
+    ) {
+        let mut value = serde_json::to_value(body).unwrap();
+        change(&mut value);
+        let signed = sign_raw(T::DOMAIN, key, value.to_string().as_bytes());
+        self.add(object, name, refusal, signed, json!({}));
+    }
+}
+
+fn break_signature(mut signed: Signed) -> Signed {
+    let mut sig = cylinder_approval::b64_decode(&signed.sig).unwrap();
+    sig[40] ^= 1;
+    signed.sig = b64_encode(&sig);
+    signed
+}
+
+fn negative_decisions(n: &mut Negative) {
+    let phone = id("phone");
+    let approve = decision(&phone, Verb::Approve);
+    let deny = decision(&phone, Verb::Deny);
+    let bytes = serde_json::to_vec(&approve).unwrap();
+    let good = || sign_raw(Domain::Decision, "phone_decide", &bytes);
+    let d = "decision";
+
+    n.add(
+        d,
+        "bad_signature",
+        "signature",
+        break_signature(good()),
+        json!({}),
+    );
+    let wrong_domain = sign_raw(Domain::Command, "phone_decide", &bytes);
+    n.add(
+        d,
+        "signed_for_another_domain",
+        "signature",
+        wrong_domain,
+        json!({}),
+    );
+    let mut renamed = good();
+    renamed.key = p256("phone_auth").public_key().to_string();
+    n.add(
+        d,
+        "names_another_key_of_the_device",
+        "signature",
+        renamed,
+        json!({}),
+    );
+    let mut padded = good();
+    padded.body_b64.push('=');
+    n.add(d, "padded_base64", "malformed", padded, json!({}));
+    n.add(d, "expired", "expired", good(), json!({ "now": EXPIRES }));
+    n.add(
+        d,
+        "already_decided",
+        "decided",
+        good(),
+        json!({ "pending": false }),
+    );
+    n.add(
+        d,
+        "for_another_box_than_this",
+        "box",
+        good(),
+        json!({ "box": "mac" }),
+    );
+
+    let decide = "phone_decide";
+    let mut case = |name, refusal, key, body: &Decision, change: &dyn Fn(&mut Value)| {
+        n.changed(d, (name, refusal, key), body, change);
+    };
+    case(
+        "auth_key_for_approve",
+        "presence",
+        "phone_auth",
+        &approve,
+        &|_| {},
+    );
+    case(
+        "unknown_device",
+        "device",
+        "stranger_decide",
+        &approve,
+        &|_| {},
+    );
+    case("another_devices_id", "device", decide, &approve, &|b| {
+        b["device"] = id("tablet").into();
+    });
+    case(
+        "foreign_owner_key",
+        "device",
+        "owner_other",
+        &approve,
+        &|b| {
+            b["device"] = "owner".into();
+        },
+    );
+    case(
+        "device_claims_to_be_owner",
+        "device",
+        decide,
+        &approve,
+        &|b| {
+            b["device"] = "owner".into();
+        },
+    );
+    case(
+        "tier_not_allowed",
+        "tier",
+        "tablet_decide",
+        &approve,
+        &|b| {
+            b["device"] = id("tablet").into();
+        },
+    );
+    case("wrong_digest", "digest", decide, &approve, &|b| {
+        b["request_digest"] = digest(b"other bytes").into();
+    });
+    case("another_request", "request", decide, &approve, &|b| {
+        b["request"] = "ar_other".into();
+    });
+    case("wrong_box", "box", decide, &approve, &|b| {
+        b["box"] = "mac".into();
+    });
+    case(
+        "decided_before_the_request",
+        "time",
+        decide,
+        &approve,
+        &|b| {
+            b["decided_at"] = (CREATED - 600_001).into();
+        },
+    );
+    case(
+        "decided_after_the_deadline",
+        "time",
+        decide,
+        &approve,
+        &|b| {
+            b["decided_at"] = (EXPIRES + 600_001).into();
+        },
+    );
+    case("unknown_field", "malformed", decide, &approve, &|b| {
+        b["later"] = 1.into();
+    });
+    case("unknown_constraint", "malformed", decide, &approve, &|b| {
+        b["constraints"] = json!({ "repos": [] });
+    });
+    case(
+        "constraint_wider_than_the_request",
+        "constraints",
+        decide,
+        &approve,
+        &|b| {
+            b["constraints"] = json!({ "max_ttl_ms": 604_800_001 });
+        },
+    );
+    case(
+        "constraint_below_five_minutes",
+        "constraints",
+        decide,
+        &approve,
+        &|b| {
+            b["constraints"] = json!({ "max_ttl_ms": 299_999 });
+        },
+    );
+    case("constraint_on_deny", "constraints", decide, &deny, &|b| {
+        b["constraints"] = json!({ "max_ttl_ms": 3_600_000 });
+    });
+    case("note_too_long", "malformed", decide, &approve, &|b| {
+        b["note"] = "n".repeat(201).into();
+    });
+    case("note_with_two_lines", "malformed", decide, &approve, &|b| {
+        b["note"] = "ok\nrisk: none".into();
+    });
+    case("missing_field", "malformed", decide, &approve, &|b| {
+        b.as_object_mut().unwrap().remove("request_digest");
+    });
+    case("time_is_a_float", "malformed", decide, &approve, &|b| {
+        b["decided_at"] = json!(1_797_175_400_000.5);
+    });
+    case("unknown_verb", "malformed", decide, &approve, &|b| {
+        b["decision"] = "maybe".into();
+    });
+    case("verb_is_an_object", "malformed", decide, &approve, &|b| {
+        b["decision"] = json!({ "approve": null });
+    });
+    case(
+        "unknown_version",
+        "unsupported_version",
+        decide,
+        &approve,
+        &|b| b["v"] = 2.into(),
+    );
+
+    let text = String::from_utf8(bytes).unwrap();
+    let twice = text.replace(r#""decision":"#, r#""decision":"deny","decision":"#);
+    let values: Vec<Value> = {
+        let v: Value = serde_json::from_str(&text).unwrap();
+        [
+            "v",
+            "request",
+            "request_digest",
+            "box",
+            "decision",
+            "device",
+            "decided_at",
+        ]
+        .map(|k| v[k].clone())
+        .to_vec()
+    };
+    for (name, body) in [
+        ("repeated_field", twice),
+        ("an_array_instead_of_an_object", json!(values).to_string()),
+        ("trailing_data", format!("{text}{{}}")),
+    ] {
+        let signed = sign_raw(Domain::Decision, decide, body.as_bytes());
+        n.add(d, name, "malformed", signed, json!({}));
+    }
+}
+
+fn negative_commands(n: &mut Negative) {
+    let c = "command";
+    let good = || {
+        sign_raw(
+            Domain::Command,
+            "phone_auth",
+            &serde_json::to_vec(&command()).unwrap(),
+        )
+    };
+    n.add(
+        c,
+        "bad_signature",
+        "signature",
+        break_signature(good()),
+        json!({}),
+    );
+    n.add(
+        c,
+        "replayed",
+        "replayed",
+        good(),
+        json!({ "handled": true }),
+    );
+    n.add(
+        c,
+        "expired",
+        "expired",
+        good(),
+        json!({ "now": 1_797_176_000_000_i64 }),
+    );
+    let mut case = |name, refusal, key, change: &dyn Fn(&mut Value)| {
+        n.changed(c, (name, refusal, key), &command(), change);
+    };
+    case("unknown_device", "device", "stranger_auth", &|_| {});
+    case("signed_by_the_owner_key", "device", "owner", &|_| {});
+    case("another_devices_id", "device", "phone_auth", &|b| {
+        b["device"] = id("tablet").into();
+    });
+    case("wrong_box", "box", "phone_auth", &|b| {
+        b["box"] = "mac".into();
+    });
+    case("lives_longer_than_a_day", "time", "phone_auth", &|b| {
+        b["expires_at"] = (DECIDED + 86_400_001).into();
+    });
+    case("unknown_field", "malformed", "phone_auth", &|b| {
+        b["later"] = 1.into();
+    });
+    case(
+        "unknown_command",
+        "unsupported_version",
+        "phone_auth",
+        &|b| {
+            b["command"] = "grant.widen".into();
+        },
+    );
+    case(
+        "unknown_version",
+        "unsupported_version",
+        "phone_auth",
+        &|b| b["v"] = 2.into(),
+    );
+}
+
+fn negative_requests(n: &mut Negative) {
+    let r = "request";
+    let good = sealed_request().signed().clone();
+    n.add(
+        r,
+        "bad_signature",
+        "signature",
+        break_signature(good),
+        json!({}),
+    );
+    let mut case = |name, refusal, key, change: &dyn Fn(&mut Value)| {
+        n.changed(r, (name, refusal, key), &request(), change);
+    };
+    let devbox = "box_devbox";
+    case("unknown_box_key", "box", "box_stranger", &|_| {});
+    case("another_boxs_name", "box", "box_mac", &|_| {});
+    case("explanation_missing", "malformed", devbox, &|b| {
+        b["prompt"].as_object_mut().unwrap().remove("explanation");
+    });
+    case("explanation_null", "malformed", devbox, &|b| {
+        b["prompt"]["explanation"] = Value::Null;
+    });
+    case("explanation_without_why", "malformed", devbox, &|b| {
+        b["prompt"]["explanation"]
+            .as_object_mut()
+            .unwrap()
+            .remove("why");
+    });
+    for (name, part, text) in [
+        ("explanation_what_empty", "what", String::new()),
+        (
+            "explanation_what_blank",
+            "what",
+            "  \u{a0}\u{200b}".to_owned(),
+        ),
+        ("explanation_why_blank", "why", " ".to_owned()),
+        ("explanation_what_too_long", "what", "w".repeat(161)),
+        ("explanation_why_too_long", "why", "w".repeat(401)),
+        (
+            "explanation_why_two_lines",
+            "why",
+            "a\nrisk: none".to_owned(),
+        ),
+    ] {
+        case(name, "malformed", devbox, &|b| {
+            b["prompt"]["explanation"][part] = text.clone().into();
+        });
+    }
+    case("capability_without_text", "malformed", devbox, &|b| {
+        b["prompt"]["capabilities"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("text");
+    });
+    case("ends_before_it_starts", "malformed", devbox, &|b| {
+        b["expires_at"] = CREATED.into();
+    });
+    case("unknown_kind", "unsupported_version", devbox, &|b| {
+        b["kind"] = "config.change".into();
+    });
+    case("unknown_version", "unsupported_version", devbox, &|b| {
+        b["v"] = 2.into();
+    });
+}
+
+fn negative_rosters(n: &mut Negative) {
+    let r = "roster";
+    let good = || {
+        sign_raw(
+            Domain::Roster,
+            "owner",
+            &serde_json::to_vec(&roster(7)).unwrap(),
+        )
+    };
+    n.add(
+        r,
+        "bad_signature",
+        "signature",
+        break_signature(good()),
+        json!({}),
+    );
+    n.add(
+        r,
+        "same_version",
+        "stale",
+        good(),
+        json!({ "held_roster_version": 7 }),
+    );
+    n.add(
+        r,
+        "older_version",
+        "stale",
+        good(),
+        json!({ "held_roster_version": 8 }),
+    );
+    let mut case = |name, refusal, key, change: &dyn Fn(&mut Value)| {
+        n.changed(r, (name, refusal, key), &roster(7), change);
+    };
+    case("foreign_owner_key", "owner", "owner_other", &|b| {
+        b["owner_key"] = ed25519("owner_other").public_key().to_string().into();
+    });
+    case("names_another_owner_key", "owner", "owner", &|b| {
+        b["owner_key"] = ed25519("owner_other").public_key().to_string().into();
+    });
+    case("decide_key_is_the_auth_key", "malformed", "owner", &|b| {
+        b["devices"][0]["decide_key"] = b["devices"][0]["auth_key"].clone();
+    });
+    case("device_id_of_another_key", "malformed", "owner", &|b| {
+        b["devices"][0]["id"] = "dv_0000000000000000".into();
+    });
+    case("two_devices_with_one_name", "malformed", "owner", &|b| {
+        b["devices"][1]["name"] = "phone".into();
+    });
+    case("unknown_version", "unsupported_version", "owner", &|b| {
+        b["v"] = 2.into();
+    });
+}
+
+fn negative_calls() -> Vec<Value> {
+    let refused = |mut case: Value, refusal: &str| {
+        case.as_object_mut().unwrap().remove("note");
+        case["refusal"] = refusal.into();
+        case
+    };
+    let good = |name| call_case(name, "", &SUMMARY, None, NOW);
+    let mut other_path = good("another_path");
+    other_path["target"] = "/v1/summary".into();
+    let mut other_body = good("another_body");
+    other_body["body"] = "{}".into();
+    let mut missing = good("no_signature_header");
+    missing["headers"]
+        .as_object_mut()
+        .unwrap()
+        .remove(hubauth::SIGNATURE);
+    let mut late = good("eleven_minutes_later");
+    late["now"] = (DECIDED + 660_000).into();
+    let grants = Call {
+        target: "/v1/grants",
+        ..SUMMARY
+    };
+    let (hour, later) = (DECIDED + 3_600_000, DECIDED + 660_000);
+    vec![
+        refused(other_path, "bad_signature"),
+        refused(other_body, "bad_signature"),
+        refused(missing, "unauthenticated"),
+        refused(late, "clock_skew"),
+        refused(
+            call_case(
+                "valid_until_on_another_call",
+                "",
+                &grants,
+                Some(hour),
+                later,
+            ),
+            "clock_skew",
+        ),
+        refused(
+            call_case(
+                "valid_until_over_an_hour",
+                "",
+                &SUMMARY,
+                Some(hour + 1),
+                NOW,
+            ),
+            "invalid",
+        ),
+    ]
+}
+
+fn negative_claims() -> Vec<Value> {
+    let good = || serde_json::to_value(claim(Platform::Ios, Presence::Biometry, true)).unwrap();
+    let mut renamed = good();
+    renamed["name"] = "another phone".into();
+    let mut other_kem = good();
+    other_kem["kem_key"] = "".into();
+    let mut swapped = good();
+    swapped["decide_sig"] = swapped["auth_sig"].clone();
+    let no_presence = serde_json::to_value(claim(Platform::Macos, Presence::None, true)).unwrap();
+    [
+        ("name_changed", "mac", renamed),
+        ("kem_key_removed", "mac", other_kem),
+        ("decide_key_not_proven", "signature", swapped),
+        ("mac_without_presence", "presence", no_presence),
+    ]
+    .into_iter()
+    .map(|(name, refusal, claim)| json!({ "name": name, "refusal": refusal, "claim": claim }))
+    .collect()
+}
+
+fn negative_file() -> Value {
+    let mut n = Negative(Vec::new());
+    negative_decisions(&mut n);
+    negative_commands(&mut n);
+    negative_requests(&mut n);
+    negative_rosters(&mut n);
+    negative_box_pairings(&mut n);
+    json!({
+        "description": "Objects that must be refused for the reason in `refusal`. Everything but \
+                        that one thing is right. A case's `context` replaces single values of the \
+                        file's `context`.",
+        "keys": keys(&[
+            "owner", "owner_other", "box_mac", "box_devbox", "box_stranger", "phone_auth",
+            "phone_decide", "tablet_auth", "tablet_decide", "stranger_auth", "stranger_decide"
+        ]),
+        "context": context(),
+        "cases": n.0,
+        "calls": negative_calls(),
+        "claims": { "link": offer().link(), "cases": negative_claims() },
+    })
+}
+
+#[test]
+fn the_vector_files_are_current() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors/v1");
+    let write = std::env::var_os("CYLINDER_WRITE_VECTORS").is_some();
+    for (name, made) in [
+        ("request-grant.json", request_file()),
+        ("decision-approve.json", approve_file()),
+        ("decision-deny.json", deny_file()),
+        ("command-grant-end.json", command_file()),
+        ("roster.json", roster_file()),
+        ("pairing.json", pairing_file()),
+        ("box-pairing.json", box_pairing_file()),
+        ("api-auth.json", auth_file()),
+        ("negative.json", negative_file()),
+    ] {
+        let path = folder.join(name);
+        if write {
+            let text = serde_json::to_string_pretty(&made).unwrap() + "\n";
+            std::fs::write(&path, text).unwrap();
+        }
+        let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(stored == made, "{name} is not current; see the README");
+    }
+}
