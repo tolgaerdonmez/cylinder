@@ -27,6 +27,16 @@ To work in Xcode, generate the project first. It is ignored by git; run this aga
 apps/scripts/gen.sh
 ```
 
+## Build and install
+
+```sh
+apps/scripts/mac-build.sh adhoc    # the Mac app without an Apple account, at apps/build/ApproverMac.app
+apps/scripts/mac-install.sh        # install it to /Applications and start it
+apps/scripts/ios-install.sh        # the iPhone app; needs a team and the local signing file
+```
+
+Each takes `--dry-run`. [docs/signing.md](docs/signing.md) has the modes, what needs you, where the keys are, and the checks by hand.
+
 ## Layout
 
 | Path | What |
@@ -35,7 +45,8 @@ apps/scripts/gen.sh
 | `ApproverMac/`, `ApproverIOS/`, `ApproverWidget/` | The app targets: entry point, platform glue, `Info.plist`, entitlements. |
 | `ApproverNotificationService/` | Built only with `APPROVER_PUSH = YES` (`project.push.yml`). |
 | `project.yml`, `Config/` | The Xcode project (XcodeGen) and every build setting. |
-| `scripts/` | `test.sh`, `gen.sh`, the checks, and `lib.sh`, which they share. |
+| `scripts/` | `test.sh`, `gen.sh`, the build and install scripts, the checks, and what they share. |
+| `docs/signing.md` | Signing modes, installing, the device's keys. |
 
 Package modules, each using only those above it:
 
