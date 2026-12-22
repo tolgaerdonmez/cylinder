@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.7, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.8, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -286,6 +286,8 @@ List paging is the same everywhere: results are newest first by `seq` (a number 
   "limits": { "max_body_bytes": 65536, "max_wait_s": 300, "max_page": 200, "max_skew_ms": 600000 } }
 ```
 
+`owner_key_fingerprint` is `null` before the hub has its first roster.
+
 #### Pairing
 
 1. The owner starts pairing on the Mac: `cy device pair` in a terminal, or the Mac app runs `cy device pair --json` and shows the QR code itself. The offer is a link (and the same text as a QR code):
@@ -436,9 +438,9 @@ Counts of grants decided that day (hub's local date), per box.
     "requester": "job", "parent_grant": "g_7c1e", "children": [],
     "decided_by": "device", "device": "dv_3f9c21aa07be4d10",
     "capabilities": [ { "capability": "github:acme/lib#contents=write", "verdict": "strong", "labels": [],
-                        "access": "write", "severity": "high" } ],
+                        "access": "write", "severity": "high", "text": "Change code in acme/lib" } ],
     "created_at": 1797175000000, "issued_at": 1797175420000, "last_used_at": 1797175900000,
-    "idle_expires_at": 1797262300000, "max_expires_at": 1797780220000,
+    "idle_expires_at": 1797262300000, "max_expires_at": 1797780220000, "max_ttl_ms": 604800000,
     "ending": false, "reported_at": 1797175900000 } ],
   "counts": { "auto": 31, "word": 2, "strong": 1 }, "next_before": null }
 ```
@@ -447,6 +449,9 @@ Counts of grants decided that day (hub's local date), per box.
 - `capabilities[].text`: the capability in plain words, as in a request (4.1).
 - `explanation`: the same object as in a request (4.1), or `null`: an automatic grant may carry one but does not have to.
 - `state`: `pending`, `approved`, `active`, `ended`, `expired`, `denied`, `failed`.
+- `tier` is `auto`, `word` or `strong`; a grant that policy denied has `deny`.
+- `max_ttl_ms`: the maximum lifetime the grant was made with, or `null` when the box did not say.
+- Every field above is always there. `explanation`, `job`, `profile`, `harness`, `parent_grant`, `decided_by`, `device`, `issued_at`, `last_used_at`, `idle_expires_at`, `max_expires_at` and `max_ttl_ms` may be `null`.
 - `ending: true`: a `grant.end` command waits for its box. `reported_at`: when the box last told the hub about this grant.
 
 #### `POST /v1/commands` and `GET /v1/commands/{id}`
@@ -475,7 +480,7 @@ data: {"time_ms":1797175400000}
 - `topic`: `request`, `grant`, `activity`, `command`, `roster`, `box`. Events are thin: fetch the object. `seq` is the same counter as in lists and `GET /v1/summary`, so a client that slept resumes from its last `seq` with no gap and no repeat.
 - In `data`, `box` is `null` for `roster`. For `activity`, `id` is the entry's `seq` as text and `state` is its level; routine entries are announced once per box sync, not one by one. For `roster`, `id` is the version as text and `state` is `published`. For `box`, `id` is its name and `state` is `fresh`.
 - The stream opens with a `ping`, before anything else, so that a client sees at once that it is open.
-- `event: reset`: the hub cannot replay from that id (it keeps 7 days): reload the lists.
+- `event: reset`: the hub cannot replay from that id (it keeps 7 days, or it has a new database): reload the lists. `seq` starts at the current time in milliseconds in a new database, so a number from an earlier one always gets a `reset`.
 - `ping` every 20 seconds.
 - No stream available (widget, background)? `GET /v1/summary?since=…&wait=…` is the long-poll form.
 
@@ -603,6 +608,8 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
 Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed by the box key: it hands in new requests, what happened to old ones, changed grants and new audit records, and receive decisions, commands and a newer roster. `PUT /v1/box/roster` publishes an owner-signed roster. Pairing offers are opened, polled and rejected through `POST /v1/box/pairings/{id}`; a published roster confirms them.
 
 - The sync answer has `refused`: `[ { "request": "ar_…", "code": "rate_limited", "message": "…", "retry_after_ms": 60000 } ]`, the requests the hub did not take. `request` is `null` when the id cannot be read. With `retry_after_ms: null` the same request would be refused again, so the box does not send it again.
+- `refused` also names grant snapshots the hub did not take: `{ "request": null, "grant": "g_…", "code": "invalid", "message": "…", "retry_after_ms": null }`. A snapshot must have every field of `GET /v1/grants` that the box knows and that may not be `null`, with its type; `children` may be left out. What the hub had stored for that grant stays.
+- A sync body may have `"scope": "requests"`, for a body that a job carries. The answer then holds the roster, only decisions for requests this body names (`requests`, `resolutions`, `wait`), and no commands. Without `scope` the answer holds everything that waits for the box. Any other value is refused.
 - Decisions and commands are handed out in every sync until the box reports what became of them. A box that gets one it has handled already reports its result again.
 - A resolution carries `signed`, the signed decision, when `decided_by` is `owner-key`; otherwise the field is left out.
 - `limits.max_body_bytes` holds for client calls and for each request a box hands in. A sync body may have 8 MiB.
@@ -653,3 +660,6 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - Events: what `box`, `id` and `state` hold per topic; the stream opens with a `ping` (5.3).
   - Levels of a `word` grant approved by a device or the owner key and of a job's automatic grant (5.3).
   - A command waits up to 3 seconds for its box, like a decision (5.3). Codes `500 internal` and `405 invalid` (5.2).
+  - A bad grant snapshot is refused by name and does not replace a good one (appendix); which grant fields may be `null`, and `max_ttl_ms` (5.3).
+  - `owner_key_fingerprint` is `null` before the first roster; a new database starts `seq` at the current time, so old numbers get a `reset` (5.3).
+- 2026-12-22, 1.8: a sync body may carry `scope: "requests"`, which keeps other requests' decisions and all commands out of an answer that a job carries (appendix).

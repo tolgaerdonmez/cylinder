@@ -2,7 +2,10 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
+use cylinder_approval::sync::DecidedBy;
+use cylinder_approval::{Capability, Explanation, Role, Verdict};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::auth::{Call, client};
@@ -15,16 +18,80 @@ const RANK: i64 = 1 << 48;
 
 const RANK_SQL: &str = "CASE tier WHEN 'strong' THEN 3 WHEN 'word' THEN 2 ELSE 1 END";
 
+/// Every field of a snapshot the apps rely on, with its type. A field that may be `null` may also
+/// be missing. Unknown fields are passed on as they are.
+#[derive(Debug, Serialize, Deserialize)]
+struct Snapshot {
+    id: String,
+    state: GrantState,
+    tier: Verdict,
+    title: String,
+    summary: String,
+    mode: String,
+    requester: Role,
+    repos: Vec<String>,
+    capabilities: Vec<Capability>,
+    created_at: i64,
+    explanation: Option<Explanation>,
+    job: Option<String>,
+    profile: Option<String>,
+    harness: Option<String>,
+    parent_grant: Option<String>,
+    /// The hub works them out when the box does not say.
+    children: Option<Vec<String>>,
+    decided_by: Option<DecidedBy>,
+    device: Option<String>,
+    issued_at: Option<i64>,
+    last_used_at: Option<i64>,
+    idle_expires_at: Option<i64>,
+    max_expires_at: Option<i64>,
+    max_ttl_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum GrantState {
+    Pending,
+    Approved,
+    Active,
+    Ended,
+    Expired,
+    Denied,
+    Failed,
+}
+
+/// Checks a snapshot and returns it with every field present in the right shape, because one row
+/// the apps cannot read makes the whole list unreadable for them.
+fn checked(snapshot: &Value) -> ApiResult<Value> {
+    let bad = |e: serde_json::Error| ApiError::invalid(format!("the grant: {e}"));
+    let mut fields = snapshot
+        .as_object()
+        .cloned()
+        .ok_or_else(|| ApiError::invalid("the grant is not a JSON object"))?;
+    let read = Snapshot::deserialize(snapshot).map_err(bad)?;
+    if !read
+        .id
+        .strip_prefix("g_")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    {
+        return Err(ApiError::invalid("the grant: `id` is not a grant id"));
+    }
+    if let Value::Object(known) = serde_json::to_value(&read)? {
+        fields.extend(known);
+    }
+    Ok(Value::Object(fields))
+}
+
 /// Stores a snapshot. Handing in the same one again changes nothing but the report time.
 ///
 /// # Errors
 ///
-/// `invalid` for a snapshot without id, state or tier, or a database error.
+/// `invalid` for a snapshot the apps could not read, or a database error. What was stored
+/// before stays.
 pub fn store(tx: &Tx<'_>, name: &str, snapshot: &Value) -> ApiResult<()> {
+    let snapshot = checked(snapshot)?;
     let text = |key: &str| snapshot.get(key).and_then(Value::as_str);
-    let (Some(id), Some(state), Some(tier)) = (text("id"), text("state"), text("tier")) else {
-        return Err(ApiError::invalid("a grant needs `id`, `state` and `tier`"));
-    };
+    let (id, state, tier) = (text("id"), text("state"), text("tier"));
     let body = snapshot.to_string();
     let same: Option<bool> = tx
         .conn
@@ -41,7 +108,12 @@ pub fn store(tx: &Tx<'_>, name: &str, snapshot: &Value) -> ApiResult<()> {
         )?;
         return Ok(());
     }
-    let seq = tx.event("grant", Some(name), id, state)?;
+    let seq = tx.event(
+        "grant",
+        Some(name),
+        id.unwrap_or_default(),
+        state.unwrap_or_default(),
+    )?;
     tx.conn.execute(
         "INSERT INTO grants (box, id, seq, state, tier, parent, max_expires_at, body, reported_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -160,33 +232,6 @@ fn stored(r: &Row<'_>) -> rusqlite::Result<Stored> {
 fn view(conn: &Connection, row: Stored) -> ApiResult<Value> {
     let (name, id, seq, state, tier, body, reported_at, ending) = row;
     let mut out: Value = serde_json::from_str(&body)?;
-    for key in [
-        "title",
-        "explanation",
-        "summary",
-        "job",
-        "profile",
-        "mode",
-        "harness",
-        "requester",
-        "parent_grant",
-        "decided_by",
-        "device",
-        "created_at",
-        "issued_at",
-        "last_used_at",
-        "idle_expires_at",
-        "max_expires_at",
-    ] {
-        if out.get(key).is_none() {
-            out[key] = Value::Null;
-        }
-    }
-    for key in ["repos", "capabilities"] {
-        if !out.get(key).is_some_and(Value::is_array) {
-            out[key] = json!([]);
-        }
-    }
     let children: Vec<String> = conn
         .prepare_cached("SELECT id FROM grants WHERE box = ?1 AND parent = ?2 ORDER BY seq")?
         .query_map([&name, &id], |r| r.get(0))?

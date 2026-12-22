@@ -61,8 +61,9 @@ fn numbers(events: &[Value]) -> Vec<i64> {
 async fn a_stream_opens_with_a_ping() {
     let world = World::new().await;
     let started = Instant::now();
+    let seq = world.get("/v1/summary").await["seq"].as_i64().unwrap();
     // Nothing to resume, something to resume, and a reset: the ping comes first each time.
-    for (since, count) in [(None, 0), (Some(0), 1), (Some(1000), 1)] {
+    for (since, count) in [(None, 0), (Some(seq - 1), 1), (Some(1), 1)] {
         read(&world, since, count).await;
     }
     assert!(started.elapsed() < Duration::from_secs(5));
@@ -102,8 +103,21 @@ async fn resume_has_no_gap_and_no_repeat() {
 }
 
 #[tokio::test]
+async fn a_new_database_asks_an_old_client_to_reload() {
+    let world = World::new().await;
+    let start = world.now();
+    for old in [0, 900, start - common::DAY] {
+        let events = read(&world, Some(old), 1).await;
+        assert_eq!(events[0]["event"], "reset", "{old}");
+    }
+    let seq = world.get("/v1/summary").await["seq"].as_i64().unwrap();
+    assert!((seq - start).abs() < common::HOUR && seq < 1 << 48);
+}
+
+#[tokio::test]
 async fn events_older_than_a_week_ask_for_a_reload() {
     let world = World::new().await;
+    let first = world.get("/v1/summary").await["seq"].as_i64().unwrap() - 1;
     let World {
         hub, dir, phone, ..
     } = world;
@@ -115,7 +129,7 @@ async fn events_older_than_a_week_ask_for_a_reload() {
     world.advance(8 * common::DAY);
     assert_eq!(phone.id(), world.phone.id());
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let reset = read(&world, Some(1), 1).await;
+    let reset = read(&world, Some(first), 1).await;
     assert_eq!(reset[0]["event"], "reset");
 }
 

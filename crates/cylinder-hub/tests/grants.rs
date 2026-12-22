@@ -12,7 +12,6 @@ async fn sorted_by_tier_with_counts() {
             b.grants.push(grant("g_1", "word", "active", "a"));
             b.grants.push(grant("g_2", "auto", "active", "b"));
             b.grants.push(grant("g_3", "strong", "ended", "c"));
-            b.grants.push(json!({ "id": "g_broken" }));
         })
         .await;
     world
@@ -52,4 +51,96 @@ async fn sorted_by_tier_with_counts() {
         target = format!("/v1/grants?limit=1&before={next}");
     }
     assert_eq!(seen, ids(&list));
+}
+
+#[tokio::test]
+async fn a_bad_snapshot_is_named_and_changes_nothing() {
+    let world = World::new().await;
+    let good = grant("g_1", "strong", "active", "a");
+    world.sync("mac", |b| b.grants.push(good.clone())).await;
+    let before = world.get("/v1/grants").await["grants"][0].clone();
+
+    let with = |path: &str, value: serde_json::Value| {
+        let mut bad = good.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        bad
+    };
+    let mut bad = vec![
+        with("/state", json!("running")),
+        with("/tier", json!("maybe")),
+        with("/requester", json!({ "role": "job" })),
+        with("/repos", json!([1])),
+        with("/created_at", json!("today")),
+        with("/explanation", json!({ "what": "no why" })),
+        with("/job", json!(7)),
+        with("/capabilities/0/labels", json!(null)),
+        with("/capabilities/0", json!("github:acme/app#contents=read")),
+    ];
+    for field in [
+        "title",
+        "summary",
+        "mode",
+        "requester",
+        "repos",
+        "capabilities",
+        "created_at",
+    ] {
+        let mut less = good.clone();
+        less.as_object_mut().unwrap().remove(field);
+        bad.push(less);
+    }
+    for field in [
+        "capability",
+        "verdict",
+        "labels",
+        "access",
+        "severity",
+        "text",
+    ] {
+        let mut less = good.clone();
+        less["capabilities"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        bad.push(less);
+    }
+    let count = bad.len();
+    let fine = grant("g_2", "deny", "denied", "b");
+    let answer = world
+        .sync("mac", |b| {
+            b.grants = bad;
+            b.grants.push(json!("no object"));
+            b.grants.push(json!({ "id": "a/b" }));
+            b.grants.push(fine);
+        })
+        .await;
+    let refused = answer["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), count + 2, "{refused:#?}");
+    for r in &refused[..count] {
+        assert_eq!(
+            (&r["grant"], &r["code"]),
+            (&json!("g_1"), &json!("invalid"))
+        );
+        assert!(r["request"].is_null() && r["retry_after_ms"].is_null());
+    }
+    assert!(refused[count]["grant"].is_null());
+
+    // What was stored before is untouched, and the good one of the same call is there.
+    let all = world.get("/v1/grants?state=all").await;
+    let rows = all["grants"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], before);
+    assert_eq!(rows[1]["id"], "g_2");
+    // Fields that may be null are there even when the box left them out.
+    for field in [
+        "profile",
+        "harness",
+        "issued_at",
+        "max_expires_at",
+        "max_ttl_ms",
+        "device",
+    ] {
+        assert!(before.get(field).is_some(), "{field}");
+    }
+    assert_eq!(before["children"], json!([]));
 }

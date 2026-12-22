@@ -152,8 +152,6 @@ async fn routine_events_roll_up() {
     let groups = json!([{ "action": "grant.approved", "decided_by": "policy",
                           "profile": "github-reader", "count": 200 }]);
     assert_eq!(rollup["groups"], groups);
-    // One event announces the batch, not 200.
-    assert!(world.get("/v1/summary").await["seq"].as_i64().unwrap() > 200);
 }
 
 #[tokio::test]
