@@ -224,7 +224,7 @@ You do not need cylinder:
 | Command | What it does |
 |---|---|
 | `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`; `--what` and `--why` when it needs your approval); `cy grant list\|show\|wait\|resume\|end` manage it. |
-| `cy approve <grant> [--reason "…"]` | Approve a pending grant: with `--reason`, an orchestrator approves a `word` grant in its own name; without it you approve, `word` or `strong`, with Touch ID or the account password at a macOS prompt (on Linux, the passphrase at a terminal). |
+| `cy approve <grant> [--only <capability>] [--reason "…"]` | Approve a pending grant: with `--reason`, an orchestrator approves a `word` grant in its own name; without it you approve, `word` or `strong`, with Touch ID or the account password at a macOS prompt (on Linux, the passphrase at a terminal). `--only` (repeatable) allows a part and refuses the rest. |
 | `cy deny <grant> [--note "…"\|--reason "…"]` | Deny a pending grant; the agent sees the note. With `--reason`, an orchestrator denies it in its own name. |
 | `cy approvals init\|off\|status\|sync\|enable-box`, `cy device pair\|list\|remove`, `cy-hub serve` | Approve from paired devices: the roster of boxes and devices, pairing, and the hub between them ([guide](docs/guide.md#remote-approvals)). |
 | `cy run --grant <grant> [--end-on-exit] -- <cmd>` | Run a command in the grant's workspace: credential helper, `gh` shim, secret files. |
@@ -258,7 +258,7 @@ What it does not protect today:
 - **The owner key in the Keychain has no backup.** It never leaves the item; if the item is lost, create a new owner key and sign each project's secrets again.
 - **A job can read its own grant's token.** The credential helper answers anyone inside the workspace. In `user` mode that token is your user token for the box's App: valid for up to 8 hours on every repository the App is installed on and you can reach, and ending a grant cannot revoke it. Use `app-bot` mode when a job must hold no more than its repositories.
 - **`word` is the orchestrator's own decision.** You are not asked, only told: the record names the orchestrator and its reason. Against a compromised orchestrator `word` is the same as `auto`; use `strong` for what only you may approve.
-- **Pairing a phone does not make a Mac safer.** Agents that run as your user do not need it to approve themselves there; on a separated box, a device's approval counts only for what it showed you. Compare the six words when you pair: whoever you confirm can approve on every box. [SECURITY.md](SECURITY.md#remote-approvals) has the details.
+- **Pairing a phone does not make a Mac safer.** Agents that run as your user do not need it to approve themselves there; on a separated box, a device's approval counts only for what it showed you. Look at the six words on the device when you pair, `cy` asks for them: whoever you confirm can approve on every box. [SECURITY.md](SECURITY.md#remote-approvals) has the details.
 - **Jobs on a NixOS box share one worker user**, so a job can read another grant's lease and act under it.
 - **Plugins run with your user's rights.** Installs are pinned by content hash and run no plugin code, but there is no sandbox.
 - **Rollback protection is per box.** Each box refuses a manifest older than the newest it accepted, but the first one a box sees is trusted, and deleting the box's record (on macOS any same-user program can delete the Keychain item) resets it. Protect the default branch.

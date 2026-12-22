@@ -6,6 +6,7 @@ use std::path::Path;
 use clap::Subcommand;
 use cylinder_approval::hubauth::{Call, CallAuth};
 use cylinder_approval::pairing::{Claim, NewDevice, Offer};
+use cylinder_approval::partial;
 use cylinder_approval::soft::P256Key;
 use cylinder_approval::{
     Command as Order, CommandKind, Constraints, Decision, Platform, Presence, PublicKey, Request,
@@ -58,6 +59,9 @@ pub enum Command {
         /// `once` (only this run) or `job` (until the job ends), when the request offers it
         #[arg(long, value_parser = parse_scope)]
         scope: Option<Scope>,
+        /// Allow only this capability and refuse the others (repeatable), when the request offers it
+        #[arg(long, value_name = "CAPABILITY")]
+        only: Vec<String>,
         /// Sign with the auth key instead, which the hub must refuse
         #[arg(long)]
         with_auth_key: bool,
@@ -307,8 +311,19 @@ impl DevDevice {
         verify_request(&signed, &roster).map_err(text)
     }
 
-    async fn newest(&self, id: Option<String>) -> DevResult<String> {
+    /// The request `id`, else the newest pending one.
+    ///
+    /// # Errors
+    ///
+    /// The id of a grant, or nothing is pending.
+    pub async fn newest(&self, id: Option<String>) -> DevResult<String> {
         if let Some(id) = id {
+            if id.starts_with("g_") {
+                return Err(format!(
+                    "`{id}` is a grant; name its request (`ar_…`): `requests` lists them, and \
+                     without an id the newest pending one is taken"
+                ));
+            }
             return Ok(id);
         }
         let list = self.get("/v1/requests").await?;
@@ -458,6 +473,12 @@ fn show(request: &Verified<Request>) {
     if let Some(scopes) = &request.subject.scopes {
         say(&format!("  approve with --scope {}", scopes.join(" or ")));
     }
+    if let Some(partial) = &request.subject.partial {
+        say("  approve a part with --only <capability> (repeatable)");
+        for c in &partial.required {
+            say(&format!("  comes along: {c}"));
+        }
+    }
     say(&format!("  digest {}", request.digest()));
 }
 
@@ -538,6 +559,25 @@ async fn follow(device: &DevDevice, since: Option<i64>, count: Option<usize>) ->
     Ok(())
 }
 
+/// Shows a request and approves it; what comes along with the picked capabilities is added.
+async fn approve(
+    device: &DevDevice,
+    id: Option<String>,
+    note: Option<String>,
+    mut constraints: Constraints,
+    with_auth_key: bool,
+) -> DevResult<()> {
+    let id = device.newest(id).await?;
+    let request = device.request(&id).await?;
+    show(&request);
+    constraints.capabilities = constraints
+        .capabilities
+        .map(|only| partial::complete(&request.capabilities(), &only));
+    let constraints = (constraints != Constraints::default()).then_some(constraints);
+    let signed = device.sign_decision(&request, Verb::Approve, note, constraints, with_auth_key)?;
+    outcome(device.post_decision(&id, &signed).await?)
+}
+
 /// Runs one `cy-hub dev device` command.
 ///
 /// # Errors
@@ -555,7 +595,10 @@ pub async fn run(dir: &Path, command: Command) -> DevResult<()> {
         let presence = serde_json::from_value(json!(presence)).map_err(text)?;
         let (mut device, offer, words) =
             DevDevice::claim(dir, &link, &name, platform, presence).await?;
-        say(&format!("compare with the Mac: {}", words.join(" ")));
+        say(&format!(
+            "the Mac asks for these words: {}",
+            words.join(" ")
+        ));
         let roster = device.confirmed(&offer).await?;
         say(&format!(
             "paired as {} (roster {})",
@@ -577,19 +620,15 @@ pub async fn run(dir: &Path, command: Command) -> DevResult<()> {
             note,
             minutes,
             scope,
+            only,
             with_auth_key,
         } => {
-            let id = device.newest(id).await?;
-            let request = device.request(&id).await?;
-            show(&request);
             let constraints = Constraints {
                 max_ttl_ms: minutes.map(|m| m * 60_000),
                 scope,
+                capabilities: (!only.is_empty()).then_some(only),
             };
-            let constraints = (constraints != Constraints::default()).then_some(constraints);
-            let signed =
-                device.sign_decision(&request, Verb::Approve, note, constraints, with_auth_key)?;
-            outcome(device.post_decision(&id, &signed).await?)?;
+            approve(&device, id, note, constraints, with_auth_key).await?;
         }
         Command::Deny { id, note } => {
             let id = device.newest(id).await?;

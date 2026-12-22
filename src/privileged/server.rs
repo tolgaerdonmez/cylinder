@@ -23,7 +23,7 @@ use crate::cache;
 use crate::clock::SystemClock;
 use crate::commands;
 use crate::fsutil;
-use crate::grant::{self, Caller, Grant, NewGrant, Scope, Via, approve, scope};
+use crate::grant::{self, Caller, Choice, Grant, NewGrant, Via, approve, partial, scope};
 use crate::host::Host;
 use crate::kernel::Requester;
 use crate::output::{self, CyError, CyResult, EXIT_USAGE, Outcome, Report};
@@ -419,13 +419,19 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             grant: id,
             reason,
             scope,
+            only,
         } => match reason {
             Some(reason) => {
                 orchestrator(app, caller, name)?;
-                approve::approve_with(app, &id, &approve::Evidence::Reason(reason), scope)
-                    .map(Reply::Report)
+                approve::approve_with(
+                    app,
+                    &id,
+                    &approve::Evidence::Reason(reason),
+                    Choice { scope, only },
+                )
+                .map(Reply::Report)
             }
-            None => approve_strong(app, &id, scope).map(Reply::Report),
+            None => approve_strong(app, &id, Choice { scope, only }).map(Reply::Report),
         },
         Op::Accept { project } => {
             redact::disable_core_dumps();
@@ -588,7 +594,7 @@ async fn mint(app: &App, leased: &Grant, owner: &str, repo: Option<&str>) -> CyR
             ),
         ));
     }
-    let entry = cache::token(app, &journal, grant, owner).await?;
+    let entry = cache::token(app, &journal, grant, owner, repo).await?;
     Ok(Reply::Exact(json!({
         "token": entry.token.expose(),
         "username": entry.username,
@@ -634,13 +640,18 @@ async fn decrypt(app: &App, grant: &Grant, project: &str) -> CyResult<Reply> {
     })))
 }
 
-fn approve_strong(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Report> {
+fn approve_strong(app: &App, id: &str, choice: Choice) -> CyResult<Report> {
     let journal = app.journal()?;
     let g = grant::get(&journal, id)?;
     redact::disable_core_dumps();
+    // The caller's own words: nobody else's request is shown to it before the passphrase.
+    let part = choice.only.as_ref().map_or_else(String::new, |only| {
+        let only = crate::presence::reason_text(&only.join(", "), 400);
+        format!(" only in part: allow {only}, refuse everything else")
+    });
     let Some(passphrase) = approve::read_tty_passphrase(&format!(
-        "approve grant {id}{}\ncylinder owner passphrase: ",
-        approve::covers(scope)
+        "approve grant {id}{}{part}\ncylinder owner passphrase: ",
+        approve::covers(choice.scope)
     ))?
     else {
         return Ok(Report::with(
@@ -651,11 +662,16 @@ fn approve_strong(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Report>
     };
     let factor = approve::passphrase_factor(app, &passphrase)?;
     // Only now, because this shows what was asked for and anyone may come this far without it.
-    let scope = match scope {
-        None if g.request.parent.is_some() => Some(approve::ask_scope(&g)?),
+    let only = choice.only.as_deref();
+    let scope = match choice.scope {
+        None if g.request.parent.is_some() => Some(approve::ask_scope(
+            &g,
+            partial::picked(&g, only)?.as_deref(),
+        )?),
         named => named,
     };
-    approve::approve_with(app, id, &approve::Evidence::Factor(factor), scope)
+    let choice = Choice { scope, ..choice };
+    approve::approve_with(app, id, &approve::Evidence::Factor(factor), choice)
 }
 
 const NONCES: &str = "CREATE TABLE IF NOT EXISTS priv_nonces (

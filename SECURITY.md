@@ -119,6 +119,16 @@ What a running job asks for can be approved for one run (`once`) or until the jo
 - **In `user` mode the token outlives the run.** It is the box's user token: not revoked at the end, and good for more than the grant's repositories. In `app-bot` mode it is restricted and revoked.
 - `job` limits less: the access lasts as long as the job's own grant, for every command of the job.
 
+### A grant approved in part
+
+Whoever approves can allow some of the capabilities and refuse the rest. The list is part of what a device signs, the box checks it against the request it signed itself, and a list that is empty, names something else or leaves out what comes along is refused with the request still pending.
+
+- **From the approval on, the grant's record holds only the allowed part.** Every token, secret and `cy-priv` call reads that record.
+- **It never uses the box's user token** when GitHub access was left out, because GitHub cannot narrow that token. Each repository gets a token of the App with its own permissions.
+- **It does not take back what the job has otherwise.** A job whose first grant is in `user` mode still holds that token, which reaches every repository the App and the developer share. Use `app-bot` mode where a refusal must bind a running job.
+- On a Mac, and on Linux without the module, this is advisory for other programs of the same user, like everything else there.
+- Capabilities that cylinder only records (`deploy:`, `k8s:` in a grant) have nothing behind them to narrow.
+
 ### Remote approvals
 
 Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices approve grants. What a box accepts rests on signatures alone: the hub in between can drop, delay or repeat messages, and a repeated one fails because it expired or was already decided.
@@ -133,7 +143,10 @@ Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices ap
 
 **The six words are the one check everything rests on.**
 
-- An agent on your Mac can start `cy device pair` so that a prompt appears, or race your own pairing with its own keys. The prompt then shows words that do not match your device. If you confirm it anyway, the agent holds an approver for every box on the roster.
+- An agent on your Mac can start `cy device pair` so that a prompt appears, or race your own pairing with its own keys. None of the words the prompts offer then match your device. If you confirm them anyway, the agent can end up with an approver for every box on the roster.
+- So `cy` makes you look. It asks up to three times with different words, and only one set is the device's. The first is always wrong, so confirming at once adds nothing, and confirming a wrong set ends the pairing. `cy` never prints the right words: trust only the screen of the device, not a terminal, a chat or an agent that reads them out.
+- **What is left:** if you cancel once and then confirm without looking, you are right half the time. Someone who claimed your link then has an approver.
+- The prompt is the one of macOS, which a program of your user cannot answer. With an owner key behind a passphrase, `cy` offers a list in the terminal and asks for the passphrase after it. If you hand the passphrase over with `--passphrase-file` and there is no terminal (or `CYLINDER_NO_TTY` is set), nobody compares anything: whoever has that file has your owner key.
 - `cy-hub dev device` keeps its keys in clear in a folder. Never leave one paired.
 
 **Lists are reports, not proof.** Activity, active grants and counts come from the hub and are not signed for the device. A program of your user can stop the hub, imitate it, invent activity or hide a grant. Decisions do not depend on these lists.

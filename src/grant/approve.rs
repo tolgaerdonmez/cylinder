@@ -14,8 +14,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{
-    DecidedBy, Scope, State, audit_decision, clean_note, decide_pending, get, not_pending, object,
-    reason_missing, result, scope,
+    Choice, DecidedBy, Scope, State, audit_decision, clean_note, decide_pending, get, not_pending,
+    object, partial, reason_missing, result, scope, summary,
 };
 use crate::app::App;
 use crate::kernel::{Approval, FactorRecord, Kernel, Requester, Verdict};
@@ -36,6 +36,20 @@ pub enum Evidence {
     Factor(FactorRecord),
 }
 
+/// The terminal of whoever runs this, unless `CYLINDER_NO_TTY` forbids it. `cy-priv` reads no
+/// environment; it only ever finds the owner's terminal or none.
+#[must_use]
+pub fn terminal() -> Option<std::fs::File> {
+    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
+        return None;
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()
+}
+
 /// Reads a passphrase from the controlling terminal with echo off. `None` when there is no
 /// terminal (or `CYLINDER_NO_TTY` is set, which only ever makes `cy` stricter).
 ///
@@ -43,15 +57,7 @@ pub enum Evidence {
 ///
 /// A terminal error after the terminal was opened.
 pub fn read_tty_passphrase(prompt: &str) -> CyResult<Option<Secret>> {
-    // `cy-priv` reads no environment; it only ever finds the owner's terminal or none.
-    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
-        return Ok(None);
-    }
-    let Ok(tty) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-    else {
+    let Some(tty) = terminal() else {
         return Ok(None);
     };
     let Ok(saved) = rustix::termios::tcgetattr(&tty) else {
@@ -169,11 +175,18 @@ pub fn covers(scope: Option<Scope>) -> &'static str {
 
 /// What the prompt for a decision about a grant says: cylinder's summary, then the requester's
 /// words, marked as such.
-fn decision_reason(verb: &str, g: &super::Grant, scope: Option<Scope>) -> String {
+fn decision_reason(verb: &str, g: &super::Grant, choice: &Choice) -> String {
+    let part = choice.only.as_ref().map_or_else(String::new, |only| {
+        format!(
+            " only in part: allow {}; refuse {}; it was asked for as",
+            reason_text(&only.join(", "), 400),
+            reason_text(&partial::left_out(g, only).join(", "), 400)
+        )
+    });
     let mut reason = format!(
-        "{verb} grant {}{}: {}",
+        "{verb} grant {}{}{part}: {}",
         g.id,
-        covers(scope),
+        covers(choice.scope),
         reason_text(&g.summary, 300)
     );
     if let Some(command) = &g.command {
@@ -195,7 +208,7 @@ fn signed_here(
     app: &App,
     g: &super::Grant,
     verb: &str,
-    scope: Option<Scope>,
+    choice: &Choice,
 ) -> CyResult<Option<SignHere>> {
     if g.state != State::Pending || !uses_presence(app)? {
         return Ok(None);
@@ -206,7 +219,7 @@ fn signed_here(
     // Read the key first: no prompt for something that cannot be signed.
     let key = crate::secrets::root::owner_signing_key(&app.state_dir)
         .map_err(crate::boxes::secret_error)?;
-    match app.presence.confirm(&decision_reason(verb, g, scope)) {
+    match app.presence.confirm(&decision_reason(verb, g, choice)) {
         Ok(()) => Ok(Some(SignHere::Yes(Box::new(key), request))),
         Err(PresenceError::Declined(why)) => Err(CyError::new(
             "approval.not_confirmed",
@@ -238,7 +251,8 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
     super::sweep(app)?;
     let note = clean_note(note)?;
     let g = get(&*app.journal()?, id)?;
-    let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny", None)? else {
+    let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny", &Choice::default())?
+    else {
         return super::deny(app, id, DecidedBy::Orchestrator, note.as_deref());
     };
     crate::approval::owner::decide(
@@ -246,7 +260,7 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
         &key,
         &request,
         cylinder_approval::Verb::Deny,
-        None,
+        &Choice::default(),
         note.as_deref(),
     )?;
     let mut report = result(app, &get(&*app.journal()?, id)?);
@@ -263,31 +277,31 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
 ///
 /// A grant that is not pending, a job approving, a wrong passphrase, or the owner declined the prompt.
 pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
-    approve_here(app, id, None)
+    approve_here(app, id, Choice::default())
 }
 
-/// Asks at the owner's terminal for how long a job gets what it asks for; one run without a
-/// terminal.
+/// Asks at the owner's terminal for how long a job gets what it asks for (`only` some of it, when
+/// that was picked); one run without a terminal.
 ///
 /// # Errors
 ///
 /// A terminal error after the terminal was opened.
-pub fn ask_scope(g: &super::Grant) -> CyResult<Scope> {
-    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
-        return Ok(Scope::Once);
-    }
-    let Ok(tty) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-    else {
+pub fn ask_scope(g: &super::Grant, only: Option<&[String]>) -> CyResult<Scope> {
+    let Some(tty) = terminal() else {
         return Ok(Scope::Once);
     };
     let mut writer = &tty;
     let _ = write!(
         writer,
         "{}\napprove for one run, or until the job ends? [once/job, default once] ",
-        decision_reason("approve", g, None)
+        decision_reason(
+            "approve",
+            g,
+            &Choice {
+                scope: None,
+                only: only.map(<[_]>::to_vec),
+            }
+        )
     );
     let _ = writer.flush();
     let mut line = String::new();
@@ -298,13 +312,15 @@ pub fn ask_scope(g: &super::Grant) -> CyResult<Scope> {
     Ok(scope::parse(line.trim()))
 }
 
-/// [`approve_strong`] with the scope the owner picked for a job's request. Without one the owner
-/// is asked at the terminal; without a terminal it is `once`.
+/// [`approve_strong`] with what the owner picked: the scope for a job's request, and the
+/// capabilities (what comes along with them is added). Without a scope the owner is asked at the
+/// terminal; without a terminal it is `once`.
 ///
 /// # Errors
 ///
-/// As [`approve_strong`], and `approval.constraints` for a scope on another grant.
-pub fn approve_here(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Report> {
+/// As [`approve_strong`], and `approval.constraints` for a scope on another grant
+/// or for capabilities the request does not let one pick.
+pub fn approve_here(app: &App, id: &str, choice: Choice) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
@@ -328,27 +344,25 @@ pub fn approve_here(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Repor
             ),
         )
     };
+    let Choice { mut scope, only } = choice;
     scope::chosen(&g, scope)?;
-    let mut scope = scope;
-    let signs = g.state == State::Pending
-        && uses_presence(app)?
-        && crate::approval::open_request(app, id)?.is_some();
-    let approvable = g.state == State::Pending;
-    if g.request.parent.is_some() && scope.is_none() {
-        scope = Some(if signs || approvable {
-            ask_scope(&g)?
-        } else {
-            Scope::Once
-        });
+    // On a grant that was decided meanwhile, say that instead.
+    if g.state != State::Pending {
+        return Err(not_pending(&g));
     }
-    match signed_here(app, &g, "approve", scope)? {
+    let only = partial::picked(&g, only.as_deref())?;
+    if g.request.parent.is_some() && scope.is_none() {
+        scope = Some(ask_scope(&g, only.as_deref())?);
+    }
+    let choice = Choice { scope, only };
+    match signed_here(app, &g, "approve", &choice)? {
         Some(SignHere::Yes(key, request)) => {
             crate::approval::owner::decide(
                 app,
                 &key,
                 &request,
                 cylinder_approval::Verb::Approve,
-                scope,
+                &choice,
                 None,
             )?;
             return Ok(result(app, &get(&*app.journal()?, id)?));
@@ -356,11 +370,8 @@ pub fn approve_here(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Repor
         Some(SignHere::NoPresence(why)) => return Ok(no_presence(&why)),
         None => {}
     }
-    if g.state != State::Pending {
-        return Err(not_pending(&g));
-    }
-    match owner_factor(app, &decision_reason("approve", &g, scope))? {
-        OwnerAnswer::Factor(factor) => approve_with(app, id, &Evidence::Factor(factor), scope),
+    match owner_factor(app, &decision_reason("approve", &g, &choice))? {
+        OwnerAnswer::Factor(factor) => approve_with(app, id, &Evidence::Factor(factor), choice),
         OwnerAnswer::NoTerminal => Ok(pending("no terminal", no_terminal(id, needs))),
         OwnerAnswer::NoPresence(why) => Ok(no_presence(&why)),
     }
@@ -396,23 +407,27 @@ pub fn no_terminal(id: &str, needs: Verdict) -> String {
 /// A job approving, a grant that is not pending, an expired request, an empty or too long
 /// reason, or missing or wrong evidence for the verdict.
 pub fn approve(app: &App, id: &str, evidence: &Evidence) -> CyResult<Report> {
-    approve_with(app, id, evidence, None)
+    approve_with(app, id, evidence, Choice::default())
 }
 
-/// [`approve`] with the scope the approver picked; none is `once` for a job's request.
+/// [`approve`] with what the approver picked. No scope is `once` for a job's request; what comes
+/// along with the picked capabilities is added.
 ///
 /// # Errors
 ///
-/// As [`approve`], and `approval.constraints` for a scope on a grant that is no job's request.
-pub fn approve_with(
-    app: &App,
-    id: &str,
-    evidence: &Evidence,
-    scope: Option<Scope>,
-) -> CyResult<Report> {
+/// As [`approve`], and `approval.constraints` for a scope on a grant that is no job's request or
+/// for capabilities the request does not let one pick.
+pub fn approve_with(app: &App, id: &str, evidence: &Evidence, choice: Choice) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
+    let g = get(&*app.journal()?, id)?;
+    let Choice { scope, only } = choice;
+    let only = if g.state == State::Pending {
+        partial::picked(&g, only.as_deref())?
+    } else {
+        None
+    };
     match evidence {
         Evidence::Reason(reason) => commit(
             app,
@@ -424,6 +439,7 @@ pub fn approve_with(
                 device: None,
                 max_ttl_ms: None,
                 scope,
+                only,
                 note: None,
                 audit: Value::Null,
             },
@@ -441,6 +457,7 @@ pub fn approve_with(
                 device: None,
                 max_ttl_ms: None,
                 scope,
+                only,
                 note: None,
                 audit: Value::Null,
             },
@@ -461,6 +478,8 @@ pub struct Applied {
     pub max_ttl_ms: Option<i64>,
     /// What the approval covers; none is `once` for a job's request.
     pub scope: Option<Scope>,
+    /// The capabilities that are allowed, with what comes along; none is all of them.
+    pub only: Option<Vec<String>>,
     /// The owner's note to the requester, one line of at most 200 characters.
     pub note: Option<String>,
     /// More fields for the audit record (an object), such as the signed decision.
@@ -480,6 +499,7 @@ pub fn apply_factor(app: &App, id: &str, applied: Applied) -> CyResult<Report> {
 
 /// The one approve transaction: checks `reason` (else the factor in `applied`) against the grant
 /// as it is now and moves it to `approved`.
+#[allow(clippy::too_many_lines)] // one transaction: check, narrow, store, audit
 fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResult<Report> {
     let Applied {
         factor,
@@ -487,6 +507,7 @@ fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResu
         device,
         max_ttl_ms,
         scope,
+        only,
         note,
         audit,
     } = applied;
@@ -529,6 +550,20 @@ fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResu
         if scope == Some(Scope::Once) {
             request.max_ttl_ms = request.max_ttl_ms.min(once_ttl);
         }
+        // The verdict stays: the approver decided at the level the whole request needed.
+        let refused = match partial::cut(grant, &mut request, only.as_deref()) {
+            Ok(refused) => refused,
+            Err(e) => return Ok(Err(e)),
+        };
+        let mut data = object(audit);
+        let told = if refused.is_empty() {
+            grant.summary.clone()
+        } else {
+            data["capabilities"] = json!(request.capabilities);
+            data["refused"] = json!(refused);
+            data["mode"] = json!(request.mode.to_string());
+            summary(&grant.subject, &request, None)
+        };
         let request = match serde_json::to_string(&request) {
             Ok(text) => text,
             Err(e) => return Ok(Err(CyError::internal(e))),
@@ -536,8 +571,8 @@ fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResu
         tx.conn().execute(
             "UPDATE grants SET state = 'approved', factor = ?1, decided_at = ?2,
                                decided_by = ?3, device = ?4, note = ?5, request = ?6,
-                               approved_until = ?7, scope = ?8
-             WHERE id = ?9",
+                               approved_until = ?7, scope = ?8, refused = ?9, summary = ?10
+             WHERE id = ?11",
             params![
                 factor,
                 now,
@@ -547,15 +582,16 @@ fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResu
                 request,
                 now + approved_ttl,
                 scope.map(Scope::as_str),
+                (!refused.is_empty()).then(|| json!(refused).to_string()),
+                told,
                 id
             ],
         )?;
-        let mut data = object(audit);
         data["subject"] = json!(grant.subject);
         data["profile"] = json!(grant.profile);
         data["requester"] = json!(grant.requester);
         data["verdict"] = json!(grant.verdict);
-        data["summary"] = json!(grant.summary);
+        data["summary"] = json!(told);
         data["factor"] = json!(factor);
         data["device"] = json!(device);
         data[if reason.is_some() { "reason" } else { "note" }] = json!(note);

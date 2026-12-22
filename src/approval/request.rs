@@ -4,8 +4,8 @@
 //! and bidirectional characters, and a grant must never fail to become a request because of them.
 
 use cylinder_approval::{
-    Explanation, Kind, MAX_WHAT_CHARS, MAX_WHY_CHARS, Observed, ObservedVia, Prompt, Request,
-    Requester, Role, Scope, Signed, Subject, Tier, Verified,
+    Explanation, Kind, MAX_WHAT_CHARS, MAX_WHY_CHARS, Observed, ObservedVia, Partial, Prompt,
+    Request, Requester, Role, Scope, Signed, Subject, Tier, Verified,
 };
 use serde_json::Value;
 
@@ -181,6 +181,7 @@ pub fn build(
                     .to_vec()
             }),
             once_ttl_ms: from_job.then_some(once_ttl_ms),
+            partial: grant.partial.clone().map(|required| Partial { required }),
         },
         prompt: prompt(stored)?,
         created_at: grant.created_at,
@@ -192,13 +193,12 @@ pub fn build(
 }
 
 /// The capabilities of a grant as `GET /v1/grants` shows them (contract 5.3): from its stored
-/// prompt, else worked out from the capability names under the grant's own verdict.
-pub(super) fn capabilities(grant: &Grant) -> Value {
+/// prompt, else worked out from the capability names under the grant's own verdict. `names` is
+/// what it has or what was refused; the stored prompt holds both.
+pub(super) fn capabilities(grant: &Grant, names: &[String]) -> Value {
     let items = grant::stored_prompt(grant).map_or_else(
         || {
-            let decisions: Vec<crate::kernel::Decision> = grant
-                .request
-                .capabilities
+            let decisions: Vec<crate::kernel::Decision> = names
                 .iter()
                 .map(|c| crate::kernel::Decision {
                     verdict: grant.verdict,
@@ -210,7 +210,10 @@ pub(super) fn capabilities(grant: &Grant) -> Value {
                 .collect();
             crate::kernel::prompt::Prompt::new(&decisions, None, None).capabilities
         },
-        |p| p.capabilities,
+        |p| {
+            let wanted = |c: &crate::kernel::prompt::PromptItem| names.contains(&c.capability);
+            p.capabilities.into_iter().filter(wanted).collect()
+        },
     );
     serde_json::to_value(items).unwrap_or_default()
 }

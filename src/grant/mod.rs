@@ -9,6 +9,7 @@
 use std::fmt::Write as _;
 pub mod approve;
 pub mod child;
+pub mod partial;
 pub mod scope;
 pub mod wait;
 
@@ -20,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use self::partial::Choice;
 pub use self::scope::{Scope, covering};
 use crate::app::App;
 use crate::clock::rfc3339;
@@ -338,6 +340,26 @@ pub struct Grant {
     pub command: Option<Vec<String>>,
     /// When the one run of a `once` grant started.
     pub run_started_at: Option<i64>,
+    /// Decided (unix ms): approved, denied, or out of time.
+    pub decided_at: Option<i64>,
+    /// Set when it can be approved in part: the capabilities that come along with others.
+    pub partial: Option<Vec<String>>,
+    /// What the approver left out; `request` holds only the rest.
+    pub refused: Vec<String>,
+}
+
+impl Grant {
+    /// When someone, or policy, approved or denied it; `None` when nobody did.
+    #[must_use]
+    pub fn decision_at(&self) -> Option<i64> {
+        let nobody = [DecidedBy::System, DecidedBy::Requester].map(DecidedBy::as_str);
+        self.decided_at.filter(|_| {
+            !self
+                .decided_by
+                .as_deref()
+                .is_some_and(|by| nobody.contains(&by))
+        })
+    }
 }
 
 /// The prompt stored with a grant that needed an approval; `None` for other grants and for those
@@ -350,10 +372,15 @@ pub fn stored_prompt(grant: &Grant) -> Option<StoredPrompt> {
 const COLUMNS: &str = "id, subject, profile, requester, state, request, verdict, summary, \
                        quote, factor, error, fiber_id, lease_hash, created_at, pending_until, \
                        issued_at, max_expires_at, last_used_at, end_on_exit, explanation, prompt, note, \
-                       decided_by, device, approved_until, scope, command, run_started_at";
+                       decided_by, device, approved_until, scope, command, run_started_at, \
+                       decided_at, partial, refused";
 
-fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, String)> {
+/// The JSON columns a grant cannot be read without: its request and what was refused.
+type Stored = (String, Option<String>);
+
+fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, Stored)> {
     let request: String = r.get(5)?;
+    let refused: Option<String> = r.get(30)?;
     let verdict: String = r.get(6)?;
     let requester: String = r.get(3)?;
     let state: String = r.get(4)?;
@@ -406,8 +433,13 @@ fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, String)> {
                 .get::<_, Option<String>>(26)?
                 .and_then(|c| serde_json::from_str(&c).ok()),
             run_started_at: r.get(27)?,
+            decided_at: r.get(28)?,
+            partial: r
+                .get::<_, Option<String>>(29)?
+                .and_then(|p| serde_json::from_str(&p).ok()),
+            refused: Vec::new(),
         },
-        request,
+        (request, refused),
     ))
 }
 
@@ -439,13 +471,18 @@ fn load(conn: &Connection, id: &str) -> rusqlite::Result<CyResult<Grant>> {
         .and_then(|(grant, request)| with_request(grant, &request)))
 }
 
-fn with_request(mut grant: Grant, request: &str) -> CyResult<Grant> {
-    grant.request = serde_json::from_str(request).map_err(|e| {
-        CyError::new(
-            "grant.corrupt",
-            format!("grant `{}` request: {e}", grant.id),
-        )
-    })?;
+fn with_request(mut grant: Grant, (request, refused): &Stored) -> CyResult<Grant> {
+    let corrupt = |what: &str, e: serde_json::Error| {
+        CyError::new("grant.corrupt", format!("grant `{}` {what}: {e}", grant.id))
+    };
+    let request = serde_json::from_str(request).map_err(|e| corrupt("request", e))?;
+    let refused = refused
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|e| corrupt("refused", e))?;
+    grant.request = request;
+    grant.refused = refused.unwrap_or_default();
     Ok(grant)
 }
 
@@ -960,6 +997,7 @@ fn next_step(text: &mut String, grant: &Grant, needs: Option<&str>) {
 
 /// The structured result of a grant operation.
 #[must_use]
+#[allow(clippy::too_many_lines)] // two flat lists: the JSON fields and the lines of the text
 pub fn result(app: &App, grant: &Grant) -> Report {
     // Never report a grant as waiting when its time is up, whichever command asks.
     let swept = overdue_now(app, grant);
@@ -984,7 +1022,10 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         .filter(|_| grant.state == State::Active)
         .and_then(|f| app.journal().ok()?.fiber(f).ok()?.expires_at);
     let warnings: Vec<&str> = separation_warning().into_iter().collect();
-    let help = scope::help(grant);
+    let mut help = scope::help(grant);
+    if let Some(again) = partial::ask_again(grant) {
+        help = Some(help.map_or(again.clone(), |h| format!("{h}\n{again}")));
+    }
     let json = json!({
         "grant": grant.id,
         "state": grant.state,
@@ -993,6 +1034,8 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "requester": grant.requester,
         "verdict": grant.verdict,
         "capabilities": grant.request.capabilities,
+        "refused": grant.refused,
+        "partial": partial::can_pick(grant),
         "repos": grant.request.repos,
         "mode": grant.request.mode.to_string(),
         "box": grant.request.box_name,
@@ -1005,6 +1048,7 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "prompt": stored_prompt(grant),
         "explanation": grant.explanation,
         "decided_by": grant.decided_by,
+        "decided_at": grant.decision_at().map(rfc3339),
         "device": grant.device,
         "note": grant.note,
         "scope": grant.scope,
@@ -1023,7 +1067,16 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         grant.state.as_str(),
         grant.summary
     );
+    if let Some(told) = partial::told(grant) {
+        let _ = write!(text, "\n{told}");
+    }
     next_step(&mut text, grant, needs);
+    if partial::can_pick(grant) {
+        let _ = write!(
+            text,
+            "\nto approve only a part, add `--only <capability>` (repeatable) to `cy approve`"
+        );
+    }
     if pending {
         let _ = write!(text, "\nto wait for the answer: cy grant wait {}", grant.id);
     }
@@ -1155,12 +1208,17 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         app.config.kernel.clone(),
         policy::layers(requester, &app.config.policy),
     );
+    let refused = match &parent {
+        Some(parent) => partial::refused_to(&journal, parent)?,
+        None => Vec::new(),
+    };
     let mut verdict = Verdict::Auto;
     let mut canonical = Vec::new();
     let mut decisions = Vec::new();
     let mut denial = None;
     for c in &capabilities {
-        let d = kernel.decide(&host.ctx(), c).await;
+        let mut d = kernel.decide(&host.ctx(), c).await;
+        partial::hold(&mut d, &refused);
         if d.verdict == Verdict::Deny && denial.is_none() {
             denial = Some(
                 d.reason
@@ -1245,6 +1303,18 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         host.stop().await;
         return Err(e);
     }
+    let offer = if pending {
+        partial::offer(&host, &request).await
+    } else {
+        partial::Offer::Whole(None)
+    };
+    let (offered, not_offered) = match offer {
+        partial::Offer::Partial(required) => (
+            Some(serde_json::to_string(&required).map_err(CyError::internal)?),
+            None,
+        ),
+        partial::Offer::Whole(why) => (None, why.map(|e| e.code)),
+    };
     let text = serde_json::to_string(&request).map_err(CyError::internal)?;
     let command = command
         .map(|c| serde_json::to_string(&c))
@@ -1259,9 +1329,10 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         tx.conn().execute(
             "INSERT INTO grants (id, subject, profile, requester, state, request, verdict, summary,
                                  error, created_at, decided_at, pending_until, explanation,
-                                 prompt, decided_by, approved_until, scope, command)
+                                 prompt, decided_by, approved_until, scope, command,
+                                 partial)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18)",
+                     ?18, ?19)",
             params![
                 id,
                 new.subject,
@@ -1281,6 +1352,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 approved_until,
                 scope.map(Scope::as_str),
                 command,
+                offered,
             ],
         )?;
         let action = match state {
@@ -1321,6 +1393,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 "command": new.command,
                 "scope": scope,
                 "decided_by": decided_by,
+                "not_partial": not_offered,
             }),
         )?;
         Ok(Ok(()))
@@ -1437,30 +1510,45 @@ async fn issue(app: &App, host: &Host, grant: Grant) -> CyResult<Grant> {
     }
 }
 
+/// Checks that the App covers every repository and account of `grant` and returns where it is
+/// installed; in `user` mode also that there is a user token.
+async fn installations(
+    host: &Host,
+    grant: &Grant,
+    cause: &Cause,
+) -> CyResult<BTreeMap<String, Installation>> {
+    let mut found = BTreeMap::new();
+    // Grants without GitHub capabilities or repositories need no GitHub App.
+    let owners = grant.request.owners();
+    if owners.is_empty() {
+        return Ok(found);
+    }
+    let github = host.github()?;
+    for repo in &grant.request.repos {
+        let (owner, name) = repo.split_once('/').unwrap_or_default();
+        let installation = github.installation_for(owner, name).await?;
+        partial::can_issue(grant, &installation)?;
+        found.insert(owner.to_owned(), installation);
+    }
+    for owner in owners {
+        if !found.keys().any(|o| o.eq_ignore_ascii_case(&owner)) {
+            let installation = github.installation_for_org(&owner).await?;
+            partial::can_issue(grant, &installation)?;
+            found.insert(owner, installation);
+        }
+    }
+    if grant.request.mode == Mode::User {
+        github.user_token(cause).await?;
+    }
+    Ok(found)
+}
+
 async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
     let cause = Cause::new(KERNEL);
     let spec = spec(app, grant)?;
-    // Check every repository's coverage, then resolve any remaining organization owners.
-    // Grants without GitHub capabilities or repositories need no GitHub App.
-    let mut installations = BTreeMap::new();
-    let owners = grant.request.owners();
-    if !owners.is_empty() {
-        let github = host.github()?;
-        for repo in &grant.request.repos {
-            let (owner, name) = repo.split_once('/').unwrap_or_default();
-            let inst = github.installation_for(owner, name).await?;
-            installations.insert(owner.to_owned(), inst);
-        }
-        for owner in owners {
-            if !installations.keys().any(|o| o.eq_ignore_ascii_case(&owner)) {
-                let inst = github.installation_for_org(&owner).await?;
-                installations.insert(owner, inst);
-            }
-        }
-        if grant.request.mode == Mode::User {
-            github.user_token(&cause).await?;
-        }
-    }
+    let installations = installations(host, grant, &cause)
+        .await
+        .map_err(|e| partial::cannot_issue(grant, e))?;
     let now = app.clock.now_ms();
     let journal = &host.journal()?;
     let mut max_expires = now + grant.request.max_ttl_ms;

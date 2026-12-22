@@ -39,6 +39,9 @@ struct Snapshot {
     parent_grant: Option<String>,
     /// What the approval of a job's request covers.
     scope: Option<Scope>,
+    /// What a partial approval left out, in the shape of `capabilities`; an older box does not say.
+    refused: Option<Vec<Capability>>,
+    decided_at: Option<i64>,
     /// The command a job named: the agent's words.
     command: Option<Vec<String>>,
     /// The hub works them out when the box does not say.

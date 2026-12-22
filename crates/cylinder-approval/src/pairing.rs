@@ -515,6 +515,11 @@ pub fn words_input(auth: &PublicKey, decide: &PublicKey, kem: Option<&PublicKey>
     format!("cylinder-pair-words/1\n{auth}\n{decide}\n{}", kem_text(kem))
 }
 
+/// The BIP-39 English list the six words come from, 2048 words in order.
+pub fn word_list() -> impl Iterator<Item = &'static str> {
+    WORDS.lines()
+}
+
 /// Six words of a device's keys: the first 66 bits of the SHA-256 of [`words_input`], as six
 /// big-endian 11-bit indexes into the BIP-39 English list.
 #[must_use]

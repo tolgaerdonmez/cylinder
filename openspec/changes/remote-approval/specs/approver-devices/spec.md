@@ -61,7 +61,7 @@ The first roster after `cy approvals off` SHALL have a higher version than any t
 - **THEN** the command ends with `pairing.expired` and the roster is unchanged
 
 ### Requirement: An app can drive pairing
-With `--json`, `cy device pair` SHALL print one JSON object per line for each step (offer, claimed with the words, then confirmed, rejected or expired) and SHALL end, cancelling an open offer, when its standard input closes. `cy device remove --json` SHALL print its result as one JSON line.
+With `--json`, `cy device pair` SHALL print one JSON object per line for each step (offer, claimed without the words, then confirmed, rejected or expired) and SHALL end, cancelling an open offer, when its standard input closes. `cy device remove --json` SHALL print its result as one JSON line.
 
 #### Scenario: The app closes its end
 - **WHEN** `cy device pair --json` has printed an offer and its standard input closes
@@ -75,15 +75,40 @@ When a device claims an offer, `cy` SHALL check the claim's MAC under the offer'
 - **THEN** the pairing is rejected and the roster is unchanged
 
 ### Requirement: The owner confirms a device's keys in person
-For a valid claim `cy` SHALL show the device's name, platform and six key-check words derived from its keys, and ask for the owner factor with a reason that says an approver device is being added and names the device and the words. Only after the owner confirms SHALL it write the next roster version with the device and publish it. A declined prompt SHALL reject the pairing.
+For a valid claim `cy` SHALL show the device's name and platform and ask the owner for the six key-check words derived from its keys, together with the owner factor, naming that an approver device is being added and its name. Only after the owner confirmed the device's words SHALL it write the next roster version with the device and publish it. Every other answer SHALL reject the pairing and leave the roster unchanged.
 
 #### Scenario: A device is paired
-- **WHEN** a device claims the offer with valid keys and the owner confirms the prompt
+- **WHEN** a device claims the offer with valid keys and the owner confirms the prompt with its words
 - **THEN** the roster version rises by one, lists the device with its keys, presence and tiers, and the device's wait call returns `confirmed` with the roster
 
 #### Scenario: The owner says no
-- **WHEN** the owner declines the prompt
+- **WHEN** the owner declines every prompt
 - **THEN** the device's wait call returns `rejected` and the roster is unchanged
+
+### Requirement: The prompt can only be answered by looking at the device
+With the owner key behind the macOS prompt, `cy` SHALL ask up to three times, each time with other words. The first set SHALL be wrong and the device's SHALL come second or third, at random. Wrong sets SHALL share no word with the device's. Each prompt SHALL wait three minutes, but not longer than the offer, and SHALL say that some words are wrong on purpose. Confirming a wrong set SHALL end the pairing.
+
+#### Scenario: Confirming at once
+- **WHEN** the owner confirms the first prompt
+- **THEN** the pairing is rejected and the roster is unchanged
+
+#### Scenario: Looking at the device
+- **WHEN** the owner cancels the prompts whose words the device does not show and confirms the one it does
+- **THEN** the device is paired
+
+### Requirement: A passphrase owner picks the words from a list
+With the owner key behind a passphrase and a terminal, `cy` SHALL offer four sets of words, one of them the device's, and SHALL ask for the passphrase only after the right one was chosen.
+
+#### Scenario: Another line is chosen
+- **WHEN** the owner chooses a line that the device does not show
+- **THEN** the pairing is rejected without asking for the passphrase
+
+### Requirement: Nothing else shows the device's words
+Until the pairing has ended, `cy` SHALL NOT say which words are the device's, in the terminal, with `--json`, in the audit log or in an error. The `claimed` line of `--json` SHALL have an empty `words` list.
+
+#### Scenario: An app or agent drives pairing
+- **WHEN** a device claims an offer of `cy device pair --json`
+- **THEN** the `claimed` line names the device and its `words` are empty
 
 ### Requirement: What a device may decide
 A device SHALL be recorded with `tiers` `word` and `strong` when it declared `presence` `biometry` or `passcode`, and `word` only when it declared `none`. `cy device pair --tiers word` SHALL restrict a device to `word`. A device with platform `macos` that declared `none` SHALL be rejected at pairing unless the owner passed `--allow-no-presence`, which the confirmation prompt SHALL name.

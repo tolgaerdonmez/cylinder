@@ -69,6 +69,10 @@ enum Command {
         /// it you are asked at a terminal; `once` when there is none.
         #[arg(long, value_parser = parse_scope)]
         scope: Option<grant::Scope>,
+        /// Allow only this capability, exactly as the request has it, and refuse the others
+        /// (repeatable). `metadata=read` of a repository comes along by itself.
+        #[arg(long, value_name = "CAPABILITY")]
+        only: Vec<String>,
     },
     /// Deny a pending grant. A job cannot.
     Deny {
@@ -718,10 +722,16 @@ async fn client_grants(
     let job = privileged::job_grant(&app.config.privileged, &client.roots);
     let job = job.as_deref();
     let op = match command {
-        Command::Approve { id, reason, scope } => Op::Approve {
+        Command::Approve {
+            id,
+            reason,
+            scope,
+            only,
+        } => Op::Approve {
             grant: id,
             reason,
             scope,
+            only: (!only.is_empty()).then_some(only),
         },
         Command::Deny { id, note, reason } => Op::Deny {
             grant: id,
@@ -896,9 +906,15 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
         Command::Gc => Ok(gc(app, maintenance)),
         Command::Doctor { offline } => doctor(app, offline).await,
         Command::Grant(args) => grant_command(app, args).await,
-        Command::Approve { id, reason, scope } => {
+        Command::Approve {
+            id,
+            reason,
+            scope,
+            only,
+        } => {
             redact::disable_core_dumps();
-            approve_command(app, &id, reason, scope)
+            let only = (!only.is_empty()).then_some(only);
+            approve_command(app, &id, reason, grant::Choice { scope, only })
         }
         Command::Deny { id, note, reason } => {
             redact::disable_core_dumps();
@@ -1009,14 +1025,14 @@ fn approve_command(
     app: &App,
     id: &str,
     reason: Option<String>,
-    scope: Option<grant::Scope>,
+    choice: grant::Choice,
 ) -> CyResult<Report> {
     let journal = app.journal()?;
     grant::get(&journal, id)?;
     if let Some(reason) = reason {
-        return approve::approve_with(app, id, &approve::Evidence::Reason(reason), scope);
+        return approve::approve_with(app, id, &approve::Evidence::Reason(reason), choice);
     }
-    approve::approve_here(app, id, scope)
+    approve::approve_here(app, id, choice)
 }
 
 fn passphrase_set(app: &App) -> CyResult<Report> {

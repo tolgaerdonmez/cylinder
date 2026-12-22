@@ -47,6 +47,10 @@ async fn dev_box_and_dev_device_loop() {
     assert_eq!(decided.unwrap().body["state"], "approved");
 
     let request = device.request(&id).await.unwrap();
+    // A decision is about a request; the id of its grant is a mix-up.
+    let mixed_up = device.newest(Some(request.subject.grant.clone())).await;
+    assert!(mixed_up.unwrap_err().contains("name its request"));
+    assert_eq!(device.newest(Some(id.clone())).await.unwrap(), id);
     let grant = format!("/v1/grants/devbox/{}", request.subject.grant);
     let shown = device.get(&grant).await.unwrap();
     assert_eq!(
@@ -180,4 +184,86 @@ async fn dev_device_decides_with_a_scope() {
     assert!(answer.status >= 400, "{}", answer.body);
     let list = device.get("/v1/requests").await.unwrap();
     assert_eq!(list["requests"][0]["id"], id.as_str());
+}
+
+#[tokio::test]
+async fn dev_device_approves_in_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
+    let boxes = DevBox::new(&dir.path().join("box"));
+    let names = ["devbox".to_owned()];
+    boxes.init(&hub.url(), None, &names).await.unwrap();
+    let offer = boxes.offer(60).await.unwrap();
+    let (mut device, offer, _) = DevDevice::claim(
+        &dir.path().join("device"),
+        &offer.link(),
+        "phone",
+        Platform::Ios,
+        Presence::Biometry,
+    )
+    .await
+    .unwrap();
+    let claim = boxes.claimed(&offer).await.unwrap().unwrap();
+    boxes.confirm(&claim).await.unwrap();
+    device.confirmed(&offer).await.unwrap();
+    let ask = |scenario: &str| Ask {
+        scenario: scenario.to_owned(),
+        seconds: 600,
+        ..Ask::default()
+    };
+    let part = |capabilities: &[&str]| {
+        Some(Constraints {
+            capabilities: Some(capabilities.iter().map(|c| (*c).to_owned()).collect()),
+            ..Constraints::default()
+        })
+    };
+    let read = [
+        "github:acme/lib#contents=read",
+        "github:acme/lib#metadata=read",
+    ];
+
+    let id = boxes.request(&ask("release")).await.unwrap();
+    let request = device.request(&id).await.unwrap();
+    assert_eq!(request.subject.partial.as_ref().unwrap().required.len(), 2);
+    // The hub refuses what breaks the rules, and the request waits on.
+    for wrong in [
+        &read[..1],
+        &read[1..],
+        &["github:acme/lib#contents=write", read[1]],
+    ] {
+        let signed = device
+            .sign_decision(&request, Verb::Approve, None, part(wrong), false)
+            .unwrap();
+        let answer = device.post_decision(&id, &signed).await.unwrap();
+        assert!(answer.status >= 400, "{wrong:?}: {}", answer.body);
+    }
+    let signed = device
+        .sign_decision(&request, Verb::Approve, None, part(&read), false)
+        .unwrap();
+    let (answer, ()) = tokio::join!(device.post_decision(&id, &signed), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        boxes.sync_all(false).await.unwrap();
+    });
+    assert_eq!(answer.unwrap().status, 200);
+    let path = format!("/v1/grants/devbox/{}", request.subject.grant);
+    let shown = device.get(&path).await.unwrap();
+    assert_eq!(
+        (&shown["state"], &shown["mode"]),
+        (&"active".into(), &"app-bot".into())
+    );
+    assert_eq!(shown["repos"], serde_json::json!(["acme/lib"]));
+    assert_eq!(shown["capabilities"].as_array().unwrap().len(), 2);
+    assert_eq!(shown["refused"].as_array().unwrap().len(), 4);
+    assert!(shown["decided_at"].is_i64());
+
+    // One capability: there is nothing to pick.
+    let id = boxes.request(&ask("issues")).await.unwrap();
+    let request = device.request(&id).await.unwrap();
+    assert!(request.subject.partial.is_none());
+    let whole = part(&["github:acme/app#issues=write"]);
+    let signed = device
+        .sign_decision(&request, Verb::Approve, None, whole, false)
+        .unwrap();
+    let answer = device.post_decision(&id, &signed).await.unwrap();
+    assert!(answer.status >= 400, "{}", answer.body);
 }

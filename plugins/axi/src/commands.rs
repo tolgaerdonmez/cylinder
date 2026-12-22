@@ -83,6 +83,13 @@ fn grant_help(g: &Node, job: bool) -> Vec<String> {
                         .to_owned(),
                 );
             }
+            if g.has("partial") {
+                help.push(
+                    "Allow only what the task needs with `--only <capability>` (repeatable, before \
+                     `--reason`); the rest is refused and the requester is told"
+                        .to_owned(),
+                );
+            }
             help
         }
         (Some("pending"), _) => vec![
@@ -94,13 +101,21 @@ fn grant_help(g: &Node, job: bool) -> Vec<String> {
         ],
         (Some("approved"), _) => vec![format!("Run `cy axi grant resume {id}` to issue it")],
         // How to use what a job asked for depends on its scope, and `cy` says it.
-        (Some("active"), _) if g.has("scope") && g.has("help") => {
-            vec![Node::text(g.get("help"))]
+        (Some("active"), _) if g.has("scope") && g.has("help") => Node::text(g.get("help"))
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        (Some("active"), _) => {
+            let mut help = vec![
+                format!("Run `cy run --grant {id} -- <command>` to work with it"),
+                format!("Run `cy axi grant end {id}` when the job is done"),
+            ];
+            // Only a part was approved: `cy` says how to ask again.
+            if g.has("refused") {
+                help.extend(g.str("help").map(str::to_owned));
+            }
+            help
         }
-        (Some("active"), _) => vec![
-            format!("Run `cy run --grant {id} -- <command>` to work with it"),
-            format!("Run `cy axi grant end {id}` when the job is done"),
-        ],
         _ => vec!["Run `cy axi grants` for live grants".to_owned()],
     }
 }
@@ -116,6 +131,7 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
         "verdict",
         "requester",
         "capabilities",
+        "refused",
         "repos",
         "mode",
         "box",
@@ -349,9 +365,12 @@ pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
     repos.sort();
     repos.dedup();
     for g in grant_list(cy)? {
-        if g.str("subject") == Some(subject) && is_live(&g) && sorted_repos(&g) == repos {
+        if g.str("subject") == Some(subject)
+            && is_live(&g)
+            && sorted_repos(&g).iter().all(|r| repos.contains(r))
+        {
             let full = grant_show(cy, &id_of(&g))?;
-            if full.str("profile") == Some(profile) {
+            if full.str("profile") == Some(profile) && asked_repos(&full) == repos {
                 return outcome(ctx, &full, Some(true));
             }
         }
@@ -367,6 +386,19 @@ pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
     }
     let (_, g) = cy.run(&call)?;
     outcome(ctx, &g, Some(false))
+}
+
+/// The repositories a grant was asked for: its own and those that were refused whole.
+fn asked_repos(g: &Node) -> Vec<String> {
+    let refused = g.items("refused").iter().filter_map(|c| {
+        let (resource, _) = c.as_str()?.strip_prefix("github:")?.split_once('#')?;
+        resource.contains('/').then(|| resource.to_owned())
+    });
+    let mut repos = sorted_repos(g);
+    repos.extend(refused);
+    repos.sort();
+    repos.dedup();
+    repos
 }
 
 fn selected_fields(opts: &crate::cli::Opts) -> Result<Vec<&'static str>> {

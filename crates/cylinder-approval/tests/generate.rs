@@ -15,9 +15,9 @@ use cylinder_approval::pairing::{
 use cylinder_approval::soft::{P256Key, ed25519_from_seed, has_high_s, other_s};
 use cylinder_approval::{
     Access, Body, BoxKind, Capability, Command, CommandKind, Constraints, Decision, Device, Domain,
-    Explanation, Hub, Kind, OWNER_DEVICE, Observed, ObservedVia, Platform, Presence, Prompt,
-    Request, Requester, Risk, RiskLevel, Role, Roster, RosterBox, Scope, Severity, Signed, Signer,
-    Subject, Tier, Verb, Verdict, Verified, b64_encode, device_id, digest,
+    Explanation, Hub, Kind, OWNER_DEVICE, Observed, ObservedVia, Partial, Platform, Presence,
+    Prompt, Request, Requester, Risk, RiskLevel, Role, Roster, RosterBox, Scope, Severity, Signed,
+    Signer, Subject, Tier, Verb, Verdict, Verified, b64_encode, device_id, digest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -151,6 +151,7 @@ fn request() -> Request {
             command: None,
             scopes: None,
             once_ttl_ms: None,
+            partial: None,
         },
         prompt: Prompt {
             severity: Severity::High,
@@ -218,6 +219,72 @@ fn job_request() -> Request {
 
 fn sealed_job_request() -> Verified<Request> {
     Signed::seal(&job_request(), &ed25519("box_devbox")).unwrap()
+}
+
+const WRITE_LIB: &str = "github:acme/lib#contents=write";
+const META_LIB: &str = "github:acme/lib#metadata=read";
+const ISSUES_LIB: &str = "github:acme/lib#issues=write";
+const READ_APP: &str = "github:acme/app#contents=read";
+const META_APP: &str = "github:acme/app#metadata=read";
+const SECRET: &str = "secret:acme/ops/agent/registry-token#read";
+
+/// The request of contract 1.11: two repositories and a secret, of which the owner picks.
+fn partial_request() -> Request {
+    let mut r = request();
+    r.id = "ar_4h7t2k9d0s6f3g8j1l5m".into();
+    r.title = "worker on acme/app, acme/lib".into();
+    r.subject.repos = vec!["acme/app".into(), "acme/lib".into()];
+    r.prompt.capabilities = [
+        (READ_APP, Access::Read, "Read code in acme/app"),
+        (META_APP, Access::Read, "See acme/app"),
+        (WRITE_LIB, Access::Write, "Change code in acme/lib"),
+        (
+            ISSUES_LIB,
+            Access::Write,
+            "Open and change issues in acme/lib",
+        ),
+        (META_LIB, Access::Read, "See acme/lib"),
+        (
+            SECRET,
+            Access::Read,
+            "Read the secret `registry-token` of acme/ops",
+        ),
+    ]
+    .map(|(capability, access, text)| Capability {
+        capability: capability.into(),
+        verdict: Verdict::Strong,
+        labels: vec![],
+        access,
+        severity: if access == Access::Write {
+            Severity::High
+        } else {
+            Severity::Normal
+        },
+        text: text.into(),
+    })
+    .to_vec();
+    r.subject.partial = Some(Partial {
+        required: vec![META_APP.into(), META_LIB.into()],
+    });
+    r
+}
+
+fn sealed_partial_request() -> Verified<Request> {
+    Signed::seal(&partial_request(), &ed25519("box_devbox")).unwrap()
+}
+
+/// An approval of [`partial_request`] that allows only `allowed`.
+fn partly(device: &str, allowed: &[&str]) -> Decision {
+    let r = sealed_partial_request();
+    Decision {
+        request: r.id.clone(),
+        request_digest: r.digest(),
+        constraints: Some(Constraints {
+            capabilities: Some(allowed.iter().map(|c| (*c).to_owned()).collect()),
+            ..Constraints::default()
+        }),
+        ..decision(device, Verb::Approve)
+    }
 }
 
 /// An approval of [`job_request`].
@@ -348,7 +415,13 @@ fn job_request_file() -> Value {
 
 fn approve_scope_file() -> Value {
     let phone = id("phone");
-    let pick = |scope, max_ttl_ms| Some(Constraints { max_ttl_ms, scope });
+    let pick = |scope, max_ttl_ms| {
+        Some(Constraints {
+            max_ttl_ms,
+            scope,
+            capabilities: None,
+        })
+    };
     let mut context = context();
     context["request"] = json!(sealed_job_request().signed());
     json!({
@@ -374,12 +447,69 @@ fn approve_scope_file() -> Value {
     })
 }
 
+fn partial_request_file() -> Value {
+    let mut nothing_required = partial_request();
+    nothing_required
+        .prompt
+        .capabilities
+        .retain(|c| [WRITE_LIB, SECRET].contains(&c.capability.as_str()));
+    nothing_required.subject.partial = Some(Partial::default());
+    json!({
+        "description": "Requests that can be approved in part (contract 1.11).",
+        "keys": keys(&["owner", "box_devbox"]),
+        "context": context(),
+        "cases": [
+            body_case(
+                "two_repositories", "`metadata=read` comes along with the rest of its repository.",
+                "box_devbox", &partial_request()
+            ),
+            body_case(
+                "nothing_required", "Every capability can be picked alone.", "box_devbox",
+                &nothing_required
+            ),
+        ],
+    })
+}
+
+fn approve_partial_file() -> Value {
+    let phone = id("phone");
+    let mut noted = partly(&phone, &[WRITE_LIB, META_LIB]);
+    noted.note = Some("only the code in acme/lib".into());
+    let mut context = context();
+    context["request"] = json!(sealed_partial_request().signed());
+    let all = [SECRET, META_LIB, ISSUES_LIB, WRITE_LIB, META_APP, READ_APP];
+    let mut whole = partly(&phone, &[]);
+    whole.constraints = None;
+    json!({
+        "description": "Approvals of the request in `context` that allow some of its capabilities. \
+                        What a decision does not list is refused.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": context,
+        "cases": [
+            body_case("one_repository", "acme/app is left out whole.", "phone_decide", &noted),
+            body_case(
+                "secret_only", "No GitHub access, so no `metadata=read` either.", "phone_decide",
+                &partly(&phone, &[SECRET])
+            ),
+            body_case(
+                "all_listed", "The same as no list; the order does not count.", "phone_decide",
+                &partly(&phone, &all)
+            ),
+            body_case("no_list", "All of them.", "phone_decide", &whole),
+            body_case(
+                "owner_key", "Signed by the owner key.", "owner",
+                &partly(OWNER_DEVICE, &[READ_APP, META_APP])
+            ),
+        ],
+    })
+}
+
 fn approve_file() -> Value {
     let phone = id("phone");
     let mut full = decision(&phone, Verb::Approve);
     full.constraints = Some(Constraints {
         max_ttl_ms: Some(3_600_000),
-        scope: None,
+        ..Constraints::default()
     });
     full.note = Some("ok for today".into());
     let plain = decision(&phone, Verb::Approve);
@@ -1186,6 +1316,58 @@ fn negative_requests(n: &mut Negative) {
     });
 }
 
+/// Lists of capabilities that break contract 4.2, for the request of [`partial_request`].
+fn negative_partial(n: &mut Negative) {
+    let phone = id("phone");
+    let mut case = |name, body: &Decision, request: &Verified<Request>| {
+        let bytes = serde_json::to_vec(body).unwrap();
+        let signed = sign_raw(Domain::Decision, "phone_decide", &bytes);
+        let context = json!({ "request": request.signed() });
+        n.add("decision", name, "constraints", signed, context);
+    };
+    let offered = sealed_partial_request();
+    for (name, allowed) in [
+        ("capabilities_empty", &[][..]),
+        (
+            "capabilities_unknown",
+            &["github:acme/lib#administration=write"],
+        ),
+        (
+            "capabilities_widened",
+            &["github:acme/app#contents=write", META_APP],
+        ),
+        ("capabilities_twice", &[SECRET, SECRET]),
+        (
+            "capabilities_other_case",
+            &["github:Acme/lib#contents=write", META_LIB],
+        ),
+        ("capabilities_without_required", &[WRITE_LIB]),
+        ("capabilities_required_alone", &[META_LIB, SECRET]),
+        (
+            "capabilities_required_of_another",
+            &[WRITE_LIB, META_LIB, META_APP],
+        ),
+    ] {
+        case(name, &partly(&phone, allowed), &offered);
+    }
+    // The request in the file's context asks for one capability and offers no part of it.
+    let whole = sealed_request();
+    let mut not_offered = decision(&phone, Verb::Approve);
+    not_offered.constraints = partly(&phone, &[WRITE_LIB]).constraints;
+    case("capabilities_not_offered", &not_offered, &whole);
+
+    let mut case = |name, change: &dyn Fn(&mut Value)| {
+        let key = (name, "malformed", "box_devbox");
+        n.changed("request", key, &partial_request(), change);
+    };
+    case("partial_requires_what_is_not_asked", &|b| {
+        b["subject"]["partial"]["required"] = json!(["github:acme/web#metadata=read"]);
+    });
+    case("partial_requires_something_alone", &|b| {
+        b["subject"]["partial"]["required"] = json!([SECRET]);
+    });
+}
+
 fn negative_job_requests(n: &mut Negative) {
     let mut case = |name, change: &dyn Fn(&mut Value)| {
         let key = ("malformed", "box_devbox");
@@ -1351,6 +1533,7 @@ fn negative_file() -> Value {
     negative_commands(&mut n);
     negative_requests(&mut n);
     negative_job_requests(&mut n);
+    negative_partial(&mut n);
     negative_rosters(&mut n);
     negative_box_pairings(&mut n);
     json!({
@@ -1377,6 +1560,8 @@ fn the_vector_files_are_current() {
         ("request-grant-job.json", job_request_file()),
         ("decision-approve.json", approve_file()),
         ("decision-approve-scope.json", approve_scope_file()),
+        ("request-grant-partial.json", partial_request_file()),
+        ("decision-approve-partial.json", approve_partial_file()),
         ("decision-deny.json", deny_file()),
         ("command-grant-end.json", command_file()),
         ("roster.json", roster_file()),

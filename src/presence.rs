@@ -37,6 +37,16 @@ pub trait Presence: Send + Sync {
     /// The owner did not confirm, or no prompt could be shown.
     fn confirm(&self, reason: &str) -> Result<(), PresenceError>;
 
+    /// [`Presence::confirm`] with another time limit than [`TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Presence::confirm`].
+    fn confirm_within(&self, reason: &str, timeout: Duration) -> Result<(), PresenceError> {
+        let _ = timeout;
+        self.confirm(reason)
+    }
+
     /// Whether a prompt could be shown now, without showing one.
     ///
     /// # Errors
@@ -59,10 +69,14 @@ fn no_tty() -> Option<PresenceError> {
 
 impl Presence for SystemPresence {
     fn confirm(&self, reason: &str) -> Result<(), PresenceError> {
+        self.confirm_within(reason, TIMEOUT)
+    }
+
+    fn confirm_within(&self, reason: &str, timeout: Duration) -> Result<(), PresenceError> {
         if let Some(e) = no_tty() {
             return Err(e);
         }
-        platform::confirm(reason)
+        platform::confirm(reason, timeout)
     }
 
     fn available(&self) -> Result<(), String> {
@@ -75,12 +89,14 @@ impl Presence for SystemPresence {
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::time::Duration;
+
     use cylinder_sys::presence::{self, Outcome};
 
-    use super::{PresenceError, TIMEOUT};
+    use super::PresenceError;
 
-    pub fn confirm(reason: &str) -> Result<(), PresenceError> {
-        match presence::confirm(reason, TIMEOUT, true) {
+    pub fn confirm(reason: &str, timeout: Duration) -> Result<(), PresenceError> {
+        match presence::confirm(reason, timeout, true) {
             Outcome::Confirmed => Ok(()),
             Outcome::Declined(why) => Err(PresenceError::Declined(why)),
             Outcome::Unavailable(why) => Err(PresenceError::Unavailable(why)),
@@ -98,7 +114,7 @@ mod platform {
 
     const WHY: &str = "owner presence prompts need macOS";
 
-    pub fn confirm(_: &str) -> Result<(), PresenceError> {
+    pub fn confirm(_: &str, _: std::time::Duration) -> Result<(), PresenceError> {
         Err(PresenceError::Unavailable(WHY.to_owned()))
     }
 

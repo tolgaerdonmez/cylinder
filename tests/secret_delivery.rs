@@ -427,3 +427,28 @@ fn gc_keeps_the_secrets_of_a_live_run() {
     assert_eq!(v["secrets"]["removed"], serde_json::json!([]), "{v}");
     assert!(!secrets.exists(), "the run removes them itself");
 }
+
+#[test]
+fn a_refused_key_reaches_the_job_in_no_way() {
+    let b = setup(DEPLOY);
+    std::fs::write(
+        b.env.config_dir().join("policy.toml"),
+        "[[rule]]\ncapability = \"secret:*#read\"\nverdict = \"word\"\n",
+    )
+    .unwrap();
+    for (allowed, file, var) in [("age-key", FILE_VALUE, ""), ("openai", "", VAR_VALUE)] {
+        let g = b.grant("deploy", 3)["grant"].as_str().unwrap().to_owned();
+        let only = format!("secret:acme/app/agent/{allowed}#read");
+        let (code, out, err) = b.cy(&["approve", &g, "--reason", "one key", "--only", &only]);
+        assert_eq!(code, 3, "{out}\n{err}");
+        assert_eq!(b.cy(&["grant", "resume", &g]).0, 0);
+        let job = "cat \"$CYLINDER_SECRETS_DIR/acme/app/agent/age-key\" > \"$RESULTS/file\" 2>/dev/null\n\
+                   printf '%s' \"${OPENAI_API_KEY-}\" > \"$RESULTS/var\"";
+        let (code, out, err) = b.cy(&["run", "--grant", &g, "--", "sh", "-c", job]);
+        assert_eq!(code, 0, "{out}\n{err}");
+        assert_eq!(
+            (b.result("file").as_str(), b.result("var").as_str()),
+            (file, var)
+        );
+    }
+}

@@ -119,6 +119,62 @@ pub struct Installation {
     pub account: String,
     /// The numeric account id.
     pub account_id: u64,
+    /// What the App may do there, as GitHub said when it was looked up; not stored.
+    #[serde(skip)]
+    pub permissions: BTreeMap<String, String>,
+}
+
+impl Installation {
+    fn read(body: &Value) -> Self {
+        Self {
+            id: body["id"].as_u64().unwrap_or_default(),
+            account: body["account"]["login"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            account_id: body["account"]["id"].as_u64().unwrap_or_default(),
+            permissions: body["permissions"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, level)| Some((name.clone(), level.as_str()?.to_owned())))
+                .collect(),
+        }
+    }
+
+    /// Checks that a token with `needed` can be minted here: GitHub refuses the whole token when
+    /// the App lacks one permission of it.
+    ///
+    /// # Errors
+    ///
+    /// `github.permission_missing`.
+    pub fn allows(&self, needed: &BTreeMap<String, String>) -> CyResult<()> {
+        let rank = |level: &str| match level {
+            "read" => 1,
+            "write" => 2,
+            "admin" => 3,
+            _ => 4,
+        };
+        // Every App may read metadata, whatever the answer lists.
+        let missing = needed.iter().find(|(name, level)| {
+            !(name.as_str() == "metadata" && level.as_str() == "read")
+                && self
+                    .permissions
+                    .get(*name)
+                    .is_none_or(|have| rank(have) < rank(level))
+        });
+        match missing {
+            None => Ok(()),
+            Some((name, level)) => Err(CyError::new(
+                "github.permission_missing",
+                format!(
+                    "this box's App has no `{name}: {level}` on `{}`",
+                    self.account
+                ),
+            )
+            .hint("give the App that permission on GitHub and accept it for the account")),
+        }
+    }
 }
 
 /// The journaled revocation of one installation token.
@@ -364,14 +420,7 @@ impl GithubService {
             .hint("add the repository to the App's installation (selected repositories)"));
         }
         let resp = resp.check("github.installation", "looking up the installation")?;
-        let installation = Installation {
-            id: resp.body["id"].as_u64().unwrap_or_default(),
-            account: resp.body["account"]["login"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            account_id: resp.body["account"]["id"].as_u64().unwrap_or_default(),
-        };
+        let installation = Installation::read(&resp.body);
         self.allowlisted(&installation)?;
         Ok(installation)
     }
@@ -408,16 +457,51 @@ impl GithubService {
             "github.installation",
             "looking up the organization installation",
         )?;
-        let installation = Installation {
-            id: resp.body["id"].as_u64().unwrap_or_default(),
-            account: resp.body["account"]["login"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            account_id: resp.body["account"]["id"].as_u64().unwrap_or_default(),
-        };
+        let installation = Installation::read(&resp.body);
         self.allowlisted(&installation)?;
         Ok(installation)
+    }
+
+    /// Checks that this box's App can mint tokens for all of `capabilities` on `repos`, so that a
+    /// request offers to be approved in part only when the result could be issued.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot, or `github.timeout` when GitHub did not say so in time.
+    pub async fn can_mint(
+        &self,
+        repos: &[String],
+        capabilities: &[crate::kernel::Capability],
+    ) -> CyResult<()> {
+        let check = async {
+            let mut accounts: Vec<String> = Vec::new();
+            for repo in repos {
+                let (owner, name) = repo.split_once('/').unwrap_or_default();
+                let of_repo = of_account(capabilities, owner);
+                self.installation_for(owner, name)
+                    .await?
+                    .allows(&permissions(&of_repo))?;
+                accounts.push(owner.to_ascii_lowercase());
+            }
+            for c in capabilities.iter().filter(|c| c.provider() == "github") {
+                let owner = c.account().to_ascii_lowercase();
+                if !accounts.contains(&owner) {
+                    self.installation_for_org(&owner)
+                        .await?
+                        .allows(&permissions(&of_account(capabilities, &owner)))?;
+                    accounts.push(owner);
+                }
+            }
+            Ok(())
+        };
+        tokio::time::timeout(CAN_MINT_WAIT, check)
+            .await
+            .unwrap_or_else(|_| {
+                Err(CyError::new(
+                    "github.timeout",
+                    "GitHub did not answer in time",
+                ))
+            })
     }
 
     /// The user access token, refreshed first when fewer than [`REMINT_MARGIN`] remain. The
@@ -623,6 +707,22 @@ impl GithubService {
             "ratelimit_remaining": probe.ratelimit_remaining,
         }))
     }
+}
+
+/// How long a new request waits for GitHub to say what the App may do.
+const CAN_MINT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The GitHub capabilities among `capabilities` that name `account` or a repository of it.
+#[must_use]
+pub fn of_account(
+    capabilities: &[crate::kernel::Capability],
+    account: &str,
+) -> Vec<crate::kernel::Capability> {
+    capabilities
+        .iter()
+        .filter(|c| c.provider() == "github" && c.account().eq_ignore_ascii_case(account))
+        .cloned()
+        .collect()
 }
 
 /// The GitHub permissions a grant's capabilities name (`contents=write` → `contents: write`).

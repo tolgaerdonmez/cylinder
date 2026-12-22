@@ -298,8 +298,8 @@ async fn a_device_picks_the_scope_of_what_a_job_asks_for() {
         let request = w.device.request(&id).await.unwrap();
         assert!(request.subject.offers(scope));
         let constraints = Constraints {
-            max_ttl_ms: None,
             scope: Some(scope),
+            ..Constraints::default()
         };
         let signed = w
             .device
