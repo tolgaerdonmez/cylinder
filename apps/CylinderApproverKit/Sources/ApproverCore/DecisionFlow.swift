@@ -334,6 +334,7 @@ final class DecisionFlow: DecisionProviding {
         guard link.isLive else { return .notConnected }
         let missing = request.capabilitiesToConfirm.subtracting(confirmed)
         guard missing.isEmpty else { return .unconfirmed(missing) }
+        if request.scopes != nil, scope == nil { return .noScopePicked }
         guard isSettled, isOnScreen, link.isForeground else { return .settling }
         return .ready
     }

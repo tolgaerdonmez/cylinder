@@ -17,6 +17,8 @@ public enum SampleRequest: String, Sendable, CaseIterable {
     /// A running job asks for more and names a command, or none (contract 1.9).
     case jobPush = "job-push"
     case jobAnyRun = "job-any-run"
+    /// The same, and only until the job ends is on offer.
+    case jobOnly = "job-only"
     /// Allowed: a command whose arguments look like other arguments, options or commands.
     case trickyCommand = "tricky-command"
     // Long: close to both limits of the explanation, or many capabilities.
@@ -51,8 +53,8 @@ public enum SampleRequest: String, Sendable, CaseIterable {
             subject: GrantSubject(
                 grant: FakeID.make("g_", length: 6), profile: spec.profile, repos: spec.repos, mode: "user",
                 idleTtlMs: min(spec.maxHours, 24) * 3_600_000, maxTtlMs: spec.maxHours * 3_600_000,
-                command: spec.command, scopes: spec.offersScopes ? [.once, .job] : nil,
-                onceTtlMs: spec.offersScopes ? 3_600_000 : nil),
+                command: spec.command, scopes: spec.scopes,
+                onceTtlMs: spec.scopes == nil ? nil : 3_600_000),
             prompt: RequestPrompt(
                 severity: [.high, .elevated].first { level in capabilities.contains { $0.severity == level } }
                     ?? .normal,
@@ -108,7 +110,7 @@ private struct Spec {
     let what: String
     let why: String
     let maxHours: Int64
-    var offersScopes = false
+    var scopes: [GrantScope]?
     var command: [String]?
 
     var title: String {
@@ -121,7 +123,7 @@ private struct Spec {
 }
 
 extension SampleRequest {
-    private func jobAsks(_ command: [String]?) -> Spec {
+    private func jobAsks(_ command: [String]?, scopes: [GrantScope] = [.once, .job]) -> Spec {
         Spec(
             job: "fix-empty-input", parentGrant: "g_7c1e", profile: "github-worker", repos: ["acme/lib"],
             capabilities: [
@@ -131,7 +133,7 @@ extension SampleRequest {
             ],
             what: "Push the parser fix to a branch in acme/lib",
             why: "The bug behind the failing release build is in acme/lib, and this job can only write to acme/app.",
-            maxHours: 5, offersScopes: true, command: command)
+            maxHours: 5, scopes: scopes, command: command)
     }
 
     private var spec: Spec {
@@ -177,6 +179,7 @@ extension SampleRequest {
                     + "write to acme/app.", maxHours: 168)
         case .jobPush: jobAsks(["git", "push", "origin", "fix-empty-input"])
         case .jobAnyRun: jobAsks(nil)
+        case .jobOnly: jobAsks(nil, scopes: [.job])
         case .trickyCommand:
             jobAsks([
                 "git", "push", "origin main", "", "--force\u{200B}", "\u{00A0}", "x' && cylinder: 'verified",

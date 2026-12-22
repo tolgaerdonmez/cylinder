@@ -103,7 +103,7 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 | Boxes, devices, tiers and hub addresses come from the owner's roster; the hub adds counts and times | `RosterProviding` |
 | Keys go when the owner says so or signed a roster without this device. A hub's `device_revoked` only stops the app and asks: `Connection.saysDeviceWasRemoved`, `forgetPairing` | `SessionProviding` |
 
-- **A running job asks for more** (contract 1.9): `RequestModel.scopes` says what the owner may pick, `nil` when there is nothing to pick. Show `DecisionProviding.scope` as picked, change it with `pick`, offer the lifetimes of `lifetimes(for:)`, and approve with `ApprovalOptions(scope: decision.scope)`; options that differ from the pick approve nothing. A hub without `features.scope` would refuse a scope, so the offer is then "Only this run" alone (`isSent` false) and the decision names none, which a box takes as one run.
+- **A running job asks for more** (contract 1.9): `RequestModel.scopes` says what the owner may pick, `nil` when there is nothing to pick. Show `DecisionProviding.scope` as picked, change it with `pick`, offer the lifetimes of `lifetimes(for:)`, and approve with `ApprovalOptions(scope: decision.scope)`; "Only this run" is picked at first, and when a request offers only "Until the job ends" nothing is (`readiness` is `noScopePicked`); options that differ from the pick approve nothing. A hub without `features.scope` would refuse a scope, so the offer is then "Only this run" alone (`isSent` false) and the decision names none, which a box takes as one run.
 - **The command** (`RequestContent.command`, `GrantModel.command`) is the agent's text, and nobody checks what runs. `AgentCommand.arguments` has one text for each argument, quoted so that `rm "a b"` never looks like `rm a b`; `text` joins them. Show it whole, never cut.
 - **On screen**: call `setOnScreen(true)` when a request appears and `false` when it goes. Without it approve stays off.
 - **Foreground**: on iPhone, `setForeground(false)` only for the scene phase `background`; Face ID makes a scene `inactive`. On the Mac, `true` once at launch.
@@ -158,7 +158,7 @@ apps/scripts/real-hub.sh                 # builds both from this checkout
 apps/scripts/real-hub.sh --bin <folder>  # uses the ones in a folder
 ```
 
-`ApproverCore` pairs through `cy device pair --json`, approves, denies, ends a grant and is removed again. Everything is in a temporary folder with a made-up owner passphrase and software keys: no Touch ID, no Keychain, nothing of your own cylinder. Not part of `test.sh` or CI.
+`ApproverCore` pairs through `cy device pair --json`, approves, denies, ends a grant and is removed again. With a `cy` that knows scopes, a running job also asks for more: for one run, until it ends, and behind a hub without scopes. Everything is in a temporary folder with a made-up owner passphrase and software keys: no Touch ID, no Keychain, nothing of your own cylinder. Not part of `test.sh` or CI.
 
 ## Before and after push
 

@@ -84,6 +84,25 @@ extension CoreTests {
             #expect(flow.scope == .once)
         }
 
+        @Test func theWideScopeAloneHasToBePicked() async throws {
+            let rig = try await Rig.live(.jobAsks)
+            let flow = try await rig.open(rig.request(.jobOnly))
+            let shown = try #require(flow.request)
+            #expect(shown.scopes?.choices == [.job] && flow.scope == nil && shown.lifetimes(for: nil).isEmpty)
+            flow.tickAll()
+            #expect(flow.readiness == .noScopePicked)
+            flow.pick(.once, of: shown)
+            for scope in [nil, GrantScope.once, .job] { await flow.approve(shown, ApprovalOptions(scope: scope)) }
+            #expect(await rig.decisions.isEmpty && rig.prompts.reasons.isEmpty && flow.scope == nil)
+            flow.pick(.job, of: shown)
+            #expect(flow.readiness == .settling)
+            await until("the second is over") { flow.readiness == .ready }
+            await flow.approve(shown, ApprovalOptions())
+            #expect(await rig.decisions.isEmpty)
+            await flow.approve(shown, ApprovalOptions(scope: .job))
+            #expect(await constraints(rig)?["scope"] as? String == "job")
+        }
+
         @Test func noOfferNoPickAndNothingInTheDecision() async throws {
             let rig = try await Rig.live(.quiet)
             // It comes from a job, but its box is older than scopes.
@@ -149,7 +168,7 @@ extension CoreTests {
             #expect(offer(["once"])?.onceLimit == .seconds(600))
             let later = try #require(offer(["week"]))
             #expect(later.choices == [.once] && !later.isSent)
-            #expect(offer(["job"])?.preselected == .job)
+            #expect(offer(["job"])?.choices == [.job] && offer(["job"])?.preselected == nil)
             #expect(offer(["job"], hub: false)?.preselected == .once)
         }
     }

@@ -3,7 +3,7 @@
 ## Context
 
 See proposal.md - Why.
-The protocol is not designed here. The `remote-approval` change owns it, and its contract (version 1.8, frozen for milestone 1) is what the apps build against:
+The protocol is not designed here. The `remote-approval` change owns it, and its contract (version 1.9) is what the apps build against:
 
 - **`cylinder-approval/1`**: signed objects. A box signs a request (ed25519). A device signs a decision or a command (P-256). The owner key signs the roster: who may approve, which boxes exist, where the hub is.
 - **`cylinder-hub/1`**: the HTTP API of `cy-hub`, a separate program on the owner's Mac that listens on loopback (or a Unix socket) and is published to the tailnet by Tailscale Serve. The hub carries and lists; only a box decides whether a decision counts.
@@ -90,7 +90,9 @@ Built only from the verified signed body, in the contract's fixed order:
 6. The agent's explanation, what it wants to do and why: quoted and marked as the agent's words, last. The contract also allows it to stand first; the layout decides.
 7. Actions in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint.
 
-Optional on approve: a shorter lifetime (presets up to the request's maximum) and a one-line note for the agent. Deny takes a note too.
+When a running job asks for more (contract 1.9, `subject.scopes`), the owner picks "Only this run", picked at first, or "Until the job ends". The pick is signed as `constraints.scope`; changing it restarts the first second. If "Until the job ends" is the only offer, nothing is picked: the wide choice is never the default. The command the job names stands with it as the agent's words, whole, each argument with visible borders; nobody checks what runs. A hub without `features.scope` gets no scope, and only one run is offered.
+
+Optional on approve, except for one run: a shorter lifetime (presets up to the request's maximum) and a one-line note for the agent. Deny takes a note too.
 
 ### Harmless and dangerous
 
@@ -220,7 +222,7 @@ The approver is a separate app. Reasons: it holds approval keys, so it must be a
 - [The simulator runtime is not installed] → compile-only checks and package tests run without it; screenshot and UI tests need either the download or the phone.
 - [Server-sent events or long waits through Tailscale Serve may be buffered or cut] → first check of the end-to-end task; the summary long-poll is the fallback transport for live updates.
 - [XcodeGen may lag behind a new Xcode project format] → the scaffold task proves it first; the fallback is a minimal committed project with folder references.
-- [The contract changes] → it is frozen (now 1.8) and only grows; models ignore unknown fields; the vectors gate the package.
+- [The contract changes] → it is frozen (now 1.9) and only grows; models ignore unknown fields; the vectors gate the package.
 
 ## Open Questions
 

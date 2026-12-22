@@ -1,6 +1,6 @@
 # Implementation Plan
 
-Read with proposal.md, design.md and the seven delta specs. The protocol is the contract of the `remote-approval` change (version 1.8); nothing here redefines it.
+Read with proposal.md, design.md and the seven delta specs. The protocol is the contract of the `remote-approval` change (version 1.9); nothing here redefines it.
 All agent times are for AI coding agents. What needs the owner is listed separately in "Owner steps".
 
 ## Technical Decisions

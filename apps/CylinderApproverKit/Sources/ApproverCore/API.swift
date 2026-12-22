@@ -128,8 +128,8 @@ public struct ScopeOffer: Hashable, Sendable {
         self.isSent = isSent
     }
 
-    /// `once` whenever it is a choice.
-    public var preselected: GrantScope { choices.contains(.once) ? .once : choices.first ?? .once }
+    /// `once` when it is a choice, else nothing: the owner has to pick the wide one himself.
+    public var preselected: GrantScope? { choices.contains(.once) ? .once : nil }
 }
 
 /// Everything a screen can say about a request.
@@ -180,7 +180,9 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
     }
 
     /// The lifetimes to offer with the scope that is picked, `DecisionProviding.scope`.
-    public func lifetimes(for scope: GrantScope?) -> [Duration] { scope == .once ? [] : shorterLifetimes }
+    public func lifetimes(for scope: GrantScope?) -> [Duration] {
+        scope == .once || scope == nil && scopes != nil ? [] : shorterLifetimes
+    }
 
     /// From signed fields only: tier `strong` or severity `high`. An unreadable request counts.
     public var isDangerous: Bool {
@@ -322,6 +324,8 @@ public enum ApprovalReadiness: Hashable, Sendable {
     case notConnected
     /// These capabilities are not ticked yet.
     case unconfirmed(Set<Int>)
+    /// The request offers no `once`, and the owner has not picked what it does offer.
+    case noScopePicked
     /// Not on screen, or in the first second there. It starts again when the request or the picked
     /// scope changes.
     case settling
@@ -344,7 +348,7 @@ public protocol DecisionProviding: AnyObject, Observable {
     /// The capabilities the owner ticked, as positions in `content.capabilities`.
     var confirmed: Set<Int> { get }
     /// The scope picked for a job's request, at first `RequestModel.scopes.preselected`. `nil` when
-    /// the request offers none.
+    /// the request offers none, or while nothing is picked.
     var scope: GrantScope? { get }
     /// For the approve button.
     var readiness: ApprovalReadiness { get }

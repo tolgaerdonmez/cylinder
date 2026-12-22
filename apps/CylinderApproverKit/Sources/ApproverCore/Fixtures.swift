@@ -145,6 +145,13 @@ public struct Fixtures: Sendable {
                 choices: [.once], onceLimit: .seconds(3600), jobLimit: .seconds(5 * 3600), isSent: false))
     }
 
+    /// Offers only "until the job ends": nothing is picked, and approve waits for the pick.
+    public var jobOnlyRequest: RequestModel {
+        jobRequest.with(
+            id: "ar_9q0v7c3m1x8d4b6n5h2p",
+            scopes: ScopeOffer(choices: [.job], onceLimit: .seconds(3600), jobLimit: .seconds(5 * 3600)))
+    }
+
     /// Agent text with markup, a line break, control and direction characters.
     public var hostileTextRequest: RequestModel {
         request(
@@ -202,6 +209,7 @@ public struct Fixtures: Sendable {
             ("hostile text", hostileTextRequest), ("unverified", unverifiedRequest),
             ("unreadable", unreadableRequest), ("unknown kind", unknownKindRequest),
             ("from a job", jobRequest), ("from a job, old hub", jobRequestOnOldHub),
+            ("from a job, only until it ends", jobOnlyRequest),
             ("not decidable", notDecidableRequest), ("refused before", refusedBeforeRequest),
         ]
     }

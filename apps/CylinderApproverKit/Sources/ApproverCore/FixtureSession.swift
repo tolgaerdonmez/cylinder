@@ -149,6 +149,7 @@ public final class FixtureDecision: DecisionProviding {
         if !isConnected { return .notConnected }
         let missing = request.capabilitiesToConfirm.subtracting(confirmed)
         if !missing.isEmpty { return .unconfirmed(missing) }
+        if request.scopes != nil, scope == nil { return .noScopePicked }
         return isSettling ? .settling : .ready
     }
 

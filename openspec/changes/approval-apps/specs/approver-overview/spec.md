@@ -46,6 +46,13 @@ The grants view SHALL list `strong` grants, then `word` grants, each with the ag
 - **WHEN** 31 automatic grants of one profile are active
 - **THEN** they appear as one line with the count
 
+### Requirement: A grant says what it was approved for
+A grant with a `scope` SHALL be shown as "one run" or as extending its parent's job, together with its parent, and its `command` SHALL be shown like on the request screen, as the agent's words.
+
+#### Scenario: Extension of a job
+- **WHEN** a job's request was approved until the job ends
+- **THEN** the new grant is listed with the job's grant and named as its extension
+
 ### Requirement: The owner can end a grant
 Ending a grant SHALL ask for confirmation naming the grant and the number of grants made from it, SHALL sign a `grant.end` command with the auth key, and SHALL show the command's state: ended, already ended, waiting for the box with the time it last checked in, refused with the reason, or expired.
 
