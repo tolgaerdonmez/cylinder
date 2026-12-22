@@ -170,7 +170,7 @@ struct CommandText: View {
     init(_ command: String) { self.command = command }
     var body: some View {
         Text(verbatim: command)
-            .font(.callout.monospaced())
+            .font(.callout.monospaced()).unhyphenated()
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10).padding(.vertical, 6)
@@ -207,7 +207,7 @@ struct FactRow: View {
             Text(name).foregroundStyle(.secondary)
             Spacer(minLength: 0)
             Text(verbatim: value)
-                .font(monospaced ? .callout.monospaced() : .body)
+                .font(monospaced ? .callout.monospaced() : .body).unhyphenated()
                 .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 .textSelection(.enabled)
         }

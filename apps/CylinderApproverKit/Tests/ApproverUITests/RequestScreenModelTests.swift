@@ -64,6 +64,42 @@ import Testing
         #expect(fixtures.unverifiedRequest.content != nil)
     }
 
+    /// The headline is the agent's claim, so cylinder's facts have to be gone through: each strong
+    /// request that can be approved has something to tick, and approve is off until all of it is.
+    @Test func noStrongRequestIsApprovedWithoutTicks() throws {
+        func strong(_ capabilities: [RequestedCapability]) throws -> RequestModel {
+            let old = fixtures.strongRequest
+            let content = try #require(old.content)
+            return RequestModel(
+                id: old.id, box: old.box, boxIsEnforced: old.boxIsEnforced,
+                content: RequestContent(
+                    title: content.title, kind: content.kind, tier: .strong, severity: content.severity,
+                    requester: content.requester, explanation: content.explanation, capabilities: capabilities,
+                    risks: content.risks, grant: content.grant, createdAt: content.createdAt, expiresAt: content.expiresAt),
+                failure: nil, isSupported: true, decidability: .onThisDevice, shorterLifetimes: [], lastRefusal: nil,
+                rawJSON: old.rawJSON, digest: old.digest, boxKeyFingerprint: old.boxKeyFingerprint)
+        }
+        let automatic = RequestedCapability(
+            capability: "github:acme/lib#metadata=read", text: "Read repository details of acme/lib", verdict: .auto,
+            labels: [], access: .read, severity: .normal)
+        let onlyAutomatic = try strong([automatic, automatic])
+        #expect(onlyAutomatic.canApprove && onlyAutomatic.capabilitiesToConfirm == [0, 1])
+        #expect(try !strong([]).canApprove)
+
+        for request in fixtures.allRequests.map(\.request) + [onlyAutomatic] where request.isDangerous && request.canApprove {
+            #expect(!request.capabilitiesToConfirm.isEmpty)
+            let parts = Plan(request, .open).parts
+            let words = try #require(parts.firstIndex(of: .words)), facts = try #require(parts.firstIndex(of: .capabilities))
+            #expect(words < facts)
+            let decision = FixtureDecision(fixtures, request: request)
+            for index in request.capabilitiesToConfirm.sorted() {
+                #expect(decision.readiness != .ready)
+                decision.confirm(index, true, of: request)
+            }
+            #expect(decision.readiness == .ready)
+        }
+    }
+
     @Test func approveIsOfferedOnlyWhereItIsPossible() {
         for (name, request) in fixtures.allRequests {
             for (phaseName, phase) in fixtures.allDecisionPhases {

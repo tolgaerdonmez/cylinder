@@ -41,16 +41,17 @@ struct Screen {
         }
     }
 
-    /// How many different colours the picture has. One: nothing was drawn.
+    /// How many different colours the picture has, counted up to five. One: nothing was drawn.
     var colours: Int {
         guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return 0 }
         host.cacheDisplay(in: host.bounds, to: picture)
         var seen: Set<[Int]> = []
-        for x in stride(from: 0, to: picture.pixelsWide, by: 7) {
-            for y in stride(from: 0, to: picture.pixelsHigh, by: 3) {
+        for y in stride(from: 0, to: picture.pixelsHigh, by: 3) {
+            for x in stride(from: 0, to: picture.pixelsWide, by: 7) {
                 var pixel = [0, 0, 0, 0]
                 picture.getPixel(&pixel, atX: x, y: y)
-                seen.insert(pixel)
+                // Enough to know. These tests share the main thread with those of ApproverCore.
+                if seen.insert(pixel).inserted, seen.count == 5 { return 5 }
             }
         }
         return seen.count
