@@ -323,12 +323,18 @@ Then try a remote box: [turn it on there](#approve-a-remote-box-from-your-device
 ### Turn it off
 
 ```sh
-cy device remove <name>                             # each device, while the hub still runs
+cy approvals off                                    # while the hub still runs; you confirm in person
 tailscale serve --https=<port> off                  # only the hub's own port
 ```
 
-Stop the hub's service, then move `approval.key` and `roster.json` out of cylinder's state directory and delete `~/.local/state/cylinder-hub`.
-Requests that still wait stay open at the box; grants that were issued go on. `cy approvals init` starts again with a new roster.
+It removes this box's roster and approval key. Paired devices lose access, so it stops and names them unless you add `--remove-devices`.
+Grants that wait stay pending and you decide them here; issued grants and the audit log stay as they are.
+Then stop the hub's service and delete its folder, `~/.local/state/cylinder-hub`, which holds copies only.
+
+Other boxes on the roster hold one of their own. `cy approvals off` hands the hub a last roster without devices, and each box takes it at its next sync; keep the hub running for a few minutes, then remove `/var/lib/cylinder/roster.json` there as root.
+When the hub does not answer, the command removes the devices here but leaves approvals on, because those boxes would still take their approvals. Start the hub and run it again, or use `--without-hub` and go to each box at once.
+
+`cy approvals init` turns approvals on again. It goes on from the last roster version, so a hub that kept its folder and boxes with an older roster take the new one; pair your devices again.
 
 ## Linux boxes and remote boxes
 

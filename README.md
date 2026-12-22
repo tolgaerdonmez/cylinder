@@ -226,7 +226,7 @@ You do not need cylinder:
 | `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`; `--what` and `--why` when it needs your approval); `cy grant list\|show\|wait\|resume\|end` manage it. |
 | `cy approve <grant> [--quote "…"]` | Approve a pending grant: `--quote` with the owner's words for `word`; for `strong`, Touch ID or the account password at a macOS prompt (on Linux, the passphrase at a terminal). |
 | `cy deny <grant> [--note "…"]` | Deny a pending grant; the agent sees the note. |
-| `cy approvals init\|status\|sync\|enable-box`, `cy device pair\|list\|remove`, `cy-hub serve` | Approve from paired devices: the roster of boxes and devices, pairing, and the hub between them ([guide](docs/guide.md#remote-approvals)). |
+| `cy approvals init\|off\|status\|sync\|enable-box`, `cy device pair\|list\|remove`, `cy-hub serve` | Approve from paired devices: the roster of boxes and devices, pairing, and the hub between them ([guide](docs/guide.md#remote-approvals)). |
 | `cy run --grant <grant> [--end-on-exit] -- <cmd>` | Run a command in the grant's workspace: credential helper, `gh` shim, secret files. |
 | `cy bind add\|remove\|list`, `cy exec <owner/repo> <binding>` | Bind secret keys to one program by cdhash, then run it and hand it the secrets on a pipe (macOS). |
 | `cy keychain init\|migrate\|trust\|status` | Keep the box's age identity and owner key in a Keychain item only this `cy` can read: `init` on a fresh Mac, `migrate [--owner-key]` for one set up with files and passphrases; re-trust after a `cy` update. |

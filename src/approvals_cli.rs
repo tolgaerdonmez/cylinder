@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::approval::carrier::{Call, Carrier, Http, Method, TOTAL};
-use crate::approval::owner::{self, InitOptions, LocalOwner};
+use crate::approval::owner::{self, InitOptions, LocalOwner, OffOptions, OwnerKey};
 use crate::approval::{SyncReport, enable, store, sync};
 use crate::host::Host;
 use crate::output::{CyError, CyResult, Outcome, Report};
@@ -51,6 +51,21 @@ pub enum ApprovalsCommand {
         #[arg(long)]
         passphrase_file: Option<PathBuf>,
     },
+    /// Turn remote approvals off on this box (the owner confirms in person): removes its roster and
+    /// approval key. Pending grants stay and are decided here; the audit log stays too.
+    Off {
+        /// Go on although devices are paired: they lose access and have to be paired again.
+        #[arg(long)]
+        remove_devices: bool,
+        /// Go on although the hub does not answer and so cannot tell the other boxes that the
+        /// devices are gone.
+        #[arg(long)]
+        without_hub: bool,
+        /// Read the owner passphrase (when the owner key is sealed with one) from the first line
+        /// of this file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
     /// Show the roster, its devices and boxes, and whether the hub answers.
     Status,
     /// Hand new requests and activity to the hub and apply what the owner decided. Exits 3 when
@@ -81,6 +96,21 @@ pub async fn run(app: &App, command: ApprovalsCommand) -> CyResult<Report> {
             ssh,
             passphrase_file,
         } => enable_box(app, &LocalOwner::new(app, passphrase_file), &name, ssh).await,
+        ApprovalsCommand::Off {
+            remove_devices,
+            without_hub,
+            passphrase_file,
+        } => {
+            let options = OffOptions {
+                remove_devices,
+                without_hub,
+            };
+            let hub = match store::Me::load(app)? {
+                Some(me) => carrier(app, &me)?,
+                None => Http::new(&[]),
+            };
+            off(app, &LocalOwner::new(app, passphrase_file), &hub, options).await
+        }
         ApprovalsCommand::Status => status(app).await,
         ApprovalsCommand::Sync => sync_now(app).await,
     }
@@ -112,6 +142,75 @@ async fn init(app: &App, key: &LocalOwner<'_>, options: &InitOptions) -> CyResul
         }),
         text,
     ))
+}
+
+/// `cy approvals off`.
+///
+/// # Errors
+///
+/// As [`owner::turn_off`].
+pub async fn off(
+    app: &App,
+    owner: &dyn OwnerKey,
+    hub: &dyn Carrier,
+    options: OffOptions,
+) -> CyResult<Report> {
+    let Some(done) = owner::turn_off(app, owner, hub, options).await? else {
+        return Ok(Report::ok(
+            json!({ "enabled": false, "changed": false }),
+            "remote approvals are off on this box already",
+        ));
+    };
+    let mut text = "remote approvals are off on this box".to_owned();
+    if !done.devices.is_empty() {
+        let _ = write!(text, "\nlost access: {}", done.devices.join(", "));
+    }
+    if done.open_requests > 0 {
+        let _ = write!(
+            text,
+            "\nstill pending: {} grant(s); decide them here with `cy approve` or `cy deny` (`cy \
+             grant list`)",
+            done.open_requests
+        );
+    }
+    if !done.boxes.is_empty() {
+        let _ = write!(
+            text,
+            "\nother boxes: {}; each still holds a roster. {} Then remove \
+             /var/lib/cylinder/roster.json there as root",
+            done.boxes.join(", "),
+            if done.hub_error.is_none() {
+                "Keep the hub running for a few minutes, until they synced and know that no device \
+                 may approve."
+            } else {
+                "The hub did not take the last one, so devices can still approve there until you do \
+                 this:"
+            }
+        );
+    }
+    let _ = write!(
+        text,
+        "\nthe hub: stop it, with its login service if it has one, and take only its own port out \
+         of Tailscale Serve. Then delete its folder (~/.local/state/cylinder-hub, or its --dir): it \
+         holds copies only"
+    );
+    if let Some(why) = &done.hub_error {
+        let _ = write!(
+            text,
+            ". Do it now: it did not hear that approvals are off ({why}), so devices can still read \
+             what it holds"
+        );
+    }
+    let _ = write!(
+        text,
+        "\n`cy approvals init` turns approvals on again, with roster version {}, whether you kept \
+         the hub's folder or not",
+        done.roster_version.saturating_add(1)
+    );
+    let mut json = serde_json::to_value(&done).map_err(CyError::internal)?;
+    json["enabled"] = json!(false);
+    json["changed"] = json!(true);
+    Ok(Report::ok(json, text))
 }
 
 async fn enable_box(
