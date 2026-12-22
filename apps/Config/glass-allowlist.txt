@@ -1,0 +1,3 @@
+# Source files that may call a custom glass effect, one per line, relative to apps/.
+# Read by scripts/check-appearance.sh. Glass belongs to bars and controls, and the system's
+# components bring it by themselves, so this list starts empty.

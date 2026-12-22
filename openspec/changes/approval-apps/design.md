@@ -3,7 +3,7 @@
 ## Context
 
 See proposal.md - Why.
-The protocol is not designed here. The `remote-approval` change owns it, and its contract (version 1.2, frozen for milestone 1) is what the apps build against:
+The protocol is not designed here. The `remote-approval` change owns it, and its contract (version 1.8, frozen for milestone 1) is what the apps build against:
 
 - **`cylinder-approval/1`**: signed objects. A box signs a request (ed25519). A device signs a decision or a command (P-256). The owner key signs the roster: who may approve, which boxes exist, where the hub is.
 - **`cylinder-hub/1`**: the HTTP API of `cy-hub`, a separate program on the owner's Mac that listens on loopback (or a Unix socket) and is published to the tailnet by Tailscale Serve. The hub carries and lists; only a box decides whether a decision counts.
@@ -84,10 +84,10 @@ Built only from the verified signed body, in the contract's fixed order:
 
 1. Header: title, box, requester. What the box observed (`requester.observed`) is plain text; what the agent claims (`job`, `harness`) is marked "claims". The advisory label when the box is not enforced.
 2. Tier and time left.
-3. Capabilities: the canonical string in a monospaced face, never truncated, with verdict, access and the owner's labels.
+3. Capabilities: cylinder's plain words first, then the canonical string in a monospaced face, never truncated, with verdict, access and the owner's labels.
 4. Risk lines, as cylinder wrote them.
 5. Lifetime and mode.
-6. "Requester says (agent text)": quoted, one line, last.
+6. The agent's explanation, what it wants to do and why: quoted and marked as the agent's words, last. The contract also allows it to stand first; the layout decides.
 7. Actions in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint.
 
 Optional on approve: a shorter lifetime (presets up to the request's maximum) and a one-line note for the agent. Deny takes a note too.
@@ -102,7 +102,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Header | neutral | red danger header |
 | Capabilities | plain | the `high` ones marked |
 | Default action | Approve (prominent) | Deny (prominent) |
-| Before approve | nothing | tick each `warn` or `danger` risk line; approve is disabled until then |
+| Before approve | nothing | tick each capability that is not automatic; approve is disabled until then |
 | Presence prompt | names title and box | the same |
 | Both | approve only on this screen, inactive for the first second, one request at a time, Face ID or Touch ID every time | |
 
@@ -118,7 +118,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Already decided | Who, which way, when; "your answer was not sent" |
 | Expired; withdrawn | Nothing was granted; the agent has to ask again |
 | Box refused the decision | The box's reason; whether it can be decided again |
-| Request changed (`digest_mismatch`) | Reloaded from the start; acknowledgements cleared |
+| Request changed (`digest_mismatch`) | Reloaded from the start; ticks cleared |
 | Not verified | Which check failed; deny only |
 | Not decidable on this device | Read only; which devices can decide it |
 | Unknown kind or version | "Update the app to decide this"; deny only |
@@ -127,7 +127,9 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Hub not running | The command that starts it |
 | Clock wrong | Device time next to hub time |
 | App too old | Update needed |
-| Device removed | Keys deleted; pairing start with the reason |
+| The hub says the device was removed | "Your hub says this device was removed." Forget the pairing, or look again; nothing is deleted before that |
+| Device removed, agreed by the owner or stated by an owner-signed roster | Keys deleted; pairing start with the reason |
+| Keychain locked | "Unlock this device"; no pairing offered |
 | Biometry changed | Reading still works; pair again to approve |
 | New approver device | Attention notice on Now and one notification |
 
@@ -139,7 +141,7 @@ Apple's guidance ("Adopting Liquid Glass", the Human Interface Guidelines page o
 
 | Free from system components (use these) | Never glass (content layer) |
 |---|---|
-| The tab bar and its minimise-on-scroll behaviour | Capabilities, risk lines, requester text |
+| The tab bar and its minimise-on-scroll behaviour | Capabilities, risk lines, the agent's explanation |
 | Navigation bars and toolbar items, with `ToolbarSpacer` to group them | The danger header: opaque, so its contrast never depends on what is behind |
 | Sheets, menus, alerts, confirmation dialogs, popovers | List rows and cards, the offline banner |
 | `Button` with `.glass` and `.glassProminent`: the decision bar | The six key-check words |
@@ -193,7 +195,9 @@ The approver is a separate app. Reasons: it holds approval keys, so it must be a
 - **Key storage behind one interface with three backends, never a file.** Data protection keychain when the build has a keychain access group (a signed team build); a Keychain item that trusts only this build otherwise (ad hoc); software keys for tests and debug builds (a debug Mac build declares presence `none`, which the real `cy device pair` accepts only with `--allow-no-presence`). The backend is chosen at run time from the signature, so the same source serves all signing modes. The pinned owner key, the highest roster version and the hub address are stored in the same item as the key blobs.
 - **Presence: `biometryCurrentSet` by default.** Alternative: also allow the passcode or password. Biometry-only means a Mac with the lid closed cannot approve (the phone can), and a changed fingerprint means pairing again; in return the factor cannot be typed by a program. The passcode variant exists for a device with no biometry and is declared as such in the roster.
 - **Danger comes only from signed fields.** Alternative: the app classifies capability strings. The owner's policy already says what is `strong`, and cylinder computes severity; an app heuristic would drift and could be gamed by a capability name.
-- **An extra step by acknowledging each risk line, not by holding a button.** Holding is a motor habit and is hard with assistive input; ticking each line puts the eyes on the text that matters and works with VoiceOver and Switch Control unchanged. The alternative is kept as a mockup for the owner's choice.
+- **An extra step by ticking each capability that is not automatic, not by holding a button.** Holding is a motor habit and is hard with assistive input; ticking puts the eyes on the text that matters and works with VoiceOver and Switch Control unchanged. The tick sits on the capability and not on the risk line, because cylinder's sentence about the capability is what the owner agrees to, and the risk lines mostly repeat it.
+- **The core holds the ticks and binds every action to the request on screen.** Alternative: the views keep them. The core knows first when the bytes change, so it clears the ticks and refuses a tap that was meant for the old request.
+- **`device_revoked` asks before it wipes.** The contract says to wipe. The answer is unsigned, so any program on the hub's address could make the owner pair again. A newer roster signed by the owner needs no question.
 - **No approval outside the request screen.** A notification action or a swipe would be faster and is exactly the reflex to prevent.
 - **Lists are reports.** Activity and grants are labelled as reported by the hub. The model reserves the box-signed summary the contract reserves, unused.
 - **A pairing link is only a proposal.** Any program can open `cylinder-approver://pair`. A paired app ignores it until the owner unpairs; an unpaired app asks first. The Mac app starts "add an approver device" only from a click, and every app announces a new approver device.
@@ -216,7 +220,7 @@ The approver is a separate app. Reasons: it holds approval keys, so it must be a
 - [The simulator runtime is not installed] → compile-only checks and package tests run without it; screenshot and UI tests need either the download or the phone.
 - [Server-sent events or long waits through Tailscale Serve may be buffered or cut] → first check of the end-to-end task; the summary long-poll is the fallback transport for live updates.
 - [XcodeGen may lag behind a new Xcode project format] → the scaffold task proves it first; the fallback is a minimal committed project with folder references.
-- [The contract changes] → it is frozen at 1.2 and only grows; models ignore unknown fields; the vectors gate the package.
+- [The contract changes] → it is frozen (now 1.8) and only grows; models ignore unknown fields; the vectors gate the package.
 
 ## Open Questions
 
