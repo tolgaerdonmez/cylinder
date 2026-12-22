@@ -236,8 +236,8 @@ pub async fn status(app: &App) -> CyResult<Report> {
         let _ = writeln!(text, "box {}: {kind}, {worth}", b.name);
     }
     text.push_str(&crate::device_cli::list_text(roster));
-    for request in &undelivered {
-        let _ = write!(text, "\nthe hub did not take request {request}");
+    for what in &undelivered {
+        let _ = write!(text, "\nthe hub did not take {what}");
     }
     if !enforced {
         text.push_str(
@@ -304,8 +304,8 @@ fn report(total: &SyncReport) -> CyResult<Report> {
         Some(e) => format!("{text}\n{e}"),
         None => text,
     };
-    let text = total.undelivered.iter().fold(text, |text, request| {
-        format!("{text}\nthe hub did not take request {request}")
+    let text = total.undelivered.iter().fold(text, |text, what| {
+        format!("{text}\nthe hub did not take {what}")
     });
     Ok(Report::with(
         if total.reached {

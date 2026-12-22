@@ -1230,5 +1230,5 @@ fn an_orchestrator_denies_and_waits() {
     );
     let (code, v, out) = b.json(&["grant", "wait", &g]);
     assert_eq!(code, Some(4), "{}", show(&out));
-    assert_eq!(v["note"], "not  today");
+    assert_eq!(v["note"], "not today");
 }

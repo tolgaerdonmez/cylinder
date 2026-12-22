@@ -82,7 +82,7 @@ pub struct SyncReport {
     pub refused: Vec<String>,
     /// Commands that were handled.
     pub commands: usize,
-    /// Requests the hub did not take, with why. They stay open at this box.
+    /// Requests and grant snapshots the hub did not take, with why. Nothing changes at this box.
     pub undelivered: Vec<String>,
     /// Audit records the hub has now taken.
     pub records: usize,
@@ -272,6 +272,7 @@ fn snapshot(journal: &Journal, grant: &Grant, children: &[String]) -> Value {
         "last_used_at": grant.last_used_at,
         "idle_expires_at": idle_expires_at,
         "max_expires_at": grant.max_expires_at,
+        "max_ttl_ms": grant.request.max_ttl_ms,
     })
 }
 
@@ -562,7 +563,7 @@ fn not_taken(
     if changed == 0 {
         return Ok(());
     }
-    report.undelivered.push(format!("{id}: {why}"));
+    report.undelivered.push(format!("request {id}: {why}"));
     if retry_at.is_none() {
         let grant: String = tx.conn().query_row(
             "SELECT grant_id FROM approval_requests WHERE id = ?1",
@@ -578,6 +579,37 @@ fn not_taken(
                 "reason": text(&refused.code), "message": format!("the hub did not take it: {why}"),
             }),
         )?;
+    }
+    Ok(())
+}
+
+/// Keeps which of the snapshots in `sent` the hub did not take, and forgets what it said about the
+/// others before. A snapshot is sent again when its grant changes.
+fn snapshots_taken(
+    tx: &Tx<'_>,
+    sent: &SyncBody,
+    refused: &[RefusedRequest],
+    now: i64,
+    report: &mut SyncReport,
+) -> cylinder_core::Result<()> {
+    let text = |s: &str| request::clean(s).chars().take(200).collect::<String>();
+    for id in sent.grants.iter().filter_map(|g| g["id"].as_str()) {
+        tx.conn().execute(
+            "DELETE FROM approval_refusals WHERE kind = 'grant' AND subject = ?1",
+            [id],
+        )?;
+        let Some(why) = refused.iter().find(|r| r.grant.as_deref() == Some(id)) else {
+            continue;
+        };
+        let (code, message) = (text(&why.code), text(&why.message));
+        tx.conn().execute(
+            "INSERT INTO approval_refusals (digest, kind, subject, code, message, at, sent)
+             VALUES (?1, 'grant', ?2, ?3, ?4, ?5, 1)",
+            params![format!("grant:{id}"), id, code, message, now],
+        )?;
+        report
+            .undelivered
+            .push(format!("grant {id}: {message} ({code})"));
     }
     Ok(())
 }
@@ -615,6 +647,7 @@ fn acknowledge(
                 not_taken(tx, refused, now, report)?;
             }
         }
+        snapshots_taken(tx, sent, &answer.refused, now, report)?;
         for told in &sent.resolutions {
             if !acked.resolutions.contains(&told.request) {
                 continue;
@@ -831,7 +864,7 @@ pub(super) async fn publish(
     Ok(Ok(()))
 }
 
-/// The open requests the hub did not take, with why.
+/// The open requests and the grant snapshots the hub did not take, with why.
 ///
 /// # Errors
 ///
@@ -842,8 +875,12 @@ pub fn undelivered(app: &App) -> CyResult<Vec<String>> {
             return Ok(Vec::new());
         }
         let mut stmt = conn.prepare(
-            "SELECT id || ': ' || hub_refusal FROM approval_requests
-             WHERE state = 'pending' AND hub_refusal IS NOT NULL ORDER BY created_at",
+            "SELECT 'request ' || id || ': ' || hub_refusal, created_at FROM approval_requests
+             WHERE state = 'pending' AND hub_refusal IS NOT NULL
+             UNION ALL
+             SELECT 'grant ' || subject || ': ' || message || ' (' || code || ')', at
+             FROM approval_refusals WHERE kind = 'grant'
+             ORDER BY 2",
         )?;
         let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -885,8 +922,8 @@ pub async fn after(app: &App, urgent: bool) {
     };
     match done {
         Ok(report) => {
-            for request in &report.undelivered {
-                crate::output::errln(&format!("cy: the hub did not take request {request}"));
+            for what in &report.undelivered {
+                crate::output::errln(&format!("cy: the hub did not take {what}"));
             }
         }
         Err(e) => crate::output::errln(&format!("cy: approvals did not sync: {}", e.message)),
