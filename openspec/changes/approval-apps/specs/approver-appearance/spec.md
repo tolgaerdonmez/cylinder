@@ -29,7 +29,7 @@ A dangerous request SHALL differ from a harmless one by a symbol, the word "Stro
 
 #### Scenario: Colour removed
 - **WHEN** the request screen is rendered in greyscale
-- **THEN** the warning symbol, the word "Strong" and the acknowledgement list are still present
+- **THEN** the warning symbol, the word "Strong" and the ticks on the capabilities are still present
 
 ### Requirement: Accessibility settings are respected
 The apps SHALL remain fully usable with Reduce Transparency, Increase Contrast, Reduce Motion, Differentiate Without Colour, dark mode, VoiceOver and every Dynamic Type size. At accessibility text sizes rows and action bars SHALL stack vertically, and VoiceOver SHALL read a request in the fixed order with each capability as one element.
@@ -40,7 +40,7 @@ The apps SHALL remain fully usable with Reduce Transparency, Increase Contrast, 
 
 #### Scenario: VoiceOver order
 - **WHEN** VoiceOver moves through a dangerous request
-- **THEN** it reads the danger header first, then the sections in the fixed order, and the requester's reason last
+- **THEN** it reads the danger header first, then the sections in the fixed order, and the agent's explanation last
 
 #### Scenario: Reduce Motion
 - **WHEN** Reduce Motion is on
