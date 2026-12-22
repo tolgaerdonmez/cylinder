@@ -13,9 +13,12 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 
 use crate::app::App;
+use crate::approval::sync::{HubSync, after as sync_after};
+use crate::approvals_cli;
 use crate::bind_cli;
 use crate::commands;
 use crate::delivery;
+use crate::device_cli;
 use crate::github::{Mode, oauth};
 use crate::grant::{self, NewGrant, approve};
 use crate::host::Host;
@@ -53,7 +56,8 @@ enum Command {
     Grant(GrantArgs),
     /// Approve a pending grant: `--quote` for `word`; for `strong`, the owner confirms with Touch
     /// ID or the account password on a Mac whose owner key is in the Keychain, else types the
-    /// owner passphrase at a terminal.
+    /// owner passphrase at a terminal. With remote approvals on, that Mac takes the owner's
+    /// confirmation for `word` too.
     Approve {
         /// The grant.
         id: String,
@@ -69,6 +73,12 @@ enum Command {
         #[arg(long)]
         note: Option<String>,
     },
+    /// Remote approvals: let paired devices decide what waits for the owner.
+    #[command(subcommand)]
+    Approvals(approvals_cli::ApprovalsCommand),
+    /// The devices that may approve: pair, list and remove them.
+    #[command(subcommand)]
+    Device(device_cli::DeviceCommand),
     /// Set the owner passphrase used for `strong` approvals on Linux and remote boxes (reads from
     /// the terminal). A Mac whose owner key is in the Keychain uses Touch ID instead.
     Passphrase {
@@ -511,7 +521,7 @@ async fn dispatch(command: Command, json: bool) -> u8 {
             end_on_exit,
             command,
         } => {
-            if let Err(e) = maintain(&app).await {
+            if let Err(e) = maintain_and_sync(&app).await {
                 return output::render_error(&e, json);
             }
             return match commands::run::run(&app, &grant, end_on_exit, &command).await {
@@ -520,7 +530,7 @@ async fn dispatch(command: Command, json: bool) -> u8 {
             };
         }
         Command::Plugin { command } => {
-            if let Err(e) = maintain(&app).await {
+            if let Err(e) = maintain_and_sync(&app).await {
                 return output::render_error(&e, json);
             }
             redact::disable_core_dumps();
@@ -529,21 +539,29 @@ async fn dispatch(command: Command, json: bool) -> u8 {
         Command::External(args) => {
             return plugins::cli::run_external(&args, &dirs(&app)).await;
         }
+        Command::Approvals(command) => {
+            redact::disable_core_dumps();
+            approvals_cli::run(&app, command).await
+        }
+        Command::Device(command) => {
+            redact::disable_core_dumps();
+            return device_cli::run(&app, command, json).await;
+        }
         Command::Box(command) => {
-            if let Err(e) = maintain(&app).await {
+            if let Err(e) = maintain_and_sync(&app).await {
                 return output::render_error(&e, json);
             }
             return secret_cli::run_box(&app, command, json).await;
         }
         Command::Secret(command) => {
-            if let Err(e) = maintain(&app).await {
+            if let Err(e) = maintain_and_sync(&app).await {
                 return output::render_error(&e, json);
             }
             redact::disable_core_dumps();
             return secret_cli::run_secret(&app, command, json).await;
         }
         Command::Bind(command) => {
-            if let Err(e) = maintain(&app).await {
+            if let Err(e) = maintain_and_sync(&app).await {
                 return output::render_error(&e, json);
             }
             redact::disable_core_dumps();
@@ -558,7 +576,20 @@ async fn dispatch(command: Command, json: bool) -> u8 {
             redact::disable_core_dumps();
             return bind_cli::run_exec(&app, &project, &binding).await;
         }
-        other => non_hot(&app, other).await,
+        other => {
+            // A command that changes a grant tries even a hub that was away while a request waits.
+            let about_grants = match &other {
+                Command::Grant(args) => !matches!(
+                    args.action,
+                    Some(GrantAction::List | GrantAction::Show { .. })
+                ),
+                Command::Approve { .. } | Command::Deny { .. } => true,
+                _ => false,
+            };
+            let result = non_hot(&app, other).await;
+            sync_after(&app, about_grants).await;
+            result
+        }
     };
     match result {
         Ok(report) => output::render(&report, json),
@@ -718,6 +749,14 @@ pub(crate) async fn maintain(app: &App) -> CyResult<Option<grant::Maintenance>> 
     out.map(Some)
 }
 
+/// [`maintain`], and a sync when there is news for the hub: for commands that do not sync
+/// themselves. `cy-priv` runs only [`maintain`]: it never calls the hub.
+async fn maintain_and_sync(app: &App) -> CyResult<Option<grant::Maintenance>> {
+    let done = maintain(app).await?;
+    sync_after(app, false).await;
+    Ok(done)
+}
+
 async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
     let maintenance = maintain(app).await?;
     match command {
@@ -729,7 +768,8 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
             approve_command(app, &id, quote)
         }
         Command::Deny { id, note } => {
-            grant::deny(app, &id, grant::DecidedBy::Quote, note.as_deref())
+            redact::disable_core_dumps();
+            approve::deny_here(app, &id, note.as_deref())
         }
         Command::Passphrase {
             action: PassphraseAction::Set,
@@ -793,7 +833,7 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
 async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
     match args.action {
         Some(GrantAction::Wait { id, timeout }) => {
-            grant::wait::wait(app, &id, timeout, &grant::wait::NoSync).await
+            grant::wait::wait(app, &id, timeout, &HubSync(app)).await
         }
         Some(GrantAction::Resume { id }) => grant::resume(app, &id).await,
         Some(GrantAction::End { id }) => {

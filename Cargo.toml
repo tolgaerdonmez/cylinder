@@ -39,6 +39,7 @@ base64 = "0.22"
 bech32 = "0.11"
 chacha20poly1305 = "0.10"
 clap = { version = "4.6.7", features = ["derive"] }
+cylinder-approval = { path = "crates/cylinder-approval" }
 cylinder-core = { path = "crates/cylinder-core" }
 cylinder-plugin-host = { path = "crates/cylinder-plugin-host" }
 cylinder-plugin-sdk = { path = "crates/cylinder-plugin-sdk" }
@@ -49,6 +50,7 @@ getrandom = "0.3"
 hmac = "0.13"
 jiff = "0.2"
 jsonwebtoken = { version = "11", default-features = false, features = ["aws_lc_rs", "use_pem"] }
+qrcode = { version = "0.14", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2", "form"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
@@ -73,6 +75,8 @@ cylinder-sys = { path = "crates/cylinder-sys" }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
+cylinder-approval = { path = "crates/cylinder-approval", features = ["soft"] }
+cylinder-hub = { path = "crates/cylinder-hub" }
 cylinder-plugin-conformance = { path = "crates/cylinder-plugin-conformance" }
 trybuild = "1"
 
