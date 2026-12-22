@@ -1,13 +1,15 @@
 //! The `cy-priv` request and response (K-3a).
 //!
-//! A request is one JSON object on stdin, at most [`MAX_REQUEST`] bytes: `{"v": 1, "op": …}` and
-//! the fields that op defines, nothing else. Before it is parsed, every string in it is checked
-//! not to look like a path ([`scan`]); after, every field is validated by its type
-//! ([`Op::validate`]). No field is ever used as a filesystem path.
+//! A request is one JSON object on stdin, at most [`MAX_REQUEST`] bytes ([`MAX_SYNC`] for
+//! `sync-in`, which carries what the hub answered): `{"v": 1, "op": …}` and the fields that op
+//! defines, nothing else. Before it is parsed, every string in it is checked not to look like a
+//! path ([`scan`]); after, every field is validated by its type ([`Op::validate`]). No field is
+//! ever used as a filesystem path.
 //!
 //! The response is one JSON object on stdout: `{"ok": true, "outcome", "data", "text"}` or
 //! `{"ok": false, "error": {"code", "message", "hint"}, "exit"}`.
 
+use cylinder_approval::Signed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -16,11 +18,24 @@ use crate::output::{CyError, CyResult, EXIT_USAGE, Outcome, Report};
 
 /// The request format version.
 pub const VERSION: u64 = 1;
-/// The largest request read, in bytes.
+/// The largest request read, in bytes, but for `sync-in`.
 pub const MAX_REQUEST: usize = 1 << 20;
+/// The largest `sync-in`: the hub takes sync bodies of 8 MiB and the carrier answers of 8 MiB, and
+/// both travel here in base64.
+pub const MAX_SYNC: usize = 24 << 20;
 
 fn bad(message: impl Into<String>) -> CyError {
     CyError::new("priv.bad_request", message).exit(EXIT_USAGE)
+}
+
+/// A request to wait for at the hub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitOn {
+    /// The approval request (`ar_…`).
+    pub request: String,
+    /// How long the hub may hold the call.
+    pub seconds: u32,
 }
 
 /// One `cy-priv` operation.
@@ -54,6 +69,83 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
+    /// Ask for a grant from inside another one (job).
+    Request {
+        /// The grant the job runs under.
+        parent: String,
+        /// That grant's lease.
+        lease: String,
+        /// The profile.
+        #[serde(default = "default_profile")]
+        profile: String,
+        /// `owner/name` repositories.
+        #[serde(default)]
+        repos: Vec<String>,
+        /// The agent harness.
+        #[serde(default)]
+        harness: Option<String>,
+        /// A maximum lifetime such as `3d`.
+        #[serde(default)]
+        max_ttl: Option<String>,
+        /// `user` or `app-bot`.
+        #[serde(default)]
+        mode: Option<Mode>,
+        /// What the job wants to do.
+        #[serde(default)]
+        what: Option<String>,
+        /// Why it needs the access.
+        #[serde(default)]
+        why: Option<String>,
+    },
+    /// Look once whether a pending grant was decided, and issue it when it was approved; the
+    /// caller does the waiting (orchestrator, or the job that asked for it).
+    WaitState {
+        /// The grant.
+        grant: String,
+        /// The grant the job runs under.
+        #[serde(default)]
+        parent: Option<String>,
+        /// The lease of `parent`.
+        #[serde(default)]
+        lease: Option<String>,
+    },
+    /// Deny a pending grant (orchestrator).
+    Deny {
+        /// The grant.
+        grant: String,
+        /// A note for the requester.
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// Build a signed sync body for the hub (orchestrator or syncer).
+    SyncOut {
+        /// The grant the job runs under.
+        #[serde(default)]
+        parent: Option<String>,
+        /// The lease of `parent`.
+        #[serde(default)]
+        lease: Option<String>,
+        /// Hold the call at the hub until this request is decided.
+        #[serde(default)]
+        wait: Option<WaitOn>,
+        /// Try a hub that was away just now.
+        #[serde(default)]
+        retry: bool,
+    },
+    /// Take what the hub answered (orchestrator or syncer).
+    SyncIn {
+        /// The grant the job runs under.
+        #[serde(default)]
+        parent: Option<String>,
+        /// The lease of `parent`.
+        #[serde(default)]
+        lease: Option<String>,
+        /// The body `sync-out` signed.
+        sent: Signed,
+        /// The hub's answer, base64url; left out when the hub gave none.
+        #[serde(default)]
+        answer: Option<String>,
+    },
     /// Issue an approved grant (orchestrator).
     Resume {
         /// The grant.
@@ -63,9 +155,12 @@ pub enum Op {
     Show {
         /// The grant.
         grant: String,
-        /// The job's lease.
+        /// The lease of the grant, or of `parent` when that is given.
         #[serde(default)]
         lease: Option<String>,
+        /// The grant the job runs under, for a grant that job asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     /// List grants (orchestrator).
     List {},
@@ -73,9 +168,12 @@ pub enum Op {
     End {
         /// The grant.
         grant: String,
-        /// The job's lease.
+        /// The lease of the grant, or of `parent` when that is given.
         #[serde(default)]
         lease: Option<String>,
+        /// The grant the job runs under, for a grant that job asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     /// Start a worker under a grant: slide it, take note of `--end-on-exit`, hand out the
     /// workspace environment and the run lock (orchestrator, or the job with its lease).
@@ -196,16 +294,18 @@ pub fn scan(value: &Value, at: &str) -> CyResult<()> {
 ///
 /// `priv.bad_request` (exit 2).
 pub fn parse(bytes: &[u8]) -> CyResult<Op> {
-    if bytes.len() > MAX_REQUEST {
-        return Err(bad(format!(
-            "the request is larger than {MAX_REQUEST} bytes"
-        )));
+    let larger = |max: usize| bad(format!("the request is larger than {max} bytes"));
+    if bytes.len() > MAX_SYNC {
+        return Err(larger(MAX_SYNC));
     }
     let mut value: Value =
         serde_json::from_slice(bytes).map_err(|e| bad(format!("the request is not JSON: {e}")))?;
     let object = value
         .as_object_mut()
         .ok_or_else(|| bad("the request is not a JSON object"))?;
+    if bytes.len() > MAX_REQUEST && object.get("op").and_then(Value::as_str) != Some("sync-in") {
+        return Err(larger(MAX_REQUEST));
+    }
     match object.remove("v").and_then(|v| v.as_u64()) {
         Some(VERSION) => {}
         _ => return Err(bad(format!("the request needs \"v\": {VERSION}"))),
@@ -239,6 +339,32 @@ pub fn check_grant(id: &str) -> CyResult<()> {
         Ok(())
     } else {
         Err(bad(format!("`{id}` is not a grant id")))
+    }
+}
+
+/// An approval request id: `ar_` and lowercase letters or digits.
+fn check_request(id: &str) -> CyResult<()> {
+    let ok = id.strip_prefix("ar_").is_some_and(|r| {
+        (1..=64).contains(&r.len())
+            && r.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(bad(format!("`{id}` is not an approval request id")))
+    }
+}
+
+/// A job's proof: its grant and that grant's lease, both or neither.
+fn check_job(parent: Option<&String>, lease: Option<&String>) -> CyResult<()> {
+    match (parent, lease) {
+        (Some(parent), Some(lease)) => {
+            check_grant(parent)?;
+            check_lease(lease)
+        }
+        (None, None) => Ok(()),
+        _ => Err(bad("`parent` and `lease` go together")),
     }
 }
 
@@ -309,6 +435,11 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Grant { .. } => "grant",
+            Self::Request { .. } => "request",
+            Self::WaitState { .. } => "wait-state",
+            Self::Deny { .. } => "deny",
+            Self::SyncOut { .. } => "sync-out",
+            Self::SyncIn { .. } => "sync-in",
             Self::Resume { .. } => "resume",
             Self::Show { .. } => "show",
             Self::List {} => "list",
@@ -332,8 +463,22 @@ impl Op {
     /// # Errors
     ///
     /// `priv.bad_request` naming the field.
+    #[allow(clippy::too_many_lines)] // one match: each op and the check of its fields
     pub fn validate(&self) -> CyResult<()> {
         let lease = |l: Option<&String>| l.map_or(Ok(()), |l| check_lease(l));
+        // `what` and `why` are flattened and limited where they are stored, by the same code as
+        // `cy grant`.
+        let wanted =
+            |profile: &str, repos: &[String], harness: Option<&String>, ttl: Option<&String>| {
+                check_name("profile", profile)?;
+                repos.iter().try_for_each(|r| check_repo(r))?;
+                if let Some(h) = harness {
+                    check_name("harness", h)?;
+                }
+                ttl.map_or(Ok(()), |t| {
+                    crate::clock::parse_duration(t).map(drop).map_err(bad)
+                })
+            };
         match self {
             Self::Grant {
                 subject,
@@ -341,25 +486,61 @@ impl Op {
                 repos,
                 harness,
                 max_ttl,
-                mode: _,
-                // Flattened and limited where it is stored, by the same code as `cy grant`.
-                what: _,
-                why: _,
+                ..
             } => {
                 check_name("subject", subject)?;
-                check_name("profile", profile)?;
-                repos.iter().try_for_each(|r| check_repo(r))?;
-                if let Some(h) = harness {
-                    check_name("harness", h)?;
-                }
-                if let Some(t) = max_ttl {
-                    crate::clock::parse_duration(t).map_err(bad)?;
-                }
-                Ok(())
+                wanted(profile, repos, harness.as_ref(), max_ttl.as_ref())
             }
-            Self::Resume { grant } | Self::Approve { grant, .. } => check_grant(grant),
-            Self::Show { grant, lease: l }
-            | Self::End { grant, lease: l }
+            Self::Request {
+                parent,
+                lease,
+                profile,
+                repos,
+                harness,
+                max_ttl,
+                ..
+            } => {
+                check_job(Some(parent), Some(lease))?;
+                wanted(profile, repos, harness.as_ref(), max_ttl.as_ref())
+            }
+            Self::Resume { grant } | Self::Approve { grant, .. } | Self::Deny { grant, .. } => {
+                check_grant(grant)
+            }
+            Self::WaitState {
+                grant,
+                parent,
+                lease,
+            }
+            | Self::Show {
+                grant,
+                parent: parent @ Some(_),
+                lease,
+            }
+            | Self::End {
+                grant,
+                parent: parent @ Some(_),
+                lease,
+            } => {
+                check_grant(grant)?;
+                check_job(parent.as_ref(), lease.as_ref())
+            }
+            Self::SyncOut {
+                parent,
+                lease,
+                wait,
+                ..
+            } => {
+                check_job(parent.as_ref(), lease.as_ref())?;
+                wait.as_ref().map_or(Ok(()), |w| check_request(&w.request))
+            }
+            // The body and the answer are checked as signed objects.
+            Self::SyncIn { parent, lease, .. } => check_job(parent.as_ref(), lease.as_ref()),
+            Self::Show {
+                grant, lease: l, ..
+            }
+            | Self::End {
+                grant, lease: l, ..
+            }
             | Self::Run {
                 grant, lease: l, ..
             } => {
@@ -564,6 +745,39 @@ mod tests {
     fn oversized_requests_are_refused() {
         let big = format!(r#"{{"v":1,"op":"gc","x":"{}"}}"#, "a".repeat(MAX_REQUEST));
         assert!(parse_str(&big).unwrap_err().message.contains("larger"));
+        // What the hub answered may be larger, up to a limit of its own.
+        let sync = |n: usize| {
+            format!(
+                r#"{{"v":1,"op":"sync-in","sent":{{"body_b64":"","sig":"","key":""}},"answer":"{}"}}"#,
+                "a".repeat(n)
+            )
+        };
+        assert_eq!(parse_str(&sync(MAX_REQUEST)).unwrap().name(), "sync-in");
+        assert!(
+            parse_str(&sync(MAX_SYNC))
+                .unwrap_err()
+                .message
+                .contains("larger")
+        );
+    }
+
+    #[test]
+    fn a_job_names_its_grant_and_its_lease() {
+        let (g, l) = ("g_0123456789abcdef", "a".repeat(64));
+        for op in ["wait-state", "show", "end"] {
+            let ask =
+                |more: &str| parse_str(&format!(r#"{{"v":1,"op":"{op}","grant":"{g}"{more}}}"#));
+            ask("").unwrap();
+            ask(&format!(r#","parent":"{g}","lease":"{l}""#)).unwrap();
+            for bad in [
+                format!(r#","parent":"{g}""#),
+                format!(r#","parent":"nope","lease":"{l}""#),
+                format!(r#","parent":"{g}","lease":"short""#),
+            ] {
+                assert_eq!(ask(&bad).unwrap_err().code, "priv.bad_request", "{op}{bad}");
+            }
+        }
+        assert!(parse_str(r#"{"v":1,"op":"request","profile":"p"}"#).is_err());
     }
 
     #[test]
@@ -571,6 +785,7 @@ mod tests {
         let op = Op::End {
             grant: "g_0123456789abcdef".to_owned(),
             lease: None,
+            parent: None,
         };
         assert_eq!(parse(&encode(&op)).unwrap(), op);
     }

@@ -17,13 +17,13 @@ use serde_json::{Value, json};
 
 use super::request::{self, Op};
 use super::signed::{self, Action, Body, Receive, RotateKey};
-use super::{Roots, caller_uid, user_name};
+use super::{Roots, approvals, caller_uid, user_name};
 use crate::app::App;
 use crate::cache;
 use crate::clock::SystemClock;
 use crate::commands;
 use crate::fsutil;
-use crate::grant::{self, Grant, NewGrant, approve};
+use crate::grant::{self, Caller, Grant, NewGrant, Via, approve};
 use crate::host::Host;
 use crate::kernel::{Requester, Verdict};
 use crate::output::{self, CyError, CyResult, EXIT_USAGE, Outcome, Report};
@@ -38,14 +38,9 @@ pub const PLUGIN: &str = "cy-priv";
 enum Reply {
     /// A report, printed through the redactor.
     Report(Report),
-    /// Data that carries a token or secret values, printed as it is (credential path only).
-    Secret(Value),
-}
-
-/// Who called.
-struct Caller {
-    uid: u32,
-    name: Option<String>,
+    /// Data that must arrive as it is: a token or secret values the caller may have, or signed
+    /// bytes, which the redactor must not touch.
+    Exact(Value),
 }
 
 /// The `cy-priv` entry point; returns the process exit code.
@@ -79,7 +74,7 @@ pub fn main() -> u8 {
             output::outln(&request::report_response(&report).to_string());
             report.outcome.exit()
         }
-        Ok(Reply::Secret(data)) => {
+        Ok(Reply::Exact(data)) => {
             let response = json!({ "ok": true, "outcome": "ok", "data": data, "text": "" });
             output::secret_out(&format!("{response}\n"));
             output::EXIT_OK
@@ -124,7 +119,7 @@ fn check_state(dir: &Path) -> CyResult<()> {
 fn read_request() -> CyResult<Vec<u8>> {
     let mut bytes = Vec::new();
     std::io::stdin()
-        .take(u64::try_from(request::MAX_REQUEST).unwrap_or(u64::MAX) + 1)
+        .take(u64::try_from(request::MAX_SYNC).unwrap_or(u64::MAX) + 1)
         .read_to_end(&mut bytes)
         .map_err(CyError::internal)?;
     Ok(bytes)
@@ -143,18 +138,46 @@ async fn serve(roots: &Roots) -> CyResult<Reply> {
             .unwrap_or(super::DEFAULT_PATH),
     );
     let uid = caller_uid();
+    // What its role rests on is settled per op.
     let caller = Caller {
         uid,
-        name: user_name(&roots.passwd, uid),
+        user: user_name(&roots.passwd, uid),
+        via: Via::Env,
     };
+    only_syncs(&app, &caller, &op)?;
     dispatch(&app, &caller, op).await
 }
 
-fn orchestrator(app: &App, caller: &Caller, op: &str) -> CyResult<()> {
+/// How an error names the caller.
+fn who(caller: &Caller) -> String {
+    caller
+        .user
+        .clone()
+        .unwrap_or_else(|| format!("uid {}", caller.uid))
+}
+
+/// Refuses the syncer everything but its two operations.
+fn only_syncs(app: &App, caller: &Caller, op: &Op) -> CyResult<()> {
+    if app.config.privileged.is_syncer(caller.user.as_deref())
+        && !matches!(op, Op::SyncOut { .. } | Op::SyncIn { .. })
+    {
+        return Err(CyError::new(
+            "priv.role",
+            format!(
+                "{} only syncs approvals, `{}` is refused",
+                who(caller),
+                op.name()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn orchestrator(app: &App, caller: &Caller, op: &str) -> CyResult<()> {
     if app
         .config
         .privileged
-        .is_orchestrator(caller.uid, caller.name.as_deref())
+        .is_orchestrator(caller.uid, caller.user.as_deref())
     {
         return Ok(());
     }
@@ -162,17 +185,14 @@ fn orchestrator(app: &App, caller: &Caller, op: &str) -> CyResult<()> {
         "priv.role",
         format!(
             "`{op}` is an orchestrator operation and {} is not an orchestrator on this box",
-            caller
-                .name
-                .clone()
-                .unwrap_or_else(|| format!("uid {}", caller.uid))
+            who(caller)
         ),
     )
     .hint("orchestrators are listed in [priv] orchestrators in /etc/cylinder/cylinder.toml"))
 }
 
 /// The grant `id` when `lease` is its lease.
-fn leased(app: &App, id: &str, lease: &str) -> CyResult<Grant> {
+pub(super) fn leased(app: &App, id: &str, lease: &str) -> CyResult<Grant> {
     let journal = app.journal()?;
     let grant = grant::get(&journal, id)?;
     let hash = fsutil::hex(&<sha2::Sha256 as sha2::Digest>::digest(lease.as_bytes()));
@@ -195,6 +215,22 @@ fn orchestrator_or_lease(
     match lease {
         Some(lease) => leased(app, id, lease).map(drop),
         None => orchestrator(app, caller, op),
+    }
+}
+
+/// Lets through an orchestrator, the job that holds grant `id`, or, with `parent`, the job that
+/// asked for it.
+fn orchestrator_or_job(
+    app: &App,
+    caller: &Caller,
+    op: &str,
+    id: &str,
+    parent: Option<&str>,
+    lease: Option<&str>,
+) -> CyResult<()> {
+    match (parent, lease) {
+        (Some(parent), Some(lease)) => approvals::asked_by(app, id, &leased(app, parent, lease)?),
+        _ => orchestrator_or_lease(app, caller, op, id, lease),
     }
 }
 
@@ -222,18 +258,70 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
                 max_ttl,
                 mode,
                 requester: Some((Requester::Orchestrator, None)),
+                caller: Some(Caller {
+                    via: Via::Orchestrator,
+                    ..caller.clone()
+                }),
                 what,
                 why,
             };
             grant::request(app, new).await.map(Reply::Report)
+        }
+        Op::Request { parent, lease, .. } => {
+            approvals::request(app, &leased(app, &parent, &lease)?).map(Reply::Report)
+        }
+        Op::WaitState {
+            grant: id,
+            parent,
+            lease,
+        } => {
+            orchestrator_or_job(app, caller, name, &id, parent.as_deref(), lease.as_deref())?;
+            if let Some(parent) = &parent {
+                // Looking may issue the grant, and nothing is issued for a job that is over.
+                let journal = app.journal()?;
+                grant::live(&journal, &grant::get(&journal, parent)?, app.clock.now_ms())?;
+            }
+            grant::wait::look(app, &id)
+                .await
+                .map(|look| Reply::Report(look.into_report()))
+        }
+        Op::Deny { grant: id, note } => {
+            orchestrator(app, caller, name)?;
+            approve::deny_here(app, &id, note.as_deref()).map(Reply::Report)
+        }
+        Op::SyncOut {
+            parent,
+            lease,
+            wait,
+            retry,
+        } => {
+            let job = parent.as_deref().zip(lease.as_deref());
+            let scope = approvals::scope(app, caller, name, job)?;
+            approvals::sync_out(app, &scope, wait.as_ref(), retry).map(Reply::Exact)
+        }
+        Op::SyncIn {
+            parent,
+            lease,
+            sent,
+            answer,
+        } => {
+            let job = parent.as_deref().zip(lease.as_deref());
+            approvals::scope(app, caller, name, job)?;
+            approvals::sync_in(app, &sent, answer.as_deref())
+                .await
+                .map(Reply::Report)
         }
         Op::Resume { grant: id } => {
             orchestrator(app, caller, name)?;
             crate::cli::maintain(app).await?;
             grant::resume(app, &id).await.map(Reply::Report)
         }
-        Op::Show { grant: id, lease } => {
-            orchestrator_or_lease(app, caller, name, &id, lease.as_deref())?;
+        Op::Show {
+            grant: id,
+            lease,
+            parent,
+        } => {
+            orchestrator_or_job(app, caller, name, &id, parent.as_deref(), lease.as_deref())?;
             let journal = app.journal()?;
             Ok(Reply::Report(grant::result(
                 app,
@@ -244,8 +332,12 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             orchestrator(app, caller, name)?;
             grant::list_report(app).map(Reply::Report)
         }
-        Op::End { grant: id, lease } => {
-            orchestrator_or_lease(app, caller, name, &id, lease.as_deref())?;
+        Op::End {
+            grant: id,
+            lease,
+            parent,
+        } => {
+            orchestrator_or_job(app, caller, name, &id, parent.as_deref(), lease.as_deref())?;
             let host = Host::start(app).await?;
             let out = grant::end(app, &host, &id, "ended by request").await;
             host.stop().await;
@@ -433,7 +525,7 @@ async fn mint(app: &App, grant: &Grant, owner: &str, repo: Option<&str>) -> CyRe
         ));
     }
     let entry = cache::token(app, &journal, grant, owner).await?;
-    Ok(Reply::Secret(json!({
+    Ok(Reply::Exact(json!({
         "token": entry.token.expose(),
         "username": entry.username,
         "expires_at": entry.expires_at,
@@ -468,7 +560,7 @@ async fn decrypt(app: &App, grant: &Grant, project: &str) -> CyResult<Reply> {
             values.insert(name.clone(), Value::String(value.expose().to_owned()));
         }
     }
-    Ok(Reply::Secret(json!({
+    Ok(Reply::Exact(json!({
         "project": set.project.to_string(),
         "commit": set.commit,
         "stale": set.stale,
@@ -550,6 +642,7 @@ async fn signed(app: &App, body: &str, signature: &str) -> CyResult<Report> {
         Action::Receive(receive) => self::receive(app, &box_name, *receive),
         Action::RotateKey(rotate) => rotate_key(app, &box_name, *rotate).await,
         Action::Panic { reason } => panic(app, &reason).await,
+        Action::Approvals { roster } => approvals::enable(app, &box_name, roster.as_ref()),
     }
 }
 

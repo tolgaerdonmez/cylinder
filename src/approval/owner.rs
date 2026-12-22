@@ -140,13 +140,13 @@ fn audit(app: &App, action: &str, subject: &str, data: &serde_json::Value) -> Cy
 
 // Roster
 
-fn off() -> CyError {
+pub(super) fn off() -> CyError {
     CyError::new("approval.off", "this box has no roster")
         .hint("turn remote approvals on with `cy approvals init --hub-url <url>`")
 }
 
 /// The roster of the machine that signs rosters.
-fn own_roster(app: &App, owner: &PublicKey) -> CyResult<Verified<Roster>> {
+pub(super) fn own_roster(app: &App, owner: &PublicKey) -> CyResult<Verified<Roster>> {
     let roster = store::roster(app)?.ok_or_else(off)?;
     if roster.owner_key == *owner {
         Ok(roster)

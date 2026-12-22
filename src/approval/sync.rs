@@ -63,7 +63,7 @@ pub struct SyncOut {
 }
 
 /// What a sync did.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncReport {
     /// Whether the hub answered.
     pub reached: bool,
@@ -87,7 +87,8 @@ pub struct SyncReport {
 
 impl SyncReport {
     /// Whether the hub should hear what became of what it handed over.
-    fn has_news(&self) -> bool {
+    #[must_use]
+    pub fn has_news(&self) -> bool {
         self.commands > 0
             || !(self.approved.is_empty() && self.denied.is_empty() && self.refused.is_empty())
     }
@@ -798,18 +799,23 @@ impl grant::wait::Syncer for HubSync<'_> {
         if wait_on.is_none() {
             return Ok(false);
         }
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(CyError::internal)?
-                        .block_on(sync(self.0, wait_on))
-                })
-                .join()
-                .map_err(|_| CyError::internal("the sync thread failed"))?
-        })
-        .map(|report| report.reached)
+        on_a_thread(sync(self.0, wait_on)).map(|report| report.reached)
     }
+}
+
+/// Runs `work` on a runtime of its own on another thread: for synchronous code called inside the
+/// runtime.
+pub(crate) fn on_a_thread<T: Send>(work: impl Future<Output = CyResult<T>> + Send) -> CyResult<T> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(CyError::internal)?
+                    .block_on(work)
+            })
+            .join()
+            .map_err(|_| CyError::internal("the sync thread failed"))?
+    })
 }

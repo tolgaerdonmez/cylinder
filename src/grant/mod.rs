@@ -781,6 +781,8 @@ pub struct NewGrant {
     pub why: Option<String>,
     /// Who asks; default [`requester_from_env`].
     pub requester: Option<(Requester, Option<String>)>,
+    /// The process that called `cy-priv`, for `requester.observed`.
+    pub caller: Option<Caller>,
 }
 
 /// The role of whoever runs this process: a job when it runs inside a grant's workspace
@@ -1179,7 +1181,15 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         let request = if let Some(me) = &approvals {
             let grant = load(tx.conn(), &id)?.map_err(rolled_back)?;
             stored_prompt(&grant)
-                .map(|p| crate::approval::on_pending(tx, me, &grant, &p, observed(app, None)))
+                .map(|p| {
+                    crate::approval::on_pending(
+                        tx,
+                        me,
+                        &grant,
+                        &p,
+                        observed(app, new.caller.as_ref()),
+                    )
+                })
                 .transpose()?
         } else {
             None

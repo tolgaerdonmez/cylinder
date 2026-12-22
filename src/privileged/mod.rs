@@ -13,6 +13,8 @@
 //! On such a box the ordinary `cy` is a client ([`client`]): it sends the commands that touch the
 //! state to `cy-priv` through `[priv] command`.
 
+pub mod approvals;
+pub mod carry;
 pub mod client;
 pub mod request;
 pub mod server;
@@ -168,6 +170,7 @@ pub fn default_command() -> Vec<String> {
 /// path = "/run/current-system/sw/bin" # PATH of sops and git under cy-priv
 /// worker = "cylinder-worker"       # jobs run as this user; never an orchestrator
 /// worker_path = "/run/wrappers/bin:/run/current-system/sw/bin" # PATH of jobs, after bin/
+/// syncer = "cylinder-sync"         # carries approvals to the hub and back; may do nothing else
 /// # command = ["sudo", "-n", "-u", "cylinder", "/run/current-system/sw/bin/cy-priv"]
 /// # worker_command = ["sudo", "-n", "-u", "cylinder-worker", "--preserve-env=…", "--"]
 /// ```
@@ -187,6 +190,9 @@ pub struct PrivConfig {
     /// The `PATH` of a job started as the worker, after the workspace `bin/` (default: the
     /// caller's).
     pub worker_path: Option<String>,
+    /// The user of the sync timer: it may hand the hub what this box signed and bring the answer
+    /// back, and nothing else.
+    pub syncer: Option<String>,
     /// How `cy run` starts a job as the worker; the command follows it (default
     /// [`worker::default_command`]).
     pub worker_command: Option<Vec<String>>,
@@ -214,11 +220,17 @@ impl PrivConfig {
         matches!((self.worker(), name), (Some(w), Some(n)) if w == n)
     }
 
+    /// Whether the user named `name` is the syncer.
+    #[must_use]
+    pub fn is_syncer(&self, name: Option<&str>) -> bool {
+        matches!((self.syncer.as_deref(), name), (Some(s), Some(n)) if !s.is_empty() && s == n)
+    }
+
     /// Whether `uid` (named `name` in the user database, if known) is an orchestrator. The
-    /// worker never is, even when listed.
+    /// worker and the syncer never are, even when listed.
     #[must_use]
     pub fn is_orchestrator(&self, uid: u32, name: Option<&str>) -> bool {
-        if self.is_worker(name) {
+        if self.is_worker(name) || self.is_syncer(name) {
             return false;
         }
         self.orchestrators
@@ -239,6 +251,20 @@ pub fn caller_uid() -> u32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| rustix::process::getuid().as_raw())
+}
+
+/// The grant this process runs under on a box with the privileged interface: the workspace
+/// environment names it, and the caller is not an orchestrator, whose user already settles the
+/// role there. `None` for everyone else.
+#[must_use]
+pub fn job_grant(cfg: &PrivConfig, roots: &Roots) -> Option<String> {
+    let uid = rustix::process::getuid().as_raw();
+    if cfg.is_orchestrator(uid, user_name(&roots.passwd, uid).as_deref()) {
+        return None;
+    }
+    std::env::var("CYLINDER_GRANT")
+        .ok()
+        .filter(|g| !g.is_empty())
 }
 
 /// The `(name, uid)` entries of the user database at `passwd`.
@@ -373,6 +399,13 @@ mod tests {
         assert!(cfg.is_worker(Some("w")));
         assert!(!cfg.is_worker(Some("ada")));
         assert!(!PrivConfig::default().is_worker(Some("w")));
+        let cfg = PrivConfig {
+            orchestrators: vec!["s".to_owned()],
+            syncer: Some("s".to_owned()),
+            ..PrivConfig::default()
+        };
+        assert!(cfg.is_syncer(Some("s")) && !cfg.is_orchestrator(1003, Some("s")));
+        assert!(!PrivConfig::default().is_syncer(None));
     }
 
     #[test]
