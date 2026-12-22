@@ -86,7 +86,7 @@ A reader can tell who speaks without reading a label.
 
 - **What an agent wrote** is in the serif face and in quotation marks, on every screen: its sentence, its reason, and the names it gives itself. It never stands unquoted inside a sentence of cylinder or of the app, which therefore say "this agent" and not its name. On a request it is signed "Written by the agent. cylinder has not checked it."
 - **What cylinder or the app says** is in the system face; on a request it stands under "cylinder checked".
-- **Agent text on a request, in its row and in the earlier requests comes only from signed bytes that verify.** A request that does not verify shows the check that failed, and none of its content. Grants and activity have no signature: there the agent's words are marked as what the hub reports.
+- **Agent text on a request, in its row and in the earlier requests comes only from signed bytes that verify.** A request that does not verify shows the check that failed, and none of its content. Grants and activity have no signature. The page of a grant still shows why the access exists: from the signed request when that is among the earlier ones and verifies, otherwise from the hub's list with "Nobody has checked it."
 
 ### Request screen
 

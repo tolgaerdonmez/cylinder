@@ -35,7 +35,7 @@ public struct SettingsView<Extra: View>: View {
                 }
                 Section {
                     LabeledContent("Address") {
-                        Text(verbatim: device.hubAddress).font(.callout.monospaced()).textSelection(.enabled)
+                        Text(verbatim: device.hubAddress).font(.callout.monospaced()).unhyphenated().textSelection(.enabled)
                     }
                     fingerprint("Owner key", device.ownerKeyFingerprint)
                 } header: {
@@ -52,7 +52,7 @@ public struct SettingsView<Extra: View>: View {
 
     private func fingerprint(_ name: String, _ value: String) -> some View {
         LabeledContent(name) {
-            Text(verbatim: Fingerprint.grouped(value)).font(.callout.monospaced()).textSelection(.enabled)
+            Text(verbatim: Fingerprint.grouped(value)).font(.callout.monospaced()).unhyphenated().textSelection(.enabled)
         }
     }
 

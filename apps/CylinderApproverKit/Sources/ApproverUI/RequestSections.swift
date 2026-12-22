@@ -167,7 +167,7 @@ struct CapabilityRow: View {
                 }
                 if capability.text != capability.capability {
                     Text(verbatim: capability.capability)
-                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                        .font(.caption.monospaced()).unhyphenated().foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -282,26 +282,46 @@ struct RisksSection: View {
     }
 }
 
-/// How long the access lasts, and what the owner may choose about it. Further choices about an
-/// approval get a `TermRow` of their own here.
+/// How long the access lasts, and what the owner may choose about it.
 struct TermsSection: View {
     let request: RequestModel
     let grant: GrantSubject
     @Binding var lifetime: Duration?
     let isEditable: Bool
+    /// `nil`: the request offers no choice.
+    var choice: ScopeChoice?
+    /// What is picked, when there is a choice.
+    var scope: Binding<ScopeChoice.Scope> = .constant(.once)
+
+    /// One run has its own end.
+    var offersShorterTime: Bool {
+        isEditable && !request.shorterLifetimes.isEmpty && (choice == nil || scope.wrappedValue == .job)
+    }
+    private var time: String {
+        guard let choice else { return Wording.lifetime(grant, shortenedTo: lifetime) }
+        return switch scope.wrappedValue {
+        case .once: "Ends when it exits, after \(Wording.span(choice.onceAtMost)) at most"
+        case .job: "Ends with the job, after \(Wording.span(lifetime ?? choice.jobAtMost)) at most"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let choice {
+                ScopeSection(choice: choice, scope: scope, isEditable: isEditable)
+                    // One run has its own end: a time picked before must not go along unseen.
+                    .onChange(of: scope.wrappedValue) { lifetime = nil }
+            }
             TermRow(symbol: "clock") {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: Wording.lifetime(grant, shortenedTo: lifetime)).font(.callout)
+                    Text(verbatim: time).font(.callout)
                     Text(verbatim: "\(grant.mode) mode" + (lifetime == nil ? "" : " · shortened by you"))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
             } control: {
-                if isEditable, !request.shorterLifetimes.isEmpty {
+                if offersShorterTime {
                     Menu {
                         Picker("Give it for", selection: $lifetime) {
                             Text("The full time").tag(Duration?.none)

@@ -190,6 +190,27 @@ extension View {
     }
 }
 
+/// Why a grant exists, in the agent's words: from the signed request where that is at hand, otherwise as
+/// the hub reports it.
+struct GrantReason: Equatable {
+    let explanation: AgentExplanation
+    let isSigned: Bool
+
+    init?(_ grant: GrantModel, _ earlier: [EarlierRequestModel]) {
+        // `content` is only there when the bytes verify. Grant ids are unique per box only.
+        let request = earlier.first {
+            $0.resolution.state == .approved && $0.box == grant.id.box && $0.content?.grant?.grant == grant.id.id
+        }
+        guard let explanation = request?.content?.explanation ?? grant.explanation else { return nil }
+        self.explanation = explanation
+        isSigned = request != nil
+    }
+
+    var signature: String {
+        isSigned ? "Written by the agent, in the request it made." : "Written by the agent. Nobody has checked it."
+    }
+}
+
 /// One grant: what it allows, who has it, when it ends, and the way to end it now.
 struct GrantView: View {
     let session: any SessionProviding
@@ -227,11 +248,9 @@ struct GrantView: View {
                 }
                 Text("This agent can:").font(.subheadline).foregroundStyle(.secondary)
                 ForEach(Array(grant.sortedCapabilities.enumerated()), id: \.offset) { CapabilityRow(capability: $1) }
-                if let explanation = grant.explanation {
+                if let reason = GrantReason(grant, session.pending.earlier) {
                     Divider()
-                    AgentLetter(
-                        explanation: explanation,
-                        signature: "Written by the agent, as your hub reports it. Nobody has checked it.")
+                    AgentLetter(explanation: reason.explanation, signature: reason.signature)
                 }
                 Divider()
             }

@@ -106,7 +106,7 @@ public struct PairingView<Scanner: View>: View {
         }
         if isPasting {
             TextField("cylinder-approver://pair…", text: $pasted, axis: .vertical)
-                .textFieldStyle(.roundedBorder).font(.callout.monospaced()).lineLimit(1...4)
+                .textFieldStyle(.roundedBorder).font(.callout.monospaced()).unhyphenated().lineLimit(1...4)
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never).keyboardType(.URL)
@@ -180,7 +180,7 @@ public struct PairingView<Scanner: View>: View {
     private func fact(_ name: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text(verbatim: value).font(.callout.monospaced()).textSelection(.enabled)
+            Text(verbatim: value).font(.callout.monospaced()).unhyphenated().textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)

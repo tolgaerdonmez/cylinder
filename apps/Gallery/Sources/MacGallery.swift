@@ -72,7 +72,9 @@ struct Gallery {
                 exit(2)
             }
             let view = Group {
-                if options.bool(forKey: "window") {
+                if let part = shot.part {
+                    part.frame(width: 420, height: 640)
+                } else if options.bool(forKey: "window") {
                     WindowView(session: shot.session, navigation: shot.navigation, admin: FixtureDeviceAdmin(Content.fixtures))
                         .frame(width: 900, height: 640)
                 } else {

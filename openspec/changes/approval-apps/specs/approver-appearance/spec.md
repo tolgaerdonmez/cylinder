@@ -31,6 +31,20 @@ A dangerous request SHALL differ from a harmless one by a symbol, the word "Stro
 - **WHEN** the request screen is rendered in greyscale
 - **THEN** the warning symbol, the word "Strong" and the ticks on the capabilities are still present
 
+### Requirement: Who speaks is not carried by colour alone
+The agent's words SHALL differ from those of cylinder and the app by the serif typeface and quotation marks, in light and dark, at every text size and on both platforms. The app's own text SHALL NOT use the serif typeface. A command an agent wrote MAY be monospaced instead, in quotation marks and named as the agent's.
+
+#### Scenario: Colour removed
+- **WHEN** a request is rendered in greyscale
+- **THEN** the agent's explanation is still told apart by its typeface and its quotation marks
+
+### Requirement: Exact strings are shown exactly
+Capabilities, commands, keys and addresses SHALL wrap without a hyphen or any other sign that is not in them.
+
+#### Scenario: Capability at the largest text size
+- **WHEN** a word of a capability string is wider than the screen
+- **THEN** it continues on the next line with no hyphen added
+
 ### Requirement: Accessibility settings are respected
 The apps SHALL remain fully usable with Reduce Transparency, Increase Contrast, Reduce Motion, Differentiate Without Colour, dark mode, VoiceOver and every Dynamic Type size. At accessibility text sizes rows and action bars SHALL stack vertically, and VoiceOver SHALL read a request in the fixed order with each capability as one element.
 
