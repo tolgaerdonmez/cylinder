@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use cylinder::approval::carrier::{Carrier as _, Http};
 use cylinder::approval::sync::sync_call;
 use cylinder::approval::{SyncOut, owner};
-use cylinder_approval::{Platform, Presence, Verb};
+use cylinder_approval::{Constraints, Platform, Presence, Scope, Verb};
 use cylinder_hub::dev::device::DevDevice;
 use cylinder_hub::serve::{Options, Running, start};
 use priv_support::{BoxSetup, FakeSsh, PrivBox, enabled};
@@ -278,6 +278,53 @@ async fn a_job_waits_for_its_own_answer_and_sees_no_other() {
     assert_eq!(w.at_hub(&request).await["state"], "approved");
     // The other job's answer still waits for whoever may carry it.
     assert_eq!(w.at_hub(&foreign_request).await["state"], "submitted");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_picks_the_scope_of_what_a_job_asks_for() {
+    if !enabled() {
+        return;
+    }
+    let w = World::new().await;
+    let mine = w.job("fix-1").await;
+    w.devbox.become_worker();
+    for scope in [Scope::Once, Scope::Job] {
+        let mut args = vec!["grant", "fix-1", "--repo", "acme/lib"];
+        args.extend(EXPLAINED);
+        args.extend(["--", "sh", "-c", "echo ran"]);
+        let (code, v, out) = parsed(w.command(Some(&mine), &args).output().await.unwrap());
+        assert_eq!(code, Some(3), "{}", show(&out));
+        let (child, id) = (text(&v, "grant"), text(&v, "request"));
+        let request = w.device.request(&id).await.unwrap();
+        assert!(request.subject.offers(scope));
+        let constraints = Constraints {
+            max_ttl_ms: None,
+            scope: Some(scope),
+        };
+        let signed = w
+            .device
+            .sign_decision(&request, Verb::Approve, None, Some(constraints), false)
+            .unwrap();
+        let answer = w.device.post_decision(&id, &signed).await.unwrap();
+        assert_eq!(answer.status, 200, "{}", answer.text);
+        let wait = ["grant", "wait", &child, "--timeout", "60s"];
+        let (code, v, out) = parsed(w.command(Some(&mine), &wait).output().await.unwrap());
+        assert_eq!(code, Some(0), "{}", show(&out));
+        assert_eq!(v["scope"], json!(scope));
+        // The job's own lease reaches the repository only through an extension.
+        let (code, _) = w.devbox.call(&json!({
+            "op": "mint", "grant": mine, "lease": w.devbox.lease(&mine),
+            "owner": "acme", "repo": "acme/lib",
+        }));
+        assert_eq!(code, i32::from(scope == Scope::Once));
+        if scope == Scope::Once {
+            let run = ["run", "--grant", &child];
+            let out = w.command(Some(&mine), &run).output().await.unwrap();
+            assert_eq!(out.stdout, b"ran\n", "{}", show(&out));
+            let out = w.command(Some(&mine), &run).output().await.unwrap();
+            assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

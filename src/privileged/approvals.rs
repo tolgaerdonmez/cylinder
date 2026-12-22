@@ -55,7 +55,7 @@ pub async fn request(app: &App, caller: &Caller, parent: Grant, asked: Asked) ->
         max_ttl: asked.max_ttl,
         what: asked.what,
         why: asked.why,
-        command: Vec::new(),
+        command: asked.command,
         requester: Some((Requester::Job, Some(parent.id))),
         caller: Some(Caller {
             via: Via::Lease,
@@ -82,6 +82,8 @@ pub struct Asked {
     pub what: Option<String>,
     /// Why it needs the access.
     pub why: Option<String>,
+    /// The command it says it needs the access for; empty when it names none.
+    pub command: Vec<String>,
 }
 
 /// Whose view of the box the caller may carry to the hub: a job its own requests, orchestrators

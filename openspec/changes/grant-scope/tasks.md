@@ -21,9 +21,9 @@ In sequence about three hours, with 4 next to 2 about two and a half, plus 20 to
 
 ## 3. Box side and `cy-priv` (`src/approval/`, `src/privileged/`), about 40 minutes
 
-- [ ] 3.1 Put `command`, `scopes` and `once_ttl_ms` into the signed request of a child grant and nothing into others; verify `a_child_request_carries_command_and_scopes` and `a_first_grant_offers_no_scopes` pass in `cargo test --test approvals`
-- [ ] 3.2 Pass `constraints.scope` of a verified device or owner-key decision to the approval, and let `cy approve --scope` sign it into the owner-key decision; verify `a_device_extends_the_job`, `a_device_approval_without_a_scope_is_for_one_run` and `a_scope_that_was_not_offered_stays_pending` pass
-- [ ] 3.3 Add `command` to the `request` operation and `scope` to `approve`, and apply the `once` rules and `covering` in the `run` and `mint` operations; verify `a_worker_names_a_command`, `a_worker_cannot_run_a_once_grant_twice`, `a_once_grant_mints_nothing_before_its_run` and `a_worker_mints_for_an_extension_with_its_own_lease` pass in `cargo test --test priv`
+- [x] 3.1 Put `command`, `scopes` and `once_ttl_ms` into the signed request of a child grant and nothing into others; verify `a_child_request_carries_command_and_scopes` and `a_first_grant_offers_no_scopes` pass in `cargo test --test approvals`
+- [x] 3.2 Pass `constraints.scope` of a verified device or owner-key decision to the approval, and let `cy approve --scope` sign it into the owner-key decision; verify `a_device_extends_the_job`, `a_device_approval_without_a_scope_is_for_one_run` and `a_scope_that_was_not_offered_stays_pending` pass
+- [x] 3.3 Add `command` to the `request` operation and `scope` to `approve`, and apply the `once` rules and `covering` in the `run` and `mint` operations; verify `a_worker_names_a_command`, `a_worker_cannot_run_a_once_grant_twice`, `a_once_grant_mints_nothing_before_its_run` and `a_worker_mints_for_an_extension_with_its_own_lease` pass in `cargo test --test priv`
 - [ ] 3.4 Extend `nix/tests/linux-priv.nix`: a worker asks with a command, a device approves for one run, a second run is refused, a second request is approved until the job ends and the worker's own lease reaches the repository; verify the VM test passes in CI
 
 ## 4. Hub (`crates/cylinder-hub`), about 20 minutes

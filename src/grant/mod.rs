@@ -1172,8 +1172,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let reason = policy::grant_floor_reason(&parsed, max_ttl, policy_max);
     // What a rule grants a job at once is as narrow as an approval that names no scope.
     let scope = (verdict == Verdict::Auto && parent.is_some()).then_some(Scope::Once);
+    let once_ttl = app.config.once_ttl()?;
     if scope.is_some() {
-        max_ttl = max_ttl.min(app.config.once_ttl()?);
+        max_ttl = max_ttl.min(once_ttl);
     }
     let needs_owner = matches!(verdict, Verdict::Word | Verdict::Strong);
     if needs_owner && explanation.is_none() {
@@ -1284,6 +1285,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                         &grant,
                         &p,
                         observed(app, new.caller.as_ref()),
+                        once_ttl,
                     )
                 })
                 .transpose()?

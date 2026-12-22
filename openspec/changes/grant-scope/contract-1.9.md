@@ -55,7 +55,7 @@ In `user` mode (`subject.mode`) a token is not revoked when a grant ends and rea
 - `GET /v1/info`: `features` gains `"scope": true`. A hub without it refuses a decision with a scope as `invalid`.
 - `GET /v1/grants` and the grant detail: each grant gains `"scope"` (`once`, `job` or `null`) and `"command"` (the array or `null`). `children` already lists a grant's extensions and its grants for one run.
 - `last_refusal.code` may be `constraints` when a box refused a scope.
-- Activity: `title` and `detail` of `grant.approved` name the scope ("for one run", "until fix-123 ends").
+- Activity: the `title` of `grant.approved` names the scope ("for one run", "until fix-123 ends"); `detail` does not repeat it.
 
 ### 7. Test vectors
 

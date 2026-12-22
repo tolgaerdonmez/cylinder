@@ -55,7 +55,7 @@ pub fn chosen(grant: &Grant, named: Option<Scope>) -> CyResult<Option<Scope>> {
 /// # Errors
 ///
 /// `grant.command_invalid`. A command is never rewritten.
-pub(super) fn named_command(
+pub fn named_command(
     command: Vec<String>,
     parent: Option<&String>,
 ) -> CyResult<Option<Vec<String>>> {
@@ -85,9 +85,7 @@ pub(super) fn named_command(
 /// `grant.once.used`, `run.command_differs`, or `run.no_command` when there is none.
 pub fn check_run(grant: &Grant, given: &[String]) -> CyResult<Vec<String>> {
     if grant.scope == Some(Scope::Once) {
-        if grant.run_started_at.is_some() {
-            return Err(used(&grant.id));
-        }
+        unused(grant)?;
         if let Some(named) = &grant.command {
             if !given.is_empty() && given != named {
                 return Err(CyError::new(
@@ -109,6 +107,18 @@ pub fn check_run(grant: &Grant, given: &[String]) -> CyResult<Vec<String>> {
             .hint("name the command after `--`"));
     }
     Ok(given.to_vec())
+}
+
+/// Refuses a `once` grant whose run has started.
+///
+/// # Errors
+///
+/// `grant.once.used`.
+pub fn unused(grant: &Grant) -> CyResult<()> {
+    if grant.scope == Some(Scope::Once) && grant.run_started_at.is_some() {
+        return Err(used(&grant.id));
+    }
+    Ok(())
 }
 
 fn used(id: &str) -> CyError {
@@ -165,8 +175,8 @@ fn recorded(command: &[String]) -> Value {
     json!({ "begins": head, "arguments": command.len(), "characters": text.chars().count() })
 }
 
-/// Whether tokens may be given out under `grant` now: always, except that a `once` grant gives
-/// them only while its run lives.
+/// Whether tokens and secrets may be given out under `grant` now: always, except that a `once`
+/// grant gives them only while its run lives.
 ///
 /// # Errors
 ///
