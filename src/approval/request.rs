@@ -5,7 +5,7 @@
 
 use cylinder_approval::{
     Explanation, Kind, MAX_WHAT_CHARS, MAX_WHY_CHARS, Observed, ObservedVia, Prompt, Request,
-    Requester, Role, Signed, Subject, Tier, Verified,
+    Requester, Role, Scope, Signed, Subject, Tier, Verified,
 };
 use serde_json::Value;
 
@@ -121,7 +121,9 @@ pub fn check_capabilities<'a>(capabilities: impl IntoIterator<Item = &'a String>
     }
 }
 
-/// Builds and signs the request of a pending grant.
+/// Builds and signs the request of a pending grant. What a job asks for offers both scopes, and
+/// `once_ttl_ms` is how long it lives at most with `once`: every way to use such a grant goes
+/// through [`grant::scope`], on this machine and through `cy-priv`.
 ///
 /// # Errors
 ///
@@ -132,6 +134,7 @@ pub fn build(
     grant: &Grant,
     stored: &StoredPrompt,
     seen: Option<grant::Observed>,
+    once_ttl_ms: i64,
 ) -> CyResult<Verified<Request>> {
     let tier = match grant.verdict {
         Verdict::Word => Tier::Word,
@@ -146,6 +149,7 @@ pub fn build(
     let expires_at = grant
         .pending_until
         .ok_or_else(|| CyError::internal("a pending grant without a deadline"))?;
+    let from_job = grant.request.parent.is_some();
     let request = Request {
         v: cylinder_approval::VERSION,
         id: format!("ar_{}", fsutil::random_hex(10)),
@@ -170,9 +174,13 @@ pub fn build(
             mode: grant.request.mode.to_string(),
             idle_ttl_ms: grant.request.idle_ttl_ms,
             max_ttl_ms: grant.request.max_ttl_ms,
-            command: None,
-            scopes: None,
-            once_ttl_ms: None,
+            command: grant.command.clone(),
+            scopes: from_job.then(|| {
+                [Scope::Once, Scope::Job]
+                    .map(|s| s.as_str().to_owned())
+                    .to_vec()
+            }),
+            once_ttl_ms: from_job.then_some(once_ttl_ms),
         },
         prompt: prompt(stored)?,
         created_at: grant.created_at,

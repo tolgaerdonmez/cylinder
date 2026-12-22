@@ -718,10 +718,11 @@ async fn client_grants(
     let job = privileged::job_grant(&app.config.privileged, &client.roots);
     let job = job.as_deref();
     let op = match command {
-        Command::Approve { scope: Some(_), .. } => {
-            return Err(privileged::client::unsupported("cy approve --scope"));
-        }
-        Command::Approve { id, reason, .. } => Op::Approve { grant: id, reason },
+        Command::Approve { id, reason, scope } => Op::Approve {
+            grant: id,
+            reason,
+            scope,
+        },
         Command::Deny { id, note, reason } => Op::Deny {
             grant: id,
             note: reason.or(note),
@@ -748,9 +749,6 @@ async fn client_grants(
                     parent,
                 }
             }
-            None if !args.command.is_empty() => {
-                return Err(privileged::client::unsupported("cy grant -- <command>"));
-            }
             None => match job {
                 Some(parent) => Op::Request {
                     parent: parent.to_owned(),
@@ -762,7 +760,13 @@ async fn client_grants(
                     mode: args.mode,
                     what: args.what,
                     why: args.why,
+                    command: args.command,
                 },
+                // Refused as everywhere: only a job names a command.
+                None if !args.command.is_empty() => {
+                    grant::scope::named_command(args.command, None)?;
+                    return Err(CyError::internal("a command without a job"));
+                }
                 None => Op::Grant {
                     subject: args.subject.unwrap_or_default(),
                     profile: args.profile,

@@ -157,17 +157,23 @@ pub fn owner_factor(app: &App, reason: &str) -> CyResult<OwnerAnswer> {
     }
 }
 
-/// What the prompt for a decision about a grant says: cylinder's summary, then the requester's
-/// words, marked as such.
-fn decision_reason(verb: &str, g: &super::Grant, scope: Option<Scope>) -> String {
-    let covers = match scope {
+/// What an approval with `scope` covers, to follow the grant's id.
+#[must_use]
+pub fn covers(scope: Option<Scope>) -> &'static str {
+    match scope {
         Some(Scope::Once) => " for one run",
         Some(Scope::Job) => " until the job ends",
         None => "",
-    };
+    }
+}
+
+/// What the prompt for a decision about a grant says: cylinder's summary, then the requester's
+/// words, marked as such.
+fn decision_reason(verb: &str, g: &super::Grant, scope: Option<Scope>) -> String {
     let mut reason = format!(
-        "{verb} grant {}{covers}: {}",
+        "{verb} grant {}{}: {}",
         g.id,
+        covers(scope),
         reason_text(&g.summary, 300)
     );
     if let Some(command) = &g.command {
@@ -240,6 +246,7 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
         &key,
         &request,
         cylinder_approval::Verb::Deny,
+        None,
         note.as_deref(),
     )?;
     let mut report = result(app, &get(&*app.journal()?, id)?);
@@ -259,8 +266,13 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
     approve_here(app, id, None)
 }
 
-/// Reads one line from the owner's terminal; `None` without one, as for a passphrase.
-fn ask_scope(g: &super::Grant) -> CyResult<Scope> {
+/// Asks at the owner's terminal for how long a job gets what it asks for; one run without a
+/// terminal.
+///
+/// # Errors
+///
+/// A terminal error after the terminal was opened.
+pub fn ask_scope(g: &super::Grant) -> CyResult<Scope> {
     if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
         return Ok(Scope::Once);
     }
@@ -318,23 +330,15 @@ pub fn approve_here(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Repor
     };
     scope::chosen(&g, scope)?;
     let mut scope = scope;
-    // The signed decision of the owner key does not carry a scope yet, so it stays `once`.
     let signs = g.state == State::Pending
         && uses_presence(app)?
         && crate::approval::open_request(app, id)?.is_some();
-    if signs && scope == Some(Scope::Job) {
-        return Err(CyError::new(
-            "approval.constraints",
-            "the owner key cannot sign `--scope job` on this box yet",
-        )
-        .hint("approve on a paired device, or without `--scope` for one run"));
-    }
     let approvable = g.state == State::Pending;
     if g.request.parent.is_some() && scope.is_none() {
-        scope = Some(if signs || !approvable {
-            Scope::Once
-        } else {
+        scope = Some(if signs || approvable {
             ask_scope(&g)?
+        } else {
+            Scope::Once
         });
     }
     match signed_here(app, &g, "approve", scope)? {
@@ -344,6 +348,7 @@ pub fn approve_here(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Repor
                 &key,
                 &request,
                 cylinder_approval::Verb::Approve,
+                scope,
                 None,
             )?;
             return Ok(result(app, &get(&*app.journal()?, id)?));

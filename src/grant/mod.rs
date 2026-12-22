@@ -1121,7 +1121,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         policy_max,
     )?;
     let box_name = app.box_name()?;
-    let mode = new.mode.unwrap_or(app.github_config()?.mode);
+    let mut mode = new.mode.unwrap_or(app.github_config()?.mode);
     let (requester, parent) = new.requester.clone().unwrap_or_else(requester_from_env);
     let command = scope::named_command(new.command.clone(), parent.as_ref())?;
     let capabilities = expand(&profile, &repos);
@@ -1137,13 +1137,18 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     if let Some(parent) = &parent {
         sweep(app)?;
         let now = app.clock.now_ms();
-        let ends_by = journal
+        let (ends_by, own_mode) = journal
             .store()
             .read(|conn| Ok(child::admit(conn, parent)?))?
-            .and_then(|()| child::ends_by(&journal, parent, now))
+            .and_then(|()| {
+                child::deliverable(app, &capabilities)?;
+                let ends_by = child::ends_by(&journal, parent, now)?;
+                Ok((ends_by, child::mode(&journal, parent, new.mode)?))
+            })
             .map_err(|e| child::refuse(&journal, parent, &new, e))?;
         max_ttl = max_ttl.min(ends_by - now);
         child_ends_by = Some(ends_by);
+        mode = own_mode;
     }
     let host = Host::start(app).await?;
     let kernel = Kernel::new(
@@ -1182,8 +1187,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let reason = policy::grant_floor_reason(&parsed, max_ttl, policy_max);
     // What a rule grants a job at once is as narrow as an approval that names no scope.
     let scope = (verdict == Verdict::Auto && parent.is_some()).then_some(Scope::Once);
+    let once_ttl = app.config.once_ttl()?;
     if scope.is_some() {
-        max_ttl = max_ttl.min(app.config.once_ttl()?);
+        max_ttl = max_ttl.min(once_ttl);
     }
     let needs_approval = matches!(verdict, Verdict::Word | Verdict::Strong);
     if needs_approval && explanation.is_none() {
@@ -1292,6 +1298,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                         &grant,
                         &p,
                         observed(app, new.caller.as_ref()),
+                        once_ttl,
                     )
                 })
                 .transpose()?

@@ -67,7 +67,7 @@ fn failed(e: impl std::fmt::Display) -> cylinder_core::Error {
 
 /// Signs and stores the request of a grant that just became pending, inside the transaction that
 /// stores the grant. Returns the request's id. `me` is loaded before the transaction ([`usable`]):
-/// loading it reads the same database.
+/// loading it reads the same database. `once_ttl_ms` is `[grants] once_ttl`.
 ///
 /// # Errors
 ///
@@ -78,8 +78,9 @@ pub fn on_pending(
     grant: &Grant,
     prompt: &StoredPrompt,
     observed: Option<Observed>,
+    once_ttl_ms: i64,
 ) -> cylinder_core::Result<String> {
-    let signed = request::build(me, grant, prompt, observed).map_err(failed)?;
+    let signed = request::build(me, grant, prompt, observed, once_ttl_ms).map_err(failed)?;
     store::insert_request(tx, &grant.id, &signed)?;
     Ok(signed.id.clone())
 }

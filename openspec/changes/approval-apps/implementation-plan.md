@@ -1,6 +1,6 @@
 # Implementation Plan
 
-Read with proposal.md, design.md and the seven delta specs. The protocol is the contract of the `remote-approval` change (version 1.2); nothing here redefines it.
+Read with proposal.md, design.md and the seven delta specs. The protocol is the contract of the `remote-approval` change (version 1.8); nothing here redefines it.
 All agent times are for AI coding agents. What needs the owner is listed separately in "Owner steps".
 
 ## Technical Decisions
@@ -92,7 +92,7 @@ All agent times are for AI coding agents. What needs the owner is listed separat
 ### D11: Local cache
 
 - **Options considered**:
-  - JSON snapshot files (summary, pending rows, grants, activity page, roster copy) in Application Support on the Mac and in the app group container on iOS, read by the widget.
+  - JSON files (the last lists with their signed requests; the widget's counts; the posted notifications and their detail setting), without the roster, which holds the owner key and the hub address, in Application Support on the Mac and in the app group container on iOS, read by the widget.
   - SwiftData or SQLite - migrations for data that is disposable.
 - **Choice**: JSON files, versioned by a number in the file; an unreadable file is deleted.
 - **Rationale**: offline screens show the last known content; the cache is display-only and never a source of keys or addresses (`approver-kit` "Edited cache").
@@ -119,8 +119,9 @@ All agent times are for AI coding agents. What needs the owner is listed separat
 - **Options considered**:
   - A: press and hold the approve control, then presence - compact; a motor habit; needs a separate path for assistive input and one custom glass control.
   - B: tick each `warn` or `danger` risk line, then presence - reads slower, works with every input method, no custom control.
-- **Choice**: B. A is kept as a mockup; choosing it later changes `RiskChecklist.swift`, `DecisionBar.swift` and one requirement.
-- **Rationale**: design decision "An extra step by acknowledging each risk line"; `approver-requests` "A dangerous request looks and behaves differently".
+  - C: tick each capability that is not automatic, then presence - like B, on cylinder's plain sentence instead of a short label that repeats it.
+- **Choice**: C. `ApproverCore` holds the ticks (`capabilitiesToConfirm`, `confirm`, `readiness`).
+- **Rationale**: design decision "An extra step by ticking each capability that is not automatic"; `approver-requests` "A dangerous request looks and behaves differently".
 
 ### D15: Background work on iOS
 
@@ -209,7 +210,7 @@ apps/
                                     ActivityStore, RosterStore, SnapshotCache, NotificationPolicy, PushRegistrar,
                                     NotificationRewriter, LaunchRoute, MenuBarState, WidgetEntry, CyDeviceCommand,
                                     TailnetCheck
-    Sources/ApproverUI/             NowView, RequestScreen, RequestSections, DangerHeader, RiskChecklist, DecisionBar,
+    Sources/ApproverUI/             NowView, RequestScreen, RequestSections, DangerHeader, CapabilityChecklist, DecisionBar,
                                     RequestStateView, ActivityView, GrantsView, BoxesView, PairingViews, OfflineViews,
                                     Theme; Resources/Assets.xcassets (colours with dark and high-contrast variants)
     Sources/FakeHub/                FakeHub (state machine), Scenes, FakeBox, FakeHubTransport, FakeHubServer
@@ -242,8 +243,8 @@ Shared files have one owner: `Package.swift`, `project.yml`, `Config/` and `scri
 ## Data & Migrations
 
 - **Keychain item** (one per app install): service `<bundle prefix>.approver`, account `pairing`. Value: a JSON record `{ v: 1, device_id, name, auth_blob, decide_blob, kem_blob, presence, owner_key, roster_version, roster_b64, hub_urls }`. A record with an unknown `v` is treated as "not paired"; the item is replaced, never edited in place. Wipe = delete the item.
-- **Cache files**: `snapshot-v1.json` in Application Support (Mac) or the app group container (iOS). Disposable; deleted on unpair, on an unknown version and on a decode error.
-- **Preferences** (`UserDefaults`): notification detail on or off, start at login, last selected tab, the notified request ids. None of them is read by a decision screen.
+- **Display files** in Application Support (Mac) or the app group container (iOS), readable by this user only: `snapshot-v1.json` (the last lists), `widget-v1.json` (counts and times), `notifications-v1.json` (posted notifications, detail on or off). Disposable. On unpair the first two are deleted and the posted notifications forgotten; an unreadable snapshot, one of another version or of another pairing is deleted.
+- **Preferences** (`UserDefaults`): start at login, last selected tab. Neither they nor the display files are trusted by a decision screen. The notification settings are in a file because the notification extension needs them too.
 - **No cylinder state changes.** Nothing in the Rust crates, the database or the config.
 - **Rollback**: delete the apps; run `cy device remove <name>` for each paired device. Nothing else was written.
 
@@ -318,7 +319,7 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Approve asks for presence; Deny needs no presence | `ApprovalKeysTests/KeyStoreTests` (a counting presence stub) |
 | API call matches the vector | `HubClientTests/AuthHeaderTests` |
 | Unknown kind | `ApprovalProtocolTests/VerificationTests.testUnknownKind` |
-| Markup in the reason | `ApprovalProtocolTests/AgentTextTests` |
+| Markup in the reason; Direction characters in a signed body | `ApprovalProtocolTests/AgentTextTests`, `ApproverCoreTests/HostileHubTests` |
 | Negative vector; Vectors not yet shipped | `ApprovalProtocolTests/VectorTests` |
 | Test run | `apps/scripts/test.sh` in CI, which has no way to answer a prompt |
 | Fake refuses a bad signature; Scene "decided elsewhere" | `FakeHubTests/FakeHubTests` |
@@ -336,7 +337,9 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Link opened while paired | `ApproverCoreTests/LaunchRouteTests.testPairLinkWhilePaired` |
 | Pair a phone; cy not found | `ApproverCoreTests/CyDeviceCommandTests` (a stub script as `cy`) |
 | New device | `ApproverCoreTests/RosterTests.testNewDeviceNotice` |
-| Revoked; Unpair while offline | `PairingFlowTests` |
+| Revoked; The owner agrees; Unpair while offline | `PairingFlowTests` |
+| It was not the hub | `ApproverCoreTests/HostileHubTests` |
+| Owner-signed removal | `ApproverCoreTests/RosterTests` |
 | Update keeps the pairing | Manual (step 12): install a newer build over the old one |
 | Biometry changed | `PairingFlowTests.testDecideKeyInvalidated` (the stub key store fails as the enclave does); Manual optional |
 
@@ -347,7 +350,9 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Order | `ApproverCoreTests/PendingStoreTests` |
 | Fixed order; Long capability; Observed and claimed | `ApproverUITests/RequestScreenModelTests`; Manual at the largest text size |
 | Forged request from a local program | `ApproverCoreTests/HostileHubTests` |
-| Strong request; Harmless request | `RequestScreenModelTests` |
+| Strong request; Harmless request | `RequestScreenModelTests`, `DecisionFlowTests` |
+| Friendly words for an admin permission | `HostileHubTests`; the marking in `RequestScreenModelTests` |
+| Changed before the tap; Changed under the prompt | `DecisionFlowTests` |
 | Face ID cancelled | `ApproverCoreTests/DecisionFlowTests.testPresenceCancelled` |
 | Double tap from the list | `RequestScreenModelTests.testApproveInactiveForFirstSecond` |
 | Deny with a note; Preset above the request's maximum | `DecisionFlowTests` |
@@ -368,14 +373,14 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Stale box | `ApproverCoreTests/RosterTests` |
 | Remove a device from the phone | `ApproverCoreTests/DevicesModelTests` |
 | Automatic grants (menu bar item) | `ApproverCoreTests/MenuBarStateTests` |
-| New request, details off; Request decided elsewhere | `ApproverCoreTests/NotificationPolicyTests` |
+| New request, details off; A flood of forged requests; Request decided elsewhere | `ApproverCoreTests/NotificationPolicyTests` |
 
 **approver-connectivity**
 
 | Scenario | Test |
 |---|---|
 | Info.plist | `apps/scripts/check-bundle.sh` |
-| Roster names a new address; Unsigned hint | `ApproverCoreTests/RosterTests` |
+| Roster names a new address; The Mac's own hub; Unsigned hint | `ApproverCoreTests/RosterTests`, `ConnectionTests` |
 | Tailscale off on the phone; Mac asleep; Hub not running | `HubClientTests/ReachabilityTests` (error to state); Manual on the phone for the first two |
 | Clock wrong; App too old | `HubClientTests/ErrorMappingTests` |
 | Sleep and wake | `HubClientTests/EventStreamTests` |
@@ -416,6 +421,7 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | `apps/scripts/check-identity.sh` | no team, profile or configured private word under `apps/` |
 | `apps/scripts/mac-build.sh adhoc` then `apps/scripts/check-bundle.sh apps/build/*.app` | a hardened, ad hoc signed app with no forbidden entitlement |
 | `apps/scripts/fake-hub.sh --scene two-pending`, open the printed pairing link in a debug Mac build | the panel lists a strong and a word request; approve and deny reach the fake |
+| `apps/scripts/real-hub.sh` | `ApproverCore` pairs through the real `cy`, approves, denies, ends a grant and is removed, in a temporary folder; not in CI |
 | `apps/scripts/ios-install.sh` with the phone unlocked | the app starts on the iPhone and pairs with the fake hub through Tailscale Serve |
 | `apps/docs/manual-checks.md` | every line ticked or marked with the reason it could not be done |
 | After the core has landed: `swift test` with `crates/cylinder-approval/vectors/v1/` present; both apps against `cy-hub serve --dev` | all vectors pass; a request made by `cy-hub dev box` is approved from each app and the box applies it |

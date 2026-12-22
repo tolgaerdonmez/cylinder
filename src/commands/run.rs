@@ -148,7 +148,7 @@ fn busy(grant_id: &str) -> CyError {
 
 /// The same through `cy-priv`: it checks the grant, creates the run lock and hands out the
 /// environment; the wrapper takes the lock (a read-only open is enough) before `--end-on-exit`
-/// is recorded, so the backstop never sees an unheld lock for a live wrapper. `cy-priv` refuses a
+/// or the start of a `once` grant's run is recorded, so the backstop never sees an unheld lock for a live wrapper. `cy-priv` refuses a
 /// grant that carries `secret:` keys: secret delivery does not go through it yet. `PATH` is the
 /// workspace `bin/` before `launch`'s base path.
 fn start_privileged(
@@ -158,18 +158,21 @@ fn start_privileged(
     argv: &[String],
     launch: &Launch,
 ) -> CyResult<Started> {
-    if argv.is_empty() {
-        return Err(CyError::new("run.no_command", "nothing to run").exit(output::EXIT_USAGE));
-    }
     let lease = client.lease(grant_id)?;
-    let run = |end_on_exit: bool| {
+    let run = |end_on_exit: bool, start: bool, command: &[String]| {
         client.report(&Op::Run {
             grant: grant_id.to_owned(),
             lease: Some(lease.clone()),
             end_on_exit,
+            start,
+            command: command.to_vec(),
         })
     };
-    let started = run(false)?;
+    let started = run(false, false, &[])?;
+    let once = started.json["scope"] == json!(Scope::Once);
+    if argv.is_empty() && !once {
+        return Err(CyError::new("run.no_command", "nothing to run").exit(output::EXIT_USAGE));
+    }
     let lock_path = started.json["lock"]
         .as_str()
         .map(std::path::PathBuf::from)
@@ -177,9 +180,6 @@ fn start_privileged(
     let lock = fsutil::try_lock_existing(&lock_path)
         .map_err(|e| CyError::new("run.lock", format!("{}: {e}", lock_path.display())))?
         .ok_or_else(|| busy(grant_id))?;
-    if end_on_exit {
-        run(true)?;
-    }
     let mut env: Vec<(String, String)> = started.json["env"]
         .as_object()
         .map(|m| {
@@ -194,12 +194,24 @@ fn start_privileged(
         .ok_or_else(|| CyError::new("priv.bad_response", "cy-priv named no workspace"))?;
     let base = launch.base_path().unwrap_or_default();
     env.push(("PATH".to_owned(), with_bin_on(&bin, &base)?));
+    // Last, when nothing of ours can fail any more: this uses the run of a `once` grant, which
+    // may also name the command.
+    let command = if once {
+        let answer = run(end_on_exit, true, argv)?;
+        serde_json::from_value(answer.json["command"].clone())
+            .map_err(|_| CyError::new("priv.bad_response", "cy-priv named no command"))?
+    } else {
+        if end_on_exit {
+            run(true, false, &[])?;
+        }
+        argv.to_vec()
+    };
     Ok(Started {
-        command: argv.to_vec(),
+        command,
         env,
         lock,
         delivered: Delivered::default(),
-        ends: end_on_exit,
+        ends: end_on_exit || once,
     })
 }
 

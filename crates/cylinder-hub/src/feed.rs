@@ -214,11 +214,9 @@ fn entry(conn: &Connection, name: &str, record: &Record<'_>) -> ApiResult<Entry>
         title = format!("{title} {covers}");
     }
     let by = device_name.map(|name| format!("by {name}"));
-    let how: Vec<String> = by.into_iter().chain(covers).collect();
-    let detail = match (how.join(", "), more) {
-        (how, more) if how.is_empty() => more,
-        (how, Some(more)) => Some(format!("{how}: {more}")),
-        (how, None) => Some(how),
+    let detail = match (by, more) {
+        (Some(by), Some(more)) => Some(format!("{by}: {more}")),
+        (by, more) => by.or(more),
     };
     Ok(Entry {
         at: record.at,

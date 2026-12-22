@@ -189,8 +189,13 @@ async fn a_grant_reports_its_scope() {
     assert_eq!(parent["children"], json!(["g_1", "g_2"]));
 
     let feed = world.get("/v1/activity?box=devbox").await;
-    let text = feed["items"].to_string();
+    let items = feed["items"].as_array().unwrap();
     for words in ["approved for one run", "approved until fix-123 ends"] {
-        assert!(text.contains(words), "{words}: {text}");
+        let of = |field: &str| {
+            let has = |i: &&serde_json::Value| i[field].as_str().is_some_and(|t| t.contains(words));
+            items.iter().filter(has).count()
+        };
+        // The title says it, and nothing says it twice.
+        assert_eq!((of("title"), of("detail")), (1, 0), "{words}: {feed}");
     }
 }

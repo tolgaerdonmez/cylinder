@@ -36,7 +36,7 @@ let
             return self.headers.get("Authorization", "").startswith("Bearer ")
 
         def do_GET(self):
-            if self.path == "/repos/acme/app/installation" and self.app_jwt():
+            if self.path in ("/repos/acme/app/installation", "/repos/acme/lib/installation") and self.app_jwt():
                 self.reply(200, {"id": 11, "account": {"login": "acme", "id": 1001}})
             elif self.path == "/app" and self.app_jwt():
                 self.reply(200, {"id": 77, "slug": "ada-devbox"})
@@ -87,6 +87,13 @@ let
     fi
     if ls /home/orch >/dev/null 2>&1; then echo orch-home=readable; else echo orch-home=closed; fi
     echo "leak=''${ORCH_SECRET:-none}"
+  '';
+
+  # What a job says it needs `acme/lib` for: asks git's way for a token under its own grant.
+  mintLib = pkgs.writeShellScript "mint-lib" ''
+    printf 'protocol=http\nhost=127.0.0.1:8080\npath=acme/lib.git\n' \
+      | cy git-credential get --grant "$CYLINDER_GRANT" | grep -q '^password=ghs_vmtest' \
+      && echo mint=ok
   '';
 in
 {
@@ -227,9 +234,9 @@ in
         assert seen.get("user") == "cylinder-worker", out
         assert seen.get("home") == "/var/lib/cylinder-worker", out
         assert seen.get("gh") == f"/run/cylinder/workspaces/{g2}/bin/gh", out
-        # A job's own requests wait for the rules on what it may ask for.
+        # A job may ask for more, but not without saying why.
         for op, code in {
-            "grant": "grant.request.unavailable",
+            "grant": "grant.explanation_missing",
             "list": "priv.role",
             "resume": "priv.role",
             "approve": "priv.role",
@@ -351,6 +358,72 @@ in
         by_timer("ended", g5)
         box.succeed(f"test ! -e /run/cylinder/workspaces/{g5}")
         box.succeed("systemctl show -p Result cylinder-sync.service | grep -q success")
+
+    with subtest("a job asks with its lease, and only it learns the answer"):
+        j1 = json.loads(box.succeed("su orch -c 'cy --json grant j1 --repo acme/app'"))["grant"]
+        j2 = json.loads(box.succeed("su orch -c 'cy --json grant j2 --repo acme/app'"))["grant"]
+        code, out = box.execute(
+            f"{worker} 'CYLINDER_GRANT={j1} cy --json grant j1 --profile deployer"
+            " --what \"Deploy the fix\" --why \"The site is down\"'"
+        )
+        assert code == 3, out
+        asked = json.loads(out)
+        child, request = asked["grant"], asked["request"]
+        assert asked["requester"] == "job", asked
+        out = box.fail(f"{worker} 'CYLINDER_GRANT={j2} cy --json grant show {child}'")
+        assert "priv.lease" in out, out
+        out = box.fail(f"{worker} 'CYLINDER_GRANT={j1} cy --json approve {child} --reason yes'")
+        assert "priv.role" in out, out
+        # The job carried its request to the hub itself.
+        mac.succeed(f"cy-hub dev device --dir /root/device approve {request}")
+        issued = json.loads(
+            box.succeed(f"{worker} 'CYLINDER_GRANT={j1} cy --json grant wait {child}'")
+        )
+        assert issued["state"] == "active", issued
+        assert issued["decided_by"] == "device", issued
+        # It ends with the job's grant.
+        box.succeed(f"su orch -c 'cy grant end {j1}'")
+        box.succeed(f"test ! -e /run/cylinder/workspaces/{child}")
+        box.succeed(f"su orch -c 'cy grant end {j2}'")
+
+    with subtest("a device picks the scope of what a job asks for"):
+        j3 = json.loads(box.succeed("su orch -c 'cy --json grant j3 --repo acme/app'"))["grant"]
+
+        def ask_for_lib(command, scope):
+            code, out = box.execute(
+                f"{worker} 'CYLINDER_GRANT={j3} cy --json grant j3 --repo acme/lib"
+                f" --what \"Push the fix\" --why \"The app needs it\"{command}'"
+            )
+            assert code == 3, out
+            asked = json.loads(out)
+            mac.succeed(
+                "cy-hub dev device --dir /root/device approve"
+                f" {asked['request']} --scope {scope}"
+            )
+            issued = json.loads(
+                box.succeed(
+                    f"{worker} 'CYLINDER_GRANT={j3} cy --json grant wait {asked['grant']}'"
+                )
+            )
+            assert issued["state"] == "active", issued
+            assert issued["scope"] == scope, issued
+            return asked["grant"]
+
+        # For one run: no token before it, the named command in it, no second run.
+        once = ask_for_lib(" -- ${mintLib}", "once")
+        out = box.fail(f"{worker} 'CYLINDER_GRANT={once} ${mintLib}' 2>&1")
+        assert "grant.once.not_running" in out, out
+        out = box.succeed(f"{worker} 'CYLINDER_GRANT={j3} cy run --grant {once}'")
+        assert "mint=ok" in out, out
+        box.succeed(f"test ! -e /run/cylinder/workspaces/{once}")
+        box.fail(f"{worker} 'CYLINDER_GRANT={j3} cy run --grant {once}'")
+        # The job's own lease does not reach the repository until the owner extends the job.
+        box.fail(f"{worker} 'CYLINDER_GRANT={j3} ${mintLib}'")
+        more = ask_for_lib("", "job")
+        out = box.succeed(f"{worker} 'CYLINDER_GRANT={j3} ${mintLib}'")
+        assert "mint=ok" in out, out
+        box.succeed(f"su orch -c 'cy grant end {j3}'")
+        box.succeed(f"test ! -e /run/cylinder/workspaces/{more}")
 
     with subtest("a hub that is away stops nothing"):
         mac.succeed("systemctl stop cy-hub.service")

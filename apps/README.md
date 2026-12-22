@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status: scaffold.** The package has its interfaces, contract models and fixtures. The logic, the screens and the apps are still placeholders.
+**Status:** the package works against the hub, without screens. `ApproverUI` and the two apps are still placeholders; the widget and the notification extension are written.
 
 ## Test
 
@@ -27,6 +27,16 @@ To work in Xcode, generate the project first. It is ignored by git; run this aga
 apps/scripts/gen.sh
 ```
 
+## Build and install
+
+```sh
+apps/scripts/mac-build.sh adhoc    # the Mac app without an Apple account, at apps/build/ApproverMac.app
+apps/scripts/mac-install.sh        # install it to /Applications and start it
+apps/scripts/ios-install.sh        # the iPhone app; needs a team and the local signing file
+```
+
+Each takes `--dry-run`. [docs/signing.md](docs/signing.md) has the modes, what needs you, where the keys are, and the checks by hand.
+
 ## Layout
 
 | Path | What |
@@ -35,7 +45,8 @@ apps/scripts/gen.sh
 | `ApproverMac/`, `ApproverIOS/`, `ApproverWidget/` | The app targets: entry point, platform glue, `Info.plist`, entitlements. |
 | `ApproverNotificationService/` | Built only with `APPROVER_PUSH = YES` (`project.push.yml`). |
 | `project.yml`, `Config/` | The Xcode project (XcodeGen) and every build setting. |
-| `scripts/` | `test.sh`, `gen.sh`, the checks, and `lib.sh`, which they share. |
+| `scripts/` | `test.sh`, `gen.sh`, the build and install scripts, the checks, and what they share. |
+| `docs/signing.md` | Signing modes, installing, the device's keys. |
 
 Package modules, each using only those above it:
 
@@ -58,10 +69,111 @@ Package modules, each using only those above it:
 - Screens read the `…Providing` protocols of `ApproverCore`. `Fixtures` and `FixtureSession` give every request, phase and offline case without a hub, in debug builds only.
 - No third-party package: this code signs approvals.
 
+## ApprovalProtocol
+
+Everything an app believes about a request goes through this module. It reads as strictly as the box's code, `crates/cylinder-approval`: **what a box refuses, the apps refuse too.**
+
+| Checked | By |
+|---|---|
+| Roster: signed by the pinned owner key, newer than the held one, no key or name twice | `Verifier.roster`, which makes a `VerifiedRoster` or throws a `RosterRefusal` |
+| Request: signed by the key the roster lists for its box, the one that was asked for | `Verifier.request`, which makes a `CheckedRequest`; `RequestTrust` and `VerificationFailure` say what failed |
+| Approve: only a verified `ApprovalRequest` of a known kind, only a shorter lifetime, a one-line note | `Decision.approve` and `Decision.deny`, or a `DecisionRefusal` |
+| Pairing link, claim, six words | `PairingOffer.parse`, `PairingClaim.make`, `KeyCheckWords` |
+| Decision, command and claim as the box and the hub check them | `Verifier.decision`, `.command`, `.claim`, which throw a `Refusal`. For the fake hub, and to verify a stored `resolution.signed` |
+
+- **Never read a signed body with a `JSONDecoder`.** Foundation takes `1.0` for an integer, picks one of two fields with the same name, and reads `createdAt` as `created_at`. Use the results above. `ContractJSON` is for unsigned answers and for encoding.
+- Everything signed is a `SignedObject`: the exact bytes, signed by a `MessageSigner` in a `SigningDomain`. `RequestDigest`, `PublicKey`, `Base64URL` and `AuthHeaders` are the other wire pieces; `Command` ends a grant (`GrantRef`), `Roster` lists each `RosterBox` and `RosterDevice`.
+- `Decision.approve` does not look at the clock or at this device's tiers (`RosterDevice.mayDecide`). The caller does.
+- `AgentText` is always one line without control or direction characters. A signed body with such a character in any text or field name is unreadable, so labels, risk lines and capability strings of a verified request have none; those of the hub's unsigned lists may.
+
+**Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
+
+## ApproverCore
+
+The state and the actions of both apps, without layout. An app makes one `Sessions.live(SessionConfiguration(…))`, calls `start()` and `setForeground`, and gives it to the views.
+
+**What was shown is what is signed.** `DecisionFlow` keeps the signed bytes with the result of the checks; the model on screen and the decision are both made from them. Every action takes the `RequestModel` on screen and does nothing when that is no longer the one held.
+
+| Rule | Where |
+|---|---|
+| Approve needs: verified, a known kind, a tier this device may decide by the owner's roster, a live hub, every tick, one second on screen, the app in front | `DecisionProviding.readiness` |
+| A dangerous request: tick every capability that is not automatic. The core keeps the ticks and clears them when the bytes change | `capabilitiesToConfirm`, `confirm` |
+| One prompt per approval, none for deny. A retry sends the same signature | `approve`, `deny`, `sendAgain` |
+| "Decided here" only when the hub's answer holds this device's own signature | `DecisionPhase` |
+| Boxes, devices, tiers and hub addresses come from the owner's roster; the hub adds counts and times | `RosterProviding` |
+| Keys go when the owner says so or signed a roster without this device. A hub's `device_revoked` only stops the app and asks: `Connection.saysDeviceWasRemoved`, `forgetPairing` | `SessionProviding` |
+
+- **On screen**: call `setOnScreen(true)` when a request appears and `false` when it goes. Without it approve stays off.
+- **Foreground**: on iPhone, `setForeground(false)` only for the scene phase `background`; Face ID makes a scene `inactive`. On the Mac, `true` once at launch.
+- **One by one**: `PendingProviding.queue`, `postpone`, `bringBack`. **What agents hold**: `GrantsProviding.counts`, `automaticByProfile`, `endingWith`.
+- **Badge and menu bar** come from the hub's counts (`badge`, `menuBar`), never from counting rows.
+- **Notifications**: the app implements `NotificationDelivery`; the core decides what is posted and removed, each once. Requests that fail a check share one notification.
+- **Background refresh**: in the `BGAppRefreshTask`, ask for the next one after `BackgroundRefresh.earliest` and call `refreshInBackground()`. `backgroundWait()` is the call for the long-poll experiment.
+- **Push**: pass a `PushConfiguration` only in a build with the entitlement. When `push.isOffered` turns true, ask the system for a token and call `setToken`. The extension calls `PushText.rewrite`, and keeps the generic text on `nil`.
+- **Set up** from the Info.plist with `AppIdentity(info: Bundle.main.infoDictionary)`: the key store's names and `cacheDirectory()`, the same for the iPhone app, its widget and its extension.
+- **Widget**: it reads what the app writes. Reload its timelines (kind `pending`) when `badge` or `pending.state` changes.
+- **Mac only**: `DeviceAdmins.live()` runs `cy device pair` and `cy device remove`. `phoneAccess` says when phones cannot reach this Mac. The Mac keeps the address it paired with first and tries the roster's after it.
+- **On disk** are three files for display: the last lists, the widget's counts, which notifications were posted. A request read from there is checked like any other.
+
+## Fake hub
+
+A hub that pretends: for tests in process, and for scenes the real hub cannot produce on demand. For everything else use the real one, `cy-hub serve --dev`.
+
+```sh
+apps/scripts/fake-hub.sh --scene two-pending   # prints a pairing link; --help lists the options
+```
+
+Open the link in a debug build of the app, then type `yes`. While it runs, type the name of a scene to change to it, `request parser-fix` to let a request arrive, or `help`.
+It listens on 127.0.0.1 only. For an app that reaches it under another address, give that with `--hub`.
+
+| Scene | What happens |
+|---|---|
+| `quiet` | Nothing is pending; some grants run |
+| `two-pending` | A strong and a word request |
+| `strong-only` | One strong request with long texts |
+| `decided-elsewhere` | Every decision comes too late: the device `studio` was first |
+| `expired` | A request with half a minute left; every decision on it comes too late |
+| `submitted-then-refused` | A decision or command waits two seconds, then the box refuses it |
+| `revoked` | Every call answers `device_revoked` |
+| `clock-skew` | The hub's clock is 47 minutes ahead |
+| `too-old` | The hub speaks only `cylinder-hub/2` |
+| `forged-request` | Five requests that no box signed as they are listed; each fails another check |
+| `hostile` | Signed by a box, and misleading: friendly words for an admin permission, false claims, a list row that lies, an unknown kind, and two with direction characters, which are unreadable |
+| `new-device` | A device `kitchen tablet` joins: one second after the scene starts, or ten after the first pairing |
+| `busy-day` | 8000 activity rows in the last ten hours, 35 grants, four requests |
+
+- In a test: `FakeHubs.make(scene:)` and its `transport`. `advance(by:)` moves the hub's clock and ends waits; `failNextCalls` loses answers; a second fake hub plays another program on the port.
+- `SampleRequest` has the requests to hand to `addRequest`. The box `harbor` answers 20 seconds late, so decisions stay `submitted` and commands `queued`; `devbox` and `mac` answer at once.
+- **Software keys with presence `none` never decide `strong`**, here as on a real box. Declare `biometry` in a test that approves one.
+- Its keys are new on every start: pair again after a restart.
+
+## Against the real cy and cy-hub
+
+```sh
+apps/scripts/real-hub.sh                 # builds both from this checkout
+apps/scripts/real-hub.sh --bin <folder>  # uses the ones in a folder
+```
+
+`ApproverCore` pairs through `cy device pair --json`, approves, denies, ends a grant and is removed again. Everything is in a temporary folder with a made-up owner passphrase and software keys: no Touch ID, no Keychain, nothing of your own cylinder. Not part of `test.sh` or CI.
+
+## Before and after push
+
+| | Without push (today) | With push |
+|---|---|---|
+| App open | At once, by the event stream | The same |
+| App in the background or closed | Background refresh: one notification per new request, when iOS allows it, often after 15 minutes to hours. Never after a force-quit | At once |
+| Widget | Count, nearest end and "as of" time; it asks the hub itself about every 30 minutes | The same |
+| Mac app | At once while it runs | The same |
+
+To switch push on later: set `APPROVER_PUSH = YES` in the local signing file (needs a paid team), run `gen.sh`, and have a hub that reports `features.push`. The build then contains `ApproverNotificationService`, which fetches and checks a request before it changes the push's text. Until the hub offers push, the app makes no push call and asks for nothing.
+
+The widget and the extension read their keys through the shared keychain group. A debug or unsigned build has none, so there the widget only shows the app's last file, or "Not paired".
+
 ## Shared files
 
 `CylinderApproverKit/Package.swift`, every `API.swift`, `project.yml`, `project.push.yml`, `Config/` and `scripts/lib.sh` have one owner, the scaffold step of the plan.
 Ask for a change instead of editing them: other work compiles against them at the same time.
+`scripts/check-appearance.sh` keeps custom glass, bar backgrounds and code for older systems out of the sources; `Config/glass-allowlist.txt` names the exceptions, none so far.
 A new check is a new `scripts/check-<name>.sh` with a `--self-test` that proves it can fail; `test.sh` picks it up.
 
 ## Signing
