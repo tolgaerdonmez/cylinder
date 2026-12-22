@@ -11,7 +11,17 @@ Without rustup on PATH (for example on Nix), prefix each command with `nix shell
 - Run: `cargo run -- --help`
 - Test: `cargo test`
 - Format: `cargo fmt` (check with `cargo fmt --check`)
-- Lint: `cargo clippy --all-targets -- -D warnings` (clippy `pedantic` is on, see `[lints]` in `Cargo.toml`)
+- Lint: `cargo xtask check` (below); clippy alone: `cargo clippy --workspace --all-targets -- -D warnings`
+
+## Checks before a commit
+
+Run `cargo xtask check` before every commit; CI runs the same. `cargo xtask rules` is the fast part (about a second).
+
+- It runs clippy, formatting, dependency, key and script checks, and this project's own rules: `cargo xtask list` says what each is for. They exist because most code here is written by agents: they catch what a reviewer would have to say again and again.
+- Fix the code, not the rule. If a rule is wrong for one place, write why: `#[expect(clippy::…, reason = "…")]` for clippy, `// allow(<rule>): <reason>` above the line for our own rules. The check lists every such line for the reviewer.
+- `quality/baseline.toml` counts old places. The numbers only go down: never raise one. When you fixed some, run `cargo xtask lower` and commit the file.
+- A new module or crate needs its place in `quality/rules.toml`. A new rule needs a unit test in `crates/xtask` that breaks it.
+- Mutants, coverage and new advisories run weekly (`.github/workflows/quality-weekly.yml`), or by hand with the commands there.
 
 ## Spec-driven development with OpenSpec
 
