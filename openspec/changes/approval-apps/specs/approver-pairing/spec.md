@@ -75,12 +75,27 @@ When a roster that adds or removes an approver device is accepted, each app SHAL
 - **WHEN** a newer roster lists a device the app has not seen
 - **THEN** the app shows "New approver device: <name>" on Now and posts one notification
 
-### Requirement: A removed device forgets its keys
-On `device_revoked` the app SHALL delete its keys and pairing record and show the pairing start. "Unpair this device" SHALL call the hub and then delete the same data, and when the hub cannot be reached SHALL still delete it and say that the Mac lists the device until it is removed there.
+### Requirement: A removed device forgets its keys when the owner agrees
+On `device_revoked` the app SHALL stop following the hub, disable every action, say that the hub reports this device as removed, and ask the owner; it SHALL delete its keys and pairing record only when the owner agrees, and SHALL offer to look again. When a newer roster that verifies under the pinned owner key does not list the device, the app SHALL delete the same data without asking.
 
 #### Scenario: Revoked
 - **WHEN** any call answers `device_revoked`
-- **THEN** the keys and the pairing record are gone and the app shows the pairing start with the reason
+- **THEN** the keys are kept, every action is off, and the app asks whether to forget the pairing
+
+#### Scenario: The owner agrees
+- **WHEN** the owner confirms that the device was removed
+- **THEN** the keys, the pairing record and the cache are gone and the app shows the pairing start with the reason
+
+#### Scenario: It was not the hub
+- **WHEN** another program answered `device_revoked` once and the owner chooses to look again
+- **THEN** the app follows the hub as before, without pairing
+
+#### Scenario: Owner-signed removal
+- **WHEN** a newer owner-signed roster without this device arrives
+- **THEN** the keys are deleted without a question
+
+### Requirement: The owner can unpair a device on itself
+"Unpair this device" SHALL call the hub and then delete the keys, the pairing record and the cache, and when the hub cannot be reached SHALL still delete them and say that the Mac lists the device until it is removed there.
 
 #### Scenario: Unpair while offline
 - **WHEN** the owner unpairs and the hub is unreachable

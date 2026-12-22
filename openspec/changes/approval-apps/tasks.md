@@ -54,7 +54,7 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 
 ## 7. ApproverUI
 
-- [ ] 7.1 Build the request screen from the display model: header with observed and claimed requester, sections in the fixed order, danger header, risk checklist, decision bar in a `safeAreaBar` with the system glass button styles, raw view; verify `RequestScreenModelTests` for order, strong and harmless layouts, the one-second guard and the advisory label
+- [ ] 7.1 Build the request screen from the display model: header with observed and claimed requester, sections in the fixed order, danger header, ticks on the capabilities, decision bar in a `safeAreaBar` with the system glass button styles, raw view; verify `RequestScreenModelTests` for order, strong and harmless layouts, the one-second guard and the advisory label
 - [ ] 7.2 Build a view for every state in design.md - States; verify `RenderSmokeTests` renders each state on macOS without a crash
 - [ ] 7.3 Build Now, Activity, Grants, Boxes, the pairing views and the offline views for both platforms, with the report note on Activity and Grants; verify `RenderSmokeTests.testReportNote` and an unsigned iOS compile
 - [ ] 7.4 Add the colour assets (light, dark, high contrast), semantic text styles and the stacked layouts for accessibility sizes; verify the smoke tests at the smallest and the largest text size
