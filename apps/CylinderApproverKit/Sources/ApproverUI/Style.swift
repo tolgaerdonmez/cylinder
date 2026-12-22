@@ -225,3 +225,11 @@ struct FittedScroll<Content: View>: View {
         .frame(height: min(max(height, 1), maxHeight))
     }
 }
+
+extension View {
+    /// For exact strings. The system breaks long words with a hyphen when the text is large, and in a
+    /// command or a capability that would be a sign nobody wrote. No language: no such rules.
+    func unhyphenated() -> some View {
+        typesettingLanguage(.explicit(Locale.Language(identifier: "zxx")))
+    }
+}

@@ -344,7 +344,7 @@ struct OutcomeHeader<Actions: View>: View {
             if let receipt {
                 DisclosureGroup {
                     Text(verbatim: receipt.digest)
-                        .font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        .font(.caption.monospaced()).unhyphenated().foregroundStyle(.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } label: {
                     Text("Your signed answer").multilineTextAlignment(.leading)
@@ -429,7 +429,7 @@ struct SignedRequestView: View {
     private func part(_ name: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text(verbatim: value).font(.caption.monospaced()).textSelection(.enabled)
+            Text(verbatim: value).font(.caption.monospaced()).unhyphenated().textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

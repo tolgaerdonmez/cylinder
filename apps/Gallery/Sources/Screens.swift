@@ -15,13 +15,15 @@ struct Shot {
     /// Open it scrolled to its end.
     var atEnd = false
     var clock = ApproverClock { Content.now }
+    /// Shown alone instead of the app: a part that no request leads to yet.
+    var part: AnyView?
 
     static let names = [
         "requests", "quiet", "normal", "strong", "strong-ready", "strong-one-missing", "long", "forged", "unknown-kind",
         "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
         "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "activity", "boxes", "box", "device",
         "settings", "offline", "removed", "new-device", "pairing", "offered", "words", "pairing-failed", "locked",
-        "empty",
+        "empty", "scope",
     ]
 
     /// `nil` for an unknown name.
@@ -47,6 +49,9 @@ struct Shot {
         switch name {
         case "requests": session = two
         case "quiet": session = Content.session(waiting: false)
+        case "scope":
+            session = two
+            part = AnyView(ScopeExamples())
         case "empty": session = FixtureSession.empty(fixtures)
         case "normal": session = request(Content.normal)
         case "strong": session = request(Content.strong)
@@ -154,5 +159,35 @@ struct Shot {
             return try? await Shot(scene: scene, index: index)
         }
         return Shot(options.string(forKey: "screen") ?? "requests")
+    }
+}
+
+/// The choice of contract 1.9, in each of its states.
+struct ScopeExamples: View {
+    @State private var first = ScopeChoice.Scope.once
+    @State private var second = ScopeChoice.Scope.job
+    @State private var third = ScopeChoice.Scope.once
+    @State private var lifetime: Duration?
+
+    private func terms(_ command: [String]?, _ scope: Binding<ScopeChoice.Scope>) -> some View {
+        TermsSection(
+            request: Content.strong, grant: Content.strong.content!.grant!, lifetime: $lifetime, isEditable: true,
+            choice: ScopeChoice(
+                offered: [.once, .job], command: command?.map(AgentText.init), onceAtMost: .seconds(3600),
+                job: AgentText("bump-deps"), jobAtMost: .seconds(5 * 3600), boxIsEnforced: true),
+            scope: scope)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                terms(["gh", "pr", "merge", "412", "--squash", "--subject", "Update dependencies"], $first)
+                Divider()
+                terms(["git", "push"], $second)
+                Divider()
+                terms(nil, $third)
+            }
+            .padding(20)
+        }
     }
 }

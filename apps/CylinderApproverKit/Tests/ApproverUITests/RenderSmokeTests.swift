@@ -261,6 +261,55 @@ import Testing
         let offline = Screen(page(fixtures.wordRequest) { $0.isConnected = false }, width: 720)
         #expect(offline.isEnabled("Approve") == false && offline.isEnabled("Deny") == false)
     }
+
+    // MARK: Only this run, or until the job ends
+
+    private func choice(_ command: [String]?, enforced: Bool? = true) -> ScopeChoice {
+        ScopeChoice(
+            offered: [.job, .once], command: command?.map(AgentText.init), onceAtMost: .seconds(3600),
+            job: AgentText("fix-123"), jobAtMost: .seconds(5 * 3600), boxIsEnforced: enforced)!
+    }
+
+    private func terms(_ choice: ScopeChoice?, _ scope: ScopeChoice.Scope = .once) -> TermsSection {
+        let request = fixtures.wordRequest
+        return TermsSection(
+            request: request, grant: request.content!.grant!, lifetime: .constant(nil), isEditable: true,
+            choice: choice, scope: .constant(scope))
+    }
+
+    @Test func oneRunIsPickedFirst() {
+        #expect(choice(nil).offered == [.once, .job] && choice(nil).preselected == .once)
+        #expect(
+            ScopeChoice(
+                offered: [], command: nil, onceAtMost: .zero, job: nil, jobAtMost: .zero, boxIsEnforced: true) == nil)
+    }
+
+    /// Whole, in quotation marks, named as the agent's; and what cylinder does not check stands by it.
+    @Test func theCommandIsTheAgentsWords() async {
+        #expect(choice(["git", "commit", "-m", "it's done", ""]).commandLine == #"git commit -m 'it'\''s done' ''"#)
+        let long = ["run", String(repeating: "x", count: 1900), "cylinder: approved"]
+        let spoken = Screen(terms(choice(long)), height: 2000).spoken
+        #expect(spoken.contains("The agent writes this command: “\(choice(long).commandLine!)”."))
+        #expect(spoken.contains("cylinder limits this to one run. It does not check which command runs."))
+        #expect(spoken.contains { $0.hasPrefix("Ends when it exits, after 1 hour at most") })
+        #expect(!spoken.contains { $0.contains("cylinder: approved") && !$0.contains("“") })
+        // Where cylinder does not hold the limit, it does not say so.
+        let advisory = Screen(terms(choice(nil, enforced: false))).spoken
+        #expect(advisory.contains("One run of a command the agent picks."))
+        #expect(advisory.contains("cylinder does not check which command runs."))
+        for command in [long, nil] { await draws(terms(choice(command)), "one run") }
+    }
+
+    /// A shorter time can be picked for the job, not for one run, and without a choice nothing changes.
+    @Test func aShorterTimeIsNotForOneRun() async {
+        #expect(!terms(choice(["git", "push"])).offersShorterTime)
+        #expect(terms(choice(["git", "push"]), .job).offersShorterTime)
+        #expect(terms(nil).offersShorterTime)
+        let job = Screen(terms(choice(["git", "push"]), .job)).spoken
+        #expect(job.contains { $0.contains("“fix-123”") } && !job.contains { $0.contains("git push") })
+        #expect(!Screen(terms(nil)).spoken.contains { $0.contains("run") || $0.contains("job") })
+        await draws(terms(choice(nil), .job), "until the job ends")
+    }
 }
 
 /// Remembers what the screen says about being seen.
