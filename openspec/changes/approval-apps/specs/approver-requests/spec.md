@@ -27,6 +27,17 @@ The request screen SHALL be built only from the verified signed body and SHALL s
 - **WHEN** a verified request is opened
 - **THEN** its sections appear in the order above, and a fact from cylinder stands above the agent's explanation
 
+### Requirement: Nobody approves a strong request on the agent's words alone
+On a dangerous request everything to tick SHALL be one of cylinder's capabilities, and these SHALL stand below the agent's explanation, or next to it on the Mac. Approve SHALL stay disabled until each of them is ticked, and no dangerous request SHALL be approvable without a tick.
+
+#### Scenario: Only the explanation was read
+- **WHEN** a `strong` request is opened and the owner has read the agent's explanation and ticked nothing
+- **THEN** approve is disabled and says how many ticks are missing
+
+#### Scenario: Strong request with automatic capabilities only
+- **WHEN** every capability of a `strong` request has the verdict `auto`
+- **THEN** each of them has to be ticked before approve is enabled
+
 ### Requirement: On the Mac both voices are in view
 In the Mac app an opened request SHALL have two columns below the danger band: the requester and the agent's explanation on the left, cylinder's facts on the right. The menu bar panel SHALL grow wider for it.
 
