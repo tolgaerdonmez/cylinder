@@ -5,8 +5,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{World, code, grant, refusal, resolution, result};
+use cylinder_approval::soft::ed25519_from_seed;
 use cylinder_approval::sync::{CommandState, DecidedBy, ResolutionState};
-use cylinder_approval::{Signed, Verb};
+use cylinder_approval::{Decision, Request, Signed, Signer, Verb, Verified};
 use cylinder_hub::serve::{Local, Options};
 use serde_json::{Value, json};
 
@@ -158,6 +159,57 @@ async fn already_decided_names_who() {
         (&who["decided_by"], &who["signed"]),
         (&json!("owner-key"), &Value::Null)
     );
+}
+
+#[tokio::test]
+async fn an_owner_key_decision_carries_its_signature() {
+    let world = World::new().await;
+    let owned = |request: &Verified<Request>, verb| {
+        let mut body = world.decision(&world.phone, request, verb, None);
+        body.device = "owner".to_owned();
+        body
+    };
+    let seal =
+        |body: &Decision, key: &dyn Signer| Signed::seal(body, key).unwrap().signed().clone();
+    let request = world.asked("devbox", "strong").await;
+    let other = world.asked("devbox", "strong").await;
+    let good = owned(&request, Verb::Approve);
+    let mut digest = good.clone();
+    digest.request_digest = other.digest();
+    let foreign = ed25519_from_seed(&[9; 32]);
+    let mut claimed = seal(&good, &foreign);
+    claimed.key = common::owner().public_key().to_string();
+
+    let report = |id: &str, signed| {
+        let mut done = resolution(
+            id,
+            ResolutionState::Approved,
+            DecidedBy::OwnerKey,
+            world.now(),
+        );
+        done.signed = signed;
+        done
+    };
+    let bad = [
+        Some(seal(&good, &foreign)),
+        Some(claimed),
+        Some(seal(&owned(&other, Verb::Approve), &common::owner())),
+        Some(seal(&digest, &common::owner())),
+        Some(seal(&owned(&request, Verb::Deny), &common::owner())),
+        None,
+    ];
+    let shown = async |signed: Option<Signed>| {
+        let report = report(&request.id, signed);
+        world.sync("devbox", |b| b.resolutions.push(report)).await;
+        let row = world.get(&format!("/v1/requests/{}", request.id)).await;
+        assert_eq!(row["state"], "approved");
+        row["resolution"]["signed"].clone()
+    };
+    for (i, signed) in bad.into_iter().enumerate() {
+        assert_eq!(shown(signed).await, Value::Null, "case {i}");
+    }
+    let right = seal(&good, &common::owner());
+    assert_eq!(shown(Some(right.clone())).await, json!(right));
 }
 
 #[tokio::test]

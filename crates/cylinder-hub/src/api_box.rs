@@ -3,10 +3,12 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use cylinder_approval::pairing::{BoxPairingAnswer, PairingAction};
-use cylinder_approval::sync::{Acked, CommandState, Resolution, ResolutionState, SyncBody};
+use cylinder_approval::sync::{
+    Acked, CommandState, DecidedBy, RefusedRequest, Resolution, ResolutionState, SyncBody,
+};
 use cylinder_approval::{
-    JsonText, PublicKey, Refusal, Roster, Signed, Verified, accept_roster, check_box_pairing,
-    check_sync, verify_request,
+    Decision, JsonText, OWNER_DEVICE, PublicKey, Refusal, Roster, Signed, Verb, Verified,
+    accept_roster, check_box_pairing, check_sync, verify_request,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -108,7 +110,7 @@ fn deliveries(hub: &Hub, name: &str, held: u64) -> ApiResult<Value> {
 struct Taken {
     acked: Acked,
     /// Requests the hub did not take, with why.
-    refused: Vec<Value>,
+    refused: Vec<RefusedRequest>,
     /// Hook inputs of new pending requests.
     arrived: Vec<Value>,
 }
@@ -144,10 +146,12 @@ fn take(tx: &Tx<'_>, roster: &Roster, body: &SyncBody) -> ApiResult<Taken> {
                 acked.requests.push(id);
             }
             Err(e) if e.status == 500 => return Err(e),
-            Err(e) => refused_requests.push(json!({
-                "request": claimed_id(signed), "code": e.code, "message": e.message,
-                "retry_after_ms": e.retry_after_ms,
-            })),
+            Err(e) => refused_requests.push(RefusedRequest {
+                request: claimed_id(signed),
+                code: e.code.to_owned(),
+                message: e.message,
+                retry_after_ms: e.retry_after_ms,
+            }),
         }
     }
     for snapshot in &body.grants {
@@ -180,7 +184,7 @@ fn take(tx: &Tx<'_>, roster: &Roster, body: &SyncBody) -> ApiResult<Taken> {
         .collect();
     acked.audit_seq = feed::intake(tx, name, &records)?.unwrap_or(body.audit.after);
     for resolution in &body.resolutions {
-        resolve(tx, name, resolution)?;
+        resolve(tx, &roster.owner_key, name, resolution)?;
         acked.resolutions.push(resolution.request.clone());
     }
     for result in &body.commands {
@@ -310,17 +314,18 @@ fn hook_input(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
 }
 
 /// Takes what a box says became of a request. The box decides; the hub only records.
-fn resolve(tx: &Tx<'_>, name: &str, report: &Resolution) -> ApiResult<()> {
-    let row: Option<(String, Option<String>, Option<String>)> = tx
+fn resolve(tx: &Tx<'_>, owner: &PublicKey, name: &str, report: &Resolution) -> ApiResult<()> {
+    let row: Option<(String, Option<String>, Option<String>, String)> = tx
         .conn
         .query_row(
-            "SELECT state, resolution, last_refusal FROM requests WHERE id = ?1 AND box = ?2",
+            "SELECT state, resolution, last_refusal, digest FROM requests
+             WHERE id = ?1 AND box = ?2",
             [&report.request, name],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
     // A request the hub no longer holds: nothing to record, and nothing to send again.
-    let Some((state, resolution, last_refusal)) = row else {
+    let Some((state, resolution, last_refusal, digest)) = row else {
         return Ok(());
     };
     let refusal = report
@@ -361,6 +366,18 @@ fn resolve(tx: &Tx<'_>, name: &str, report: &Resolution) -> ApiResult<()> {
         Some(by) => json!(by),
         None => json!(otherwise),
     };
+    if let Some(signed) = owner_decision(owner, name, report, &digest) {
+        tx.conn.execute(
+            "INSERT OR REPLACE INTO decisions (request, device, signed, at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                report.request,
+                OWNER_DEVICE,
+                serde_json::to_string(signed)?,
+                tx.now
+            ],
+        )?;
+    }
     let new = json!({
         "decision": decision, "decided_by": decided_by, "device": report.device,
         "at": report.at, "note": report.note, "confirmed_by_box": true,
@@ -376,6 +393,32 @@ fn resolve(tx: &Tx<'_>, name: &str, report: &Resolution) -> ApiResult<()> {
         params![report.request, new_state, seq, new, refusal, tx.now],
     )?;
     Ok(())
+}
+
+/// The signed decision in a report, if the owner key made it for exactly this request and it says
+/// what the box reports. Anything else is not kept: the app would show it as the owner's.
+fn owner_decision<'a>(
+    owner: &PublicKey,
+    name: &str,
+    report: &'a Resolution,
+    digest: &str,
+) -> Option<&'a Signed> {
+    if report.decided_by != Some(DecidedBy::OwnerKey) {
+        return None;
+    }
+    let signed = report.signed.as_ref()?;
+    let decision: Verified<Decision> = signed.open(owner).ok()?;
+    let verb = match report.state {
+        ResolutionState::Approved => Verb::Approve,
+        ResolutionState::Denied => Verb::Deny,
+        _ => return None,
+    };
+    (decision.request == report.request
+        && decision.request_digest == digest
+        && decision.box_name == name
+        && decision.device == OWNER_DEVICE
+        && decision.decision == verb)
+        .then_some(signed)
 }
 
 fn command_result(

@@ -330,6 +330,7 @@ pub fn resolution(id: &str, state: ResolutionState, by: DecidedBy, at: i64) -> R
         at,
         note: None,
         refusal: None,
+        signed: None,
     }
 }
 
@@ -347,6 +348,7 @@ pub fn refusal(id: &str, at: i64, device: &str) -> Resolution {
             at,
             device: Some(device.to_owned()),
         }),
+        signed: None,
     }
 }
 

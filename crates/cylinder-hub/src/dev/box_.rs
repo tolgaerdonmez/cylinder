@@ -295,6 +295,11 @@ impl DevBox {
                 }
             }
             let (_, name, id) = found.ok_or("no such pending request")?;
+            let signed = if by == "owner-key" && state != "withdrawn" {
+                Some(world.owner_decision(&name, &id, state)?)
+            } else {
+                None
+            };
             let held = world.state(&name)?;
             let grant = held.requests[&id].grant.clone();
             let by = if state == "withdrawn" {
@@ -303,6 +308,13 @@ impl DevBox {
                 by
             };
             held.close(&id, &grant, state, by, now())?;
+            if let Some(resolution) = held
+                .requests
+                .get_mut(&id)
+                .and_then(|r| r.resolution.as_mut())
+            {
+                resolution.signed = signed;
+            }
             Ok((name, id))
         })?;
         self.sync(&name, None, false).await?;
@@ -331,9 +343,6 @@ impl DevBox {
                 .call("POST", "/v1/box/sync", &[], bytes)
                 .await?
                 .ok()?;
-            for refused in answer["refused"].as_array().into_iter().flatten() {
-                lines.push(format!("{name}: the hub did not take {refused}"));
-            }
             let answer: SyncAnswer = serde_json::from_value(answer).map_err(text)?;
             let more = self.saved.update(|world: &mut World| {
                 take(world, name, &body, &answer, refuse, &mut lines)
