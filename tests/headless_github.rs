@@ -7,7 +7,7 @@
 mod priv_support;
 mod support;
 
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -92,11 +92,8 @@ fn setup_devbox(w: &World) -> Value {
             "pem": w.dev_pem, "html_url": format!("{}/apps/ada-devbox", w.mac.fake.url),
         }),
     );
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
-    let child = w
+    // `cy` picks the port itself: one that was free a moment ago may be another test's by now.
+    let mut child = w
         .mac
         .cy_process()
         .args([
@@ -108,7 +105,7 @@ fn setup_devbox(w: &World) -> Value {
             "--ssh",
             "devbox.lan",
             "--port",
-            &port.to_string(),
+            "0",
             "--passphrase-file",
             w.pass.to_str().unwrap(),
         ])
@@ -117,6 +114,15 @@ fn setup_devbox(w: &World) -> Value {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let port = line
+        .split("http://127.0.0.1:")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("no address in: {line}"));
     let page = get(port, "/");
     assert!(
         page.contains("ada-devbox"),
@@ -132,7 +138,8 @@ fn setup_devbox(w: &World) -> Value {
         .to_owned();
     let done = get(port, &format!("/callback?code=code777&state={state}"));
     assert!(done.contains("stored on box devbox"), "{done}");
-    let out = child.wait_with_output().unwrap();
+    let mut out = child.wait_with_output().unwrap();
+    stderr.read_to_end(&mut out.stderr).unwrap();
     assert!(out.status.success(), "{}", show(&out));
     serde_json::from_slice(&out.stdout).unwrap()
 }
