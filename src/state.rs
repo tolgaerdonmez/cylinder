@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS pushes (
 
 /// Columns added to `grants` after schema 1. They are nullable and added when missing, so an older
 /// `cy` keeps working on the same database and ignores them.
-const GRANT_COLUMNS: [(&str, &str); 9] = [
+const GRANT_COLUMNS: [(&str, &str); 11] = [
     ("explanation", "TEXT"),
     ("prompt", "TEXT"),
     ("note", "TEXT"),
@@ -61,6 +61,8 @@ const GRANT_COLUMNS: [(&str, &str); 9] = [
     ("scope", "TEXT"),
     ("command", "TEXT"),
     ("run_started_at", "INTEGER"),
+    ("partial", "TEXT"),
+    ("refused", "TEXT"),
 ];
 
 fn missing_grant_columns(

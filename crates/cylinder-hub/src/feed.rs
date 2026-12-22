@@ -137,6 +137,25 @@ fn decided_by(action: &str, data: &Value, tier: Option<&str>) -> Option<String> 
     Some(by.to_owned())
 }
 
+/// How many refused capabilities an entry names before it counts the rest.
+const NAMED: usize = 4;
+
+/// What a partial approval left out, in words; `None` when it left out nothing.
+fn refused(data: &Value) -> Option<String> {
+    let names: Vec<&str> = data
+        .get("refused")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let first = names[..names.len().min(NAMED)].join(", ");
+    match names.len().saturating_sub(NAMED) {
+        _ if names.is_empty() => None,
+        0 => Some(format!("refused {first}")),
+        more => Some(format!("refused {first} and {more} more")),
+    }
+}
+
 /// What an approval covers, in words, when it has a scope.
 fn covers(scope: &str, job: Option<&str>) -> Option<String> {
     match scope {
@@ -210,10 +229,20 @@ fn entry(conn: &Connection, name: &str, record: &Record<'_>) -> ApiResult<Entry>
         .flatten()
         .and_then(|scope| covers(&scope, job.as_deref()));
     let mut title = title(record.action, what.as_deref(), record.subject);
+    let refused = (record.action == "grant.approved")
+        .then(|| refused(data))
+        .flatten();
+    if refused.is_some() {
+        title = format!("{title} in part");
+    }
     if let Some(covers) = &covers {
         title = format!("{title} {covers}");
     }
     let by = device_name.map(|name| format!("by {name}"));
+    let more = match (refused, more) {
+        (Some(refused), Some(more)) => Some(format!("{refused}; {more}")),
+        (refused, more) => refused.or(more),
+    };
     let detail = match (by, more) {
         (Some(by), Some(more)) => Some(format!("{by}: {more}")),
         (by, more) => by.or(more),

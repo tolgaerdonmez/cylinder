@@ -257,7 +257,7 @@ async fn job(app: &App, grant_id: &str, args: &[String]) -> CyResult<Job> {
         }
     };
     let owner = resolve_owner(&serving.id, serving.request.targets(), args, cwd_repo)?;
-    let entry = cache::token(app, &journal, &serving, &owner).await?;
+    let entry = cache::token(app, &journal, &serving, &owner, repo.as_deref()).await?;
     Ok(Job {
         subject: grant.subject,
         harness: grant.request.harness,
@@ -399,7 +399,7 @@ pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> Cy
     {
         return Err(refused());
     }
-    let entry = cache::token(app, &journal, &serving, owner).await?;
+    let entry = cache::token(app, &journal, &serving, owner, None).await?;
     output::secret_out(&format!("{}\n", entry.token.expose()));
     Ok(())
 }

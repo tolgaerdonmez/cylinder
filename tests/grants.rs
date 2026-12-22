@@ -241,7 +241,7 @@ fn sliding_lifetime_and_maximum() {
     let idle = request("idle");
     let mint = |g: &str| {
         let grant = grant::get(&journal, g).unwrap();
-        rt.block_on(cylinder::cache::token(&app, &journal, &grant, "acme"))
+        rt.block_on(cylinder::cache::token(&app, &journal, &grant, "acme", None))
             .unwrap();
     };
     let live =
@@ -503,6 +503,7 @@ fn device(max_ttl_ms: Option<i64>) -> grant::approve::Applied {
         device: Some("dv_1".into()),
         max_ttl_ms,
         scope: None,
+        only: None,
         note: Some("ok for today".into()),
         audit: serde_json::json!({ "decision": { "sig": "abc" }, "verdict": "forged" }),
     }
@@ -1308,7 +1309,7 @@ fn approve_as_owner(
     let factor =
         grant::approve::passphrase_factor(&app, &Secret::new("correct horse battery")).unwrap();
     let evidence = grant::approve::Evidence::Factor(factor);
-    let r = grant::approve::approve_with(&app, grant, &evidence, scope);
+    let r = grant::approve::approve_with(&app, grant, &evidence, scope.into());
     let state = env.json(&["grant", "show", grant]).1["state"]
         .as_str()
         .unwrap()
@@ -1645,4 +1646,352 @@ fn the_result_says_how_to_run_a_once_grant() {
         .unwrap();
     assert_eq!(listed["scope"], "once");
     assert_eq!(listed["command"], serde_json::json!(["echo", "fix"]));
+}
+
+// Approving in part
+
+const APP_CODE: &str = "github:acme/app#contents=write";
+const APP_ISSUES: &str = "github:acme/app#issues=write";
+const APP_META: &str = "github:acme/app#metadata=read";
+const LIB_CODE: &str = "github:acme/lib#contents=write";
+const LIB_ISSUES: &str = "github:acme/lib#issues=write";
+const LIB_META: &str = "github:acme/lib#metadata=read";
+
+fn only(capabilities: &[&str]) -> Vec<String> {
+    capabilities.iter().map(|c| (*c).to_owned()).collect()
+}
+
+/// The bodies of every mint of an installation token so far.
+fn mints(env: &Env) -> Vec<serde_json::Value> {
+    let st = env.fake.state();
+    let minted =
+        |r: &&support::fake_github::Req| r.method == "POST" && r.path.ends_with("/access_tokens");
+    st.requests
+        .iter()
+        .filter(minted)
+        .map(support::fake_github::Req::json)
+        .collect()
+}
+
+#[test]
+fn a_partial_approval_leaves_only_what_was_allowed() {
+    let env = Env::new();
+    let pending = env.grant(&WIDE, 3);
+    assert_eq!(
+        (&pending["mode"], &pending["partial"]),
+        (&"user".into(), &true.into())
+    );
+    let g = id(&pending);
+    let reason = "only the code of app";
+    let (code, v, out) = env.json(&["approve", &g, "--only", APP_CODE, "--reason", reason]);
+    assert_eq!(code, Some(3), "{}", show(&out));
+    assert_eq!(v["state"], "approved");
+    // What comes along is added; the level the request needed stays.
+    assert_eq!(v["capabilities"], serde_json::json!([APP_CODE, APP_META]));
+    assert_eq!(v["refused"].as_array().unwrap().len(), 6, "{v}");
+    assert_eq!(
+        (&v["verdict"], &v["partial"]),
+        (&"word".into(), &false.into())
+    );
+    assert!(v["decided_at"].is_string());
+    let audit = &records(&env, "grant.approved", &g)[0];
+    assert_eq!(audit["refused"], v["refused"]);
+    assert_eq!(audit["capabilities"], v["capabilities"]);
+    let summary = v["summary"].as_str().unwrap();
+    assert!(
+        !summary.contains("acme/lib") && !summary.contains("issues"),
+        "{summary}"
+    );
+
+    let (code, v, out) = env.json(&["grant", "resume", &g]);
+    assert_eq!(code, Some(0), "{}", show(&out));
+    // GitHub cannot narrow the user token, so it is the App's.
+    assert_eq!(
+        (&v["mode"], &v["repos"]),
+        (&"app-bot".into(), &serde_json::json!(["acme/app"]))
+    );
+    let token = credential(&env, &g, "acme/app").unwrap();
+    assert!(token.starts_with("ghs_"));
+    assert_eq!(
+        mints(&env),
+        [serde_json::json!({
+            "repositories": ["app"], "permissions": { "contents": "write", "metadata": "read" },
+        })]
+    );
+    let refused = credential(&env, &g, "acme/lib").unwrap_err();
+    assert!(refused.contains("does not cover acme/lib"), "{refused}");
+}
+
+#[test]
+fn a_partial_approval_that_does_not_fit_changes_nothing() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let other = "github:acme/app#administration=write";
+    for wrong in [
+        &[other][..],
+        &[APP_CODE, other],
+        &[APP_META],
+        &["contents"],
+        &[""],
+    ] {
+        let mut args = vec!["approve", &g, "--reason", "fine"];
+        args.extend(wrong.iter().flat_map(|c| ["--only", c]));
+        let (_, v, _) = env.json(&args);
+        assert_eq!(v["error"]["code"], "approval.constraints", "{wrong:?}: {v}");
+    }
+    // A decision that comes in another way is checked in the transaction too, and completes nothing.
+    let app = env.app();
+    for wrong in [
+        &[][..],
+        &[APP_CODE],
+        &[APP_CODE, APP_META, LIB_META],
+        &[APP_META, other],
+    ] {
+        let applied = grant::approve::Applied {
+            only: Some(only(wrong)),
+            ..device(None)
+        };
+        let e = grant::approve::apply_factor(&app, &g, applied).unwrap_err();
+        assert_eq!(e.code, "approval.constraints", "{wrong:?}");
+    }
+    let v = env.json(&["grant", "show", &g]).1;
+    assert_eq!(
+        (&v["state"], &v["refused"]),
+        (&"pending".into(), &serde_json::json!([]))
+    );
+    assert_eq!(v["capabilities"].as_array().unwrap().len(), 8);
+    // A list with everything is no list.
+    let all: Vec<&str> = v["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c.as_str())
+        .collect();
+    let applied = grant::approve::Applied {
+        only: Some(only(&all)),
+        ..device(None)
+    };
+    grant::approve::apply_factor(&app, &g, applied).unwrap();
+    let v = env.json(&["grant", "show", &g]).1;
+    assert_eq!(
+        (&v["mode"], &v["refused"]),
+        (&"user".into(), &serde_json::json!([]))
+    );
+}
+
+#[test]
+fn an_orchestrator_approves_no_part_of_a_strong_request() {
+    let env = Env::new();
+    let parent = worker(&env);
+    let (_, v) = ask_as_job(&env, &parent, "more", "github-worker");
+    assert_eq!(
+        (&v["needs"], &v["partial"]),
+        (&"strong".into(), &true.into())
+    );
+    let g = id(&v);
+    let (code, v, _) = env.json(&["approve", &g, "--only", LIB_ISSUES, "--reason", "harmless"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (Some(3), Some("approval.insufficient"))
+    );
+    assert_eq!(env.json(&["grant", "show", &g]).1["state"], "pending");
+}
+
+#[test]
+fn the_agent_is_told_what_was_refused() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let app = env.app();
+    let applied = grant::approve::Applied {
+        only: Some(only(&[APP_CODE, APP_META])),
+        note: Some("no issues, please".into()),
+        ..device(None)
+    };
+    grant::approve::apply_factor(&app, &g, applied).unwrap();
+    let out = env.cy().args(["grant", "wait", &g]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    for part in [
+        "approved in part",
+        &format!("allowed: {APP_CODE}, {APP_META}"),
+        &format!("refused: {LIB_CODE}, "),
+        APP_ISSUES,
+        "owner says: \"no issues, please\"",
+        "ask again with a better reason: cy grant w1 --profile github-worker --repo acme/app --repo acme/lib --what",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let v = env.json(&["grant", "show", &g]).1;
+    assert!(v["help"].as_str().unwrap().contains("ask again"), "{v}");
+    // Over is over.
+    env.json(&["grant", "end", &g]);
+    assert!(env.json(&["grant", "show", &g]).1["help"].is_null());
+}
+
+#[test]
+fn a_refused_capability_is_not_given_to_the_job_by_a_rule() {
+    let env = Env::with(&support::Setup {
+        extra_config: "[profiles.issues]\ncapabilities = [\"github:{repo}#issues=write\"]\n"
+            .to_owned(),
+        ..support::Setup::default()
+    });
+    std::fs::write(
+        env.config.join("policy.toml"),
+        "[[rule]]\ncapability = \"github:*#issues=write\"\nverdict = \"auto\"\nrequester = \"job\"\n",
+    )
+    .unwrap();
+    let app = env.app();
+    let parent = worker(&env);
+    let ask = |subject: &str| ask_as_job(&env, &parent, subject, "issues").1;
+    assert_eq!(ask("before")["verdict"], "auto");
+    let (_, v) = ask_as_job(&env, &parent, "more", "github-worker");
+    let applied = grant::approve::Applied {
+        only: Some(only(&[LIB_CODE, LIB_META])),
+        ..device(None)
+    };
+    grant::approve::apply_factor(&app, &id(&v), applied).unwrap();
+    let v = ask("again");
+    assert_eq!(
+        (&v["state"], &v["verdict"]),
+        (&"pending".into(), &"strong".into()),
+        "{v}"
+    );
+    // The approver can change his mind.
+    grant::approve::apply_factor(&app, &id(&v), device(None)).unwrap();
+    // Another job is not held back.
+    let other = id(&env.grant(&["w2", "--repo", "acme/app"], 0));
+    assert_eq!(
+        ask_as_job(&env, &other, "more", "issues").1["verdict"],
+        "auto"
+    );
+}
+
+/// A child of `parent` for `acme/lib`, of which `allowed` was approved with `scope`.
+fn partial_child(app: &cylinder::app::App, parent: &str, scope: Scope, allowed: &[&str]) -> String {
+    let new = NewGrant {
+        profile: "github-worker".into(),
+        ..child_of(parent)
+    };
+    let child = id(&runtime().block_on(grant::request(app, new)).unwrap().json);
+    let applied = grant::approve::Applied {
+        scope: Some(scope),
+        only: Some(only(allowed)),
+        ..device(None)
+    };
+    grant::approve::apply_factor(app, &child, applied).unwrap();
+    runtime().block_on(grant::resume(app, &child)).unwrap();
+    child
+}
+
+#[test]
+fn a_partial_extension_takes_nothing_from_the_job() {
+    let env = Env::app_bot();
+    let app = env.app();
+    // The job may read the library; the owner lets it write issues there, but not code.
+    let parent = id(&env.grant(
+        &["w1", "--profile", "github-reader", "--repo", "acme/lib"],
+        0,
+    ));
+    let child = partial_child(&app, &parent, Scope::Job, &[LIB_ISSUES, LIB_META]);
+    assert_eq!(
+        grant::get(&app.journal().unwrap(), &child).unwrap().scope,
+        Some(Scope::Job)
+    );
+    credential(&env, &parent, "acme/lib").unwrap();
+    let minted = mints(&env).pop().unwrap();
+    assert_eq!(minted["permissions"]["issues"], "write");
+    assert_eq!(minted["permissions"]["contents"], "read", "{minted}");
+}
+
+#[test]
+fn a_partial_once_grant_mints_only_what_was_allowed() {
+    let env = Env::app_bot();
+    let app = env.app();
+    let parent = worker(&env);
+    let child = partial_child(&app, &parent, Scope::Once, &[LIB_ISSUES, LIB_META]);
+    assert!(
+        credential(&env, &child, "acme/lib").is_err(),
+        "not before its run"
+    );
+    let _held = cylinder::fsutil::lock(&env.state.join("run").join(&child).join("lock")).unwrap();
+    let journal = app.journal().unwrap();
+    let record = grant::get(&journal, &child).unwrap();
+    grant::scope::start_run(&journal, &record, &["true".into()], 1).unwrap();
+    credential(&env, &child, "acme/lib").unwrap();
+    assert_eq!(
+        mints(&env).pop().unwrap()["permissions"],
+        serde_json::json!({ "issues": "write", "metadata": "read" })
+    );
+}
+
+#[test]
+fn a_part_is_offered_only_when_the_app_can_give_it() {
+    let env = Env::new();
+    // The App may not write issues: a token with less than all would still not be sure.
+    env.fake.state().app_permissions["issues"] = "read".into();
+    let v = env.grant(&WIDE, 3);
+    assert_eq!(v["partial"], false);
+    let audit = &records(&env, "grant.pending", &id(&v))[0];
+    assert_eq!(audit["not_partial"], "github.permission_missing");
+    let (_, e, _) = env.json(&["approve", &id(&v), "--only", APP_CODE, "--reason", "code"]);
+    assert_eq!(e["error"]["code"], "approval.constraints");
+    // As a whole it goes on with the user token, as before.
+    env.json(&["approve", &id(&v), "--reason", "both"]);
+    assert_eq!(env.json(&["grant", "resume", &id(&v)]).1["mode"], "user");
+    // A repository without the App, and an account the owner did not list.
+    env.fake.state().app_permissions["issues"] = "write".into();
+    for (repo, why) in [
+        ("acme/web", "github.repo_not_covered"),
+        ("stranger/x", "github.account_not_allowed"),
+    ] {
+        let v = env.grant(&["w1", "--repo", "acme/app", "--repo", repo], 3);
+        assert_eq!(v["partial"], false, "{repo}");
+        assert_eq!(
+            records(&env, "grant.pending", &id(&v))[0]["not_partial"],
+            why
+        );
+    }
+    // One thing to approve is nothing to pick from.
+    let v = env
+        .json(&[
+            "grant",
+            "w1",
+            "--profile",
+            "github-reader",
+            "--repo",
+            "acme/app",
+        ])
+        .1;
+    assert_eq!(v["partial"], false);
+}
+
+#[test]
+fn a_partial_grant_never_falls_back_to_the_user_token() {
+    let env = Env::new();
+    for lost in ["permission", "installation"] {
+        let g = id(&env.grant(&WIDE, 3));
+        env.json(&["approve", &g, "--only", APP_CODE, "--reason", "code"]);
+        let installations = env.fake.state().installations.clone();
+        if lost == "permission" {
+            env.fake.state().app_permissions["contents"] = "read".into();
+        } else {
+            env.fake.state().installations.clear();
+        }
+        let (code, v, _) = env.json(&["grant", "resume", &g]);
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (Some(1), Some("grant.partial.app")),
+            "{v}"
+        );
+        let v = env.json(&["grant", "show", &g]).1;
+        assert_eq!(v["state"], "failed");
+        let error = v["error"].as_str().unwrap();
+        assert!(error.contains("not issued with the user token"), "{error}");
+        assert!(records(&env, "grant.failed", &g)[0]["error"].is_string());
+        assert_eq!(records(&env, "lease.minted", &g).len(), 0);
+        assert!(credential(&env, &g, "acme/app").is_err());
+        let mut st = env.fake.state();
+        st.app_permissions["contents"] = "write".into();
+        st.installations = installations;
+    }
 }

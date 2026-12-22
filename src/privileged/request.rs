@@ -241,6 +241,9 @@ pub enum Op {
         /// How long a job gets what it asked for.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<Scope>,
+        /// The capabilities that are allowed; the others are refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<Vec<String>>,
     },
     /// Accept a project's policy (owner's passphrase at the terminal).
     Accept {

@@ -98,6 +98,10 @@ pub struct Subject {
     /// The longest life of the grant with [`Scope::Once`]. Present with `scopes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub once_ttl_ms: Option<i64>,
+    /// Whether a decision may allow some of the capabilities only. Boxes from before contract
+    /// 1.11 do not offer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partial: Option<crate::Partial>,
 }
 
 /// The most entries of [`Subject::command`], the program included.
@@ -314,6 +318,23 @@ pub struct Request {
     pub roster_version: u64,
 }
 
+impl Request {
+    /// What it asks for: the exact strings a decision may name.
+    #[must_use]
+    pub fn capabilities(&self) -> Vec<String> {
+        let items = self.prompt.capabilities.iter();
+        items.map(|c| c.capability.clone()).collect()
+    }
+
+    /// Whether a decision may allow only `allowed`.
+    #[must_use]
+    pub fn takes(&self, allowed: &[String]) -> bool {
+        self.subject.partial.as_ref().is_some_and(|p| {
+            crate::partial::check(&self.capabilities(), &p.required, allowed).is_ok()
+        })
+    }
+}
+
 impl Body for Request {
     const DOMAIN: Domain = Domain::Request;
     const PLAIN_TEXT: bool = true;
@@ -345,6 +366,15 @@ impl Body for Request {
             Err(Refusal::malformed("`nonce` is not 32 hex characters"))
         } else if self.created_at < 0 || self.expires_at <= self.created_at {
             Err(Refusal::malformed("`expires_at` is not after `created_at`"))
+        } else if self
+            .subject
+            .partial
+            .as_ref()
+            .is_some_and(|p| !crate::partial::fits(p, &self.capabilities()))
+        {
+            Err(Refusal::malformed(
+                "`partial.required` does not fit the capabilities",
+            ))
         } else {
             Ok(())
         }

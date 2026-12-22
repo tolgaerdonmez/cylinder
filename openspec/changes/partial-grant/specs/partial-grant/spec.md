@@ -7,7 +7,7 @@ Lets whoever approves a grant allow only some of the capabilities it asks for, a
 ## ADDED Requirements
 
 ### Requirement: A request says whether it can be approved in part
-The signed request of a grant with at least two capabilities that can be picked apart SHALL carry `subject.partial.required`: the capabilities that come along with others. That list SHALL hold `github:<resource>#metadata=read` for every resource that has another capability in the request, and nothing else.
+The signed request of a grant with at least two capabilities that can be picked apart, whose GitHub capabilities the box's App can all give, SHALL carry `subject.partial.required`: the capabilities that come along with others. That list SHALL hold `github:<resource>#metadata=read` for every resource that has another capability in the request, and nothing else.
 
 #### Scenario: Two capabilities on one repository
 - **WHEN** a grant asks for `contents=write`, `issues=write` and `metadata=read` on `acme/app`
@@ -16,6 +16,17 @@ The signed request of a grant with at least two capabilities that can be picked 
 #### Scenario: Nothing to pick
 - **WHEN** a grant asks for `contents=read` and `metadata=read` on one repository
 - **THEN** its request has no `subject.partial`
+
+#### Scenario: The App cannot give a part
+- **WHEN** a request names a repository the App is not installed on, or a permission the App does not have, or GitHub does not answer
+- **THEN** it has no `subject.partial`, and it can be approved or denied as a whole
+
+### Requirement: A part is never issued with the user token
+A grant that was approved in part SHALL fail with `grant.partial.app`, and SHALL NOT be issued with the user token, when the App cannot give what is left.
+
+#### Scenario: The App was removed after the approval
+- **WHEN** the App no longer covers the repository when the grant is issued
+- **THEN** the grant is `failed`, its error says why, and no token was given out
 
 ### Requirement: An approval may name what it allows
 An `approve` decision SHALL be accepted with `constraints.capabilities` only when the request offers it, the list is not empty, has no string twice and none the request does not have, and holds each required capability exactly when another capability of the same resource is listed. Anything else SHALL be refused with `constraints`, by hub and box alike, and the request SHALL stay pending. No list SHALL mean all.
@@ -54,6 +65,10 @@ From the approval on, the grant SHALL hold only the allowed capabilities, the re
 #### Scenario: Different permissions on two repositories
 - **WHEN** writing is allowed on `acme/app` and only reading on `acme/lib`
 - **THEN** the token for `acme/lib` cannot write
+
+#### Scenario: An extension on a repository the job could read
+- **WHEN** a job that may read `acme/lib` asks for more there and gets only `issues=write`, until it ends
+- **THEN** its token for `acme/lib` reads the code and writes issues, and does not write code
 
 ### Requirement: A job does not get by rule what was refused to it
 A job's request for access that was refused in its own grant or in an earlier request of it, or for more of the same, SHALL need at least the verdict at which it was refused.

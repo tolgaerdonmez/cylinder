@@ -75,6 +75,13 @@ pub struct Inst {
     pub repos: Vec<String>,
 }
 
+impl Inst {
+    fn json(&self, permissions: &Value) -> Value {
+        json!({ "id": self.id, "account": { "login": self.login, "id": self.account_id },
+                "permissions": permissions })
+    }
+}
+
 /// Another GitHub App the fake knows (one per box), with its keys.
 #[derive(Debug, Clone)]
 pub struct FakeApp {
@@ -115,6 +122,8 @@ pub struct State {
     /// Every other App (per-box Apps).
     pub apps: Vec<FakeApp>,
     pub installations: Vec<Inst>,
+    /// What the App may do in every installation; a mint for more is refused.
+    pub app_permissions: Value,
     pub tokens: HashMap<String, Tok>,
     pub revoked: Vec<String>,
     pub mints: usize,
@@ -204,6 +213,12 @@ impl Fake {
             main_app_id: 1,
             apps: Vec::new(),
             installations: Vec::new(),
+            app_permissions: json!({
+                "metadata": "read", "contents": "write", "issues": "write",
+                "pull_requests": "write", "workflows": "write", "actions": "write",
+                "administration": "write", "checks": "write", "statuses": "write",
+                "organization_self_hosted_runners": "write",
+            }),
             tokens: HashMap::new(),
             revoked: Vec::new(),
             mints: 0,
@@ -468,25 +483,36 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
             Ok(_) => match st.installations.iter().find(|i| {
                 i.login.eq_ignore_ascii_case(o) && i.repos.iter().any(|x| x.eq_ignore_ascii_case(r))
             }) {
-                Some(i) => (200, json!({ "id": i.id, "account": { "login": i.login, "id": i.account_id } })),
+                Some(i) => (200, i.json(&st.app_permissions)),
                 None => (404, error("Not Found", 404)),
             },
         },
         ("GET", ["orgs", o, "installation"]) => match check_jwt(&st, &req) {
             Err(e) => (401, e),
-            Ok(_) => match st.installations.iter().find(|i| i.login.eq_ignore_ascii_case(o)) {
-                Some(i) => (200, json!({ "id": i.id, "account": { "login": i.login, "id": i.account_id } })),
+            Ok(_) => match st
+                .installations
+                .iter()
+                .find(|i| i.login.eq_ignore_ascii_case(o))
+            {
+                Some(i) => (200, i.json(&st.app_permissions)),
                 None => (404, error("Not Found", 404)),
             },
         },
         ("GET", ["orgs", o, "actions", "runner-groups"]) => {
-            let allowed = auth_token(&req).and_then(|t| live_token(&st, &t)).is_some_and(|t| {
-                t.repos.is_none()
-                    && t.permissions["organization_self_hosted_runners"] == "write"
-                    && st.installations.iter().any(|i| Some(i.id) == t.installation && i.login.eq_ignore_ascii_case(o))
-            });
+            let allowed = auth_token(&req)
+                .and_then(|t| live_token(&st, &t))
+                .is_some_and(|t| {
+                    t.repos.is_none()
+                        && t.permissions["organization_self_hosted_runners"] == "write"
+                        && st.installations.iter().any(|i| {
+                            Some(i.id) == t.installation && i.login.eq_ignore_ascii_case(o)
+                        })
+                });
             if allowed {
-                (200, json!({ "total_count": 1, "runner_groups": [{ "id": 1, "name": "Default" }] }))
+                (
+                    200,
+                    json!({ "total_count": 1, "runner_groups": [{ "id": 1, "name": "Default" }] }),
+                )
             } else {
                 (403, error("Resource not accessible by integration", 403))
             }
@@ -509,7 +535,7 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                 Value::Array(
                     st.installations
                         .iter()
-                        .map(|i| json!({ "id": i.id, "account": { "login": i.login, "id": i.account_id } }))
+                        .map(|i| i.json(&st.app_permissions))
                         .collect(),
                 ),
             ),
@@ -521,12 +547,34 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                 let id: u64 = id.parse().unwrap_or(0);
                 let body = req.json();
                 let repos: Option<Vec<String>> = body["repositories"].as_array().map(|a| {
-                    a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
                 });
-                let covered = st.installations.iter().find(|i| i.id == id).is_some_and(|i| {
-                    repos.as_ref().is_none_or(|rs| rs.iter().all(|r| i.repos.contains(r)))
+                let covered = st
+                    .installations
+                    .iter()
+                    .find(|i| i.id == id)
+                    .is_some_and(|i| {
+                        repos
+                            .as_ref()
+                            .is_none_or(|rs| rs.iter().all(|r| i.repos.contains(r)))
+                    });
+                let allowed = body["permissions"].as_object().is_none_or(|p| {
+                    p.iter().all(|(k, v)| {
+                        let have = &st.app_permissions[k];
+                        have == v || have == "write" && v == "read"
+                    })
                 });
-                if covered {
+                if covered && !allowed {
+                    (
+                        422,
+                        error(
+                            "The permissions requested are not granted to this installation.",
+                            422,
+                        ),
+                    )
+                } else if covered {
                     st.mints += 1;
                     let n = st.next();
                     let token = format!("ghs_fakeINST{n:04}abcdefghij");
@@ -541,9 +589,18 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                             expires_at,
                         },
                     );
-                    (201, json!({ "token": token, "expires_at": iso(expires_at), "permissions": body["permissions"] }))
+                    (
+                        201,
+                        json!({ "token": token, "expires_at": iso(expires_at), "permissions": body["permissions"] }),
+                    )
                 } else {
-                    (422, error("There is at least one repository that does not exist or is not accessible", 422))
+                    (
+                        422,
+                        error(
+                            "There is at least one repository that does not exist or is not accessible",
+                            422,
+                        ),
+                    )
                 }
             }
         }
@@ -560,11 +617,16 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
             }
         }
         ("GET", ["user"]) => match auth_token(&req).and_then(|t| live_token(&st, &t)) {
-            Some(t) if t.kind == "user" => (200, json!({ "login": st.user_login, "id": st.user_id })),
+            Some(t) if t.kind == "user" => {
+                (200, json!({ "login": st.user_login, "id": st.user_id }))
+            }
             _ => (401, error("Bad credentials", 401)),
         },
         ("GET", ["rate_limit"]) => match auth_token(&req).and_then(|t| live_token(&st, &t)) {
-            Some(_) => (200, json!({ "resources": { "core": { "remaining": 4999 } } })),
+            Some(_) => (
+                200,
+                json!({ "resources": { "core": { "remaining": 4999 } } }),
+            ),
             None => (401, error("Bad credentials", 401)),
         },
         ("GET" | "PATCH", ["repos", o, r, "pulls", n]) => {
@@ -592,7 +654,11 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                     let key = (format!("{o}/{r}"), n.parse().unwrap_or(0));
                     let labels: Vec<String> = req.json()["labels"]
                         .as_array()
-                        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     let pr = st.prs.entry(key).or_default();
                     pr.labels.extend(labels);
@@ -623,7 +689,10 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                         (200, json!({ "error": "authorization_pending" }))
                     } else {
                         let (a, r) = st.issue_user();
-                        (200, json!({ "access_token": a, "refresh_token": r, "expires_in": st.user_ttl_secs, "refresh_token_expires_in": 15_811_200, "token_type": "bearer", "scope": "" }))
+                        (
+                            200,
+                            json!({ "access_token": a, "refresh_token": r, "expires_in": st.user_ttl_secs, "refresh_token_expires_in": 15_811_200, "token_type": "bearer", "scope": "" }),
+                        )
                     }
                 }
                 Some("refresh_token") => {
@@ -632,9 +701,15 @@ fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std:
                     if secret_ok && st.refresh_tokens.remove(&given) {
                         st.refreshes += 1;
                         let (a, r) = st.issue_user();
-                        (200, json!({ "access_token": a, "refresh_token": r, "expires_in": st.user_ttl_secs, "refresh_token_expires_in": 15_811_200, "token_type": "bearer", "scope": "" }))
+                        (
+                            200,
+                            json!({ "access_token": a, "refresh_token": r, "expires_in": st.user_ttl_secs, "refresh_token_expires_in": 15_811_200, "token_type": "bearer", "scope": "" }),
+                        )
                     } else {
-                        (200, json!({ "error": "bad_refresh_token", "error_description": "The refresh token passed is incorrect or expired." }))
+                        (
+                            200,
+                            json!({ "error": "bad_refresh_token", "error_description": "The refresh token passed is incorrect or expired." }),
+                        )
                     }
                 }
                 _ => (200, json!({ "error": "unsupported_grant_type" })),

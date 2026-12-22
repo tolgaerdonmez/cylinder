@@ -146,6 +146,68 @@ async fn a_bad_snapshot_is_named_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_partial_grant_names_what_was_refused() {
+    let world = World::new().await;
+    let mut partial = grant("g_1", "strong", "active", "fix-123");
+    let mut left_out = partial["capabilities"][0].clone();
+    left_out["capability"] = json!("github:acme/lib#issues=write");
+    partial["refused"] = json!([left_out]);
+    partial["decided_at"] = json!(world.now());
+    let old = grant("g_2", "word", "active", "fix-124");
+    let mut broken = partial.clone();
+    broken["refused"] = json!(["github:acme/lib#issues=write"]);
+    let mut log = Log::default();
+    let at = world.now();
+    let many: Vec<String> = (0..6)
+        .map(|i| format!("secret:acme/ops/agent/k{i}#read"))
+        .collect();
+    let records = [
+        ("g_1", json!(["github:acme/lib#issues=write"]), json!("no issues")),
+        ("g_2", json!(many), json!(null)),
+    ]
+    .map(|(id, refused, note)| {
+        let data = json!({ "verdict": "strong", "decided_by": "owner-key", "refused": refused, "note": note });
+        log.add(at, "grant.approved", id, &data)
+    });
+    let answer = world
+        .sync("devbox", |b| {
+            b.grants = vec![partial.clone(), old, broken];
+            b.audit.records = records.to_vec();
+        })
+        .await;
+    assert_eq!(answer["refused"].as_array().unwrap().len(), 1);
+
+    let get = async |id: &str| world.get(&format!("/v1/grants/devbox/{id}")).await;
+    let shown = get("g_1").await;
+    assert_eq!(shown["refused"], partial["refused"]);
+    assert_eq!(shown["decided_at"], partial["decided_at"]);
+    // A box from before 1.11 does not say.
+    let shown = get("g_2").await;
+    for field in ["refused", "decided_at"] {
+        assert_eq!(shown.get(field), Some(&json!(null)), "{field}");
+    }
+
+    let feed = world.get("/v1/activity?box=devbox").await;
+    let details: Vec<&str> = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| {
+            i["title"]
+                .as_str()
+                .is_some_and(|t| t.ends_with("approved in part"))
+        })
+        .map(|i| i["detail"].as_str().unwrap())
+        .collect();
+    assert_eq!(details.len(), 2, "{feed}");
+    assert!(details.contains(&"refused github:acme/lib#issues=write; no issues"));
+    assert!(
+        details.iter().any(|d| d.ends_with("k3#read and 2 more")),
+        "{details:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_grant_reports_its_scope() {
     let world = World::new().await;
     let mut once = grant("g_1", "strong", "active", "fix-123");

@@ -19,6 +19,7 @@ pub mod hubauth;
 mod json_text;
 mod keys;
 pub mod pairing;
+pub mod partial;
 mod refusal;
 mod request;
 mod roster;
@@ -38,6 +39,7 @@ pub use decision::{
 };
 pub use json_text::JsonText;
 pub use keys::{PublicKey, Signer, b64_decode, b64_encode, device_id, group_fingerprint};
+pub use partial::Partial;
 pub use refusal::Refusal;
 pub use request::{
     Access, Capability, Explanation, Kind, MAX_COMMAND_ARGS, MAX_COMMAND_CHARS, MAX_WHAT_CHARS,

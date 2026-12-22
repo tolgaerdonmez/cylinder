@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use cylinder_approval::partial;
 use cylinder_approval::soft::ed25519_from_seed;
 use cylinder_approval::sync::{
     Audit, AuditRecord, CommandResult, CommandState, DecidedBy, RefusalReport, Resolution,
@@ -253,7 +254,8 @@ impl BoxState {
         self.change(
             grant,
             &json!({
-                "state": "active", "decided_by": by, "device": device, "issued_at": at,
+                "state": "active", "decided_by": by, "device": device, "decided_at": at,
+                "issued_at": at,
                 "last_used_at": at, "idle_expires_at": at + idle.min(max),
                 "max_expires_at": at + max, "scope": scope,
             }),
@@ -269,6 +271,38 @@ impl BoxState {
             "grant.issued",
             grant,
             &json!({ "max_expires_at": at + max }),
+        );
+    }
+
+    /// Leaves `grant` only what was `allowed`, as `cy` does, and tells `more` what was refused.
+    fn leave_out(&mut self, grant: &str, allowed: &[String], more: &mut Value) {
+        let Some(body) = self.grants.get(grant).map(|g| g.body.clone()) else {
+            return;
+        };
+        let name = |c: &Value| c["capability"].as_str().unwrap_or_default().to_owned();
+        let asked = body["capabilities"].as_array().cloned().unwrap_or_default();
+        let (left, refused): (Vec<Value>, Vec<Value>) =
+            asked.into_iter().partition(|c| allowed.contains(&name(c)));
+        if refused.is_empty() {
+            return;
+        }
+        more["refused"] = refused.iter().map(name).collect();
+        let github = refused.iter().any(|c| name(c).starts_with("github:"));
+        let mut repos = body["repos"].as_array().cloned().unwrap_or_default();
+        if github {
+            repos.retain(|r| {
+                let of_repo = format!("github:{}#", r.as_str().unwrap_or_default());
+                left.iter().any(|c| name(c).starts_with(&of_repo))
+            });
+        }
+        let identity = if github {
+            json!("app-bot")
+        } else {
+            body["mode"].clone()
+        };
+        self.change(
+            grant,
+            &json!({ "capabilities": left, "refused": refused, "repos": repos, "mode": identity }),
         );
     }
 
@@ -413,7 +447,7 @@ pub(super) fn grant_body(name: &str, scenario: &Scenario, id: &str, job: &str, a
         "harness": scenario.harness,
         "requester": if scenario.job_asks { "job" } else { "orchestrator" },
         "parent_grant": null, "children": [], "scope": null, "command": null,
-        "decided_by": null, "device": null,
+        "decided_by": null, "decided_at": null, "device": null, "refused": [],
         "capabilities": scenario.capabilities(), "created_at": at, "issued_at": null,
         "last_used_at": null, "idle_expires_at": null, "max_expires_at": null,
         "max_ttl_ms": scenario.max_ttl_h * HOUR_MS,
@@ -450,6 +484,13 @@ pub(super) fn subject(scenario: &Scenario, grant: &str) -> Subject {
         command: None,
         scopes: None,
         once_ttl_ms: None,
+        partial: partial::offer(
+            &scenario
+                .capabilities()
+                .into_iter()
+                .map(|c| c.capability)
+                .collect::<Vec<_>>(),
+        ),
     }
 }
 
@@ -929,13 +970,16 @@ pub(super) fn apply(
             more["max_ttl_ms"] = json!(max);
         }
         more["scope"] = json!(decision.scope());
+        if let Some(allowed) = decision.capabilities() {
+            state.leave_out(&grant, allowed, &mut more);
+        }
         state.issue(&grant, at, &by, device.as_deref(), &more);
     } else {
         more["decided_by"] = json!(by);
         more["device"] = json!(device);
         state.change(
             &grant,
-            &json!({ "state": "denied", "decided_by": by, "device": device }),
+            &json!({ "state": "denied", "decided_by": by, "device": device, "decided_at": at }),
         );
         state.record(at, "grant.denied", &grant, &more);
     }

@@ -166,7 +166,7 @@ In `user` mode (`subject.mode`) a token is not revoked when a grant ends and rea
 "partial": { "required": ["github:acme/lib#metadata=read"] }
 ```
 
-- Present when at least two capabilities can be picked apart. Absent: the box takes all or nothing, and refuses a decision with a list.
+- Present when at least two capabilities can be picked apart **and** the box could issue a part. With `github:` capabilities that needs its App: the box looks when the request is made, and leaves the field out when the App is not installed on one of the repositories, lacks one of the permissions, or GitHub does not answer. Absent: the box takes all or nothing, and refuses a decision with a list; an app shows the capabilities without switches.
 - `required`: capabilities of this request that come along with others. The *resource* of a capability is everything before its `#`. **A required capability is allowed exactly when another, not required capability of the same resource is**, so a repository that is left out leaves its `metadata=read` out too. Today the list holds only `github:<resource>#metadata=read`, which GitHub adds to every token by itself; read the list, do not assume it. It may be empty.
 
 ### 4.2 Decision (made by a device)
@@ -191,7 +191,7 @@ In `user` mode (`subject.mode`) a token is not revoked when a grant ends and rea
   - `max_ttl_ms` shortens the grant's maximum lifetime; at least 300000, at most the request's `subject.max_ttl_ms`.
   - `scope`: `once` or `job` (4.1). The box accepts it only when the request's `subject.scopes` lists it; otherwise the decision is refused (`constraints`) and the request stays pending. No `scope` on a request that offers scopes counts as `once`. With `once`, the grant's maximum lifetime is the smaller of `subject.once_ttl_ms` and `max_ttl_ms`.
   - `capabilities`: what is allowed, as exact strings of `prompt.capabilities[].capability`, in any order. Absent means all of them; a list with all of them means the same. The rest is refused. The decision is refused (`constraints`) and the request stays pending when the request has no `subject.partial`, or the list is empty, names something twice, names something the request does not have, or breaks the rule for `required` (4.1).
-  - A partial approval does not change the tier. **When it leaves out a `github:` capability of a request with `subject.mode` `user`, the grant is issued in `app-bot` mode**, because GitHub cannot narrow the user token: pushes and pull requests then come from the box's App. Say so next to the switches.
+  - A partial approval does not change the tier. **When it leaves out a `github:` capability of a request with `subject.mode` `user`, the grant is issued in `app-bot` mode**, because GitHub cannot narrow the user token: pushes and pull requests then come from the box's App. Say so next to the switches. When the App turns out not to be able to when the grant is issued, the grant is `failed` and the activity (`grant.failed`) says why; the box never uses the user token instead.
 - `note` (optional): at most 200 characters, one line. The requesting agent sees it as `owner says: …`, so the owner can answer "use the reader profile".
 - A box refuses a decision that has a field or constraint it does not know.
 

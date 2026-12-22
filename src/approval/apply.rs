@@ -232,6 +232,7 @@ pub(super) fn decision(app: &App, me: &Me, about: &str, signed: &Signed) -> CyRe
         // The grant was decided or ran out of time since the check.
         Err(e) if e.code == "approval.not_pending" => refuse_as(Refusal::Decided.into()),
         Err(e) if e.code == "approval.expired" => refuse_as(Refusal::Expired.into()),
+        Err(e) if e.code == "approval.constraints" => refuse_as(Refusal::Constraints.into()),
         Err(e) => Err(e),
     }
 }
@@ -255,6 +256,7 @@ fn commit(app: &App, request: &str, grant: &str, accepted: AcceptedDecision) -> 
                 device,
                 max_ttl_ms: decision.max_ttl_ms(),
                 scope: decision.scope(),
+                only: decision.capabilities().map(<[_]>::to_vec),
                 note: decision.note.clone(),
                 audit,
             },

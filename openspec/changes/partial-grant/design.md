@@ -60,7 +60,7 @@ Alternative: name what is refused. Then a list that misses something grants it. 
 
 ### D2: The box offers it in the signed request
 
-`subject.partial` is there when the request has at least two capabilities that can be picked apart. Alternatives: a roster field or the hub's word. As for `subject.scopes`, the app reads it from the bytes it verified.
+`subject.partial` is there when the request has at least two capabilities that can be picked apart and the box could issue a part (D8). Alternatives: a roster field or the hub's word. As for `subject.scopes`, the app reads it from the bytes it verified.
 
 - **Old box:** offers nothing. A list is refused by the hub (`constraints`) and by the box (unknown constraint).
 - **Old hub:** refuses the decision as `invalid`. `features.partial` lets an app see that before.
@@ -92,13 +92,24 @@ An orchestrator's new grant is not held back: what a rule gives it for the askin
 
 The result names `capabilities` (allowed), `refused`, the note and `help` with the call that asks for the same profile again. `cy axi` shows the same. The summary of the grant is rewritten to what was allowed.
 
+### D8: Offered only when the App can give it
+
+A part of the GitHub access is issued with the App's own tokens (D4), so the App has to be installed on the repositories and to have the permissions. In `user` mode nobody notices before that it is not. Alternatives: offer it always and fail at issue (after the owner decided); offer only the other kinds of capabilities (a second rule for apps). Chosen: when a request is made that would offer a choice, the box asks GitHub about each repository and account. If the App cannot mint for all of the request, or GitHub does not answer in eight seconds, the request offers no choice and is approved or denied as a whole. The audit record of the request has the reason (`not_partial`).
+
+What changes between the request and the issue is caught at the issue: the grant is `failed` with `grant.partial.app`, which says why to the agent and in the activity. The user token never stands in.
+
+### D9: An extension carries what the job has there anyway
+
+A child grant with the scope `job` serves its repositories instead of the job's first grant. If the owner refused `contents=write` there and the job could read the code before, a token with only the rest would take that away. So the token of such a child also has what the job's first grant allows on the repository. The record and the texts still show only what was approved.
+
 ## Risks / Trade-offs
 
 - [The work appears under the App's name after a partial approval] → D4; the contract tells apps to say so next to the switches; the result of the grant has the mode.
+- [A request that names several repositories waits for a few GitHub calls before it is stored] → at most eight seconds, and only when there is something to pick and someone has to decide.
 - [An agent cannot finish with what it got] → it is told at once, with the way to ask again.
 - [On a Mac all of this is advisory for programs of the same user] → as everything there (`SECURITY.md`).
 - [Organization capabilities of a token are not limited to repositories] → documented limit; with a partial grant a repository's token does not carry them (D5).
 
 ## Open Questions
 
-None that block. Whether a partial `user` mode grant should rather stay under the owner's name is his call; D4 takes the way that enforces what he picked.
+None.
