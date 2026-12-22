@@ -171,6 +171,10 @@ struct RequestPage: View {
             .buttonStyle(.link).font(.footnote).disabled(decision.request == nil)
     }
     #else
+    /// With the largest text the two buttons would cover half of the screen, and the request would open
+    /// with nothing of it in view. Then they are the end of the page.
+    private var barIsInPage: Bool { typeSize >= .accessibility3 }
+
     private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -190,6 +194,7 @@ struct RequestPage: View {
                     }
                 }
                 .padding(Metrics.pad)
+                if barIsInPage { bar.padding(.horizontal, Metrics.pad).padding(.bottom, Metrics.pad) }
             }
         }
         .scrollPosition($scroll)
@@ -197,11 +202,13 @@ struct RequestPage: View {
         .scrollEdgeEffectStyle(.hard, for: .bottom)
         .plainContent()
         .safeAreaBar(edge: .bottom) {
-            VStack(spacing: 10) {
-                if !typeSize.isAccessibilitySize { notices }
-                bar
+            if !barIsInPage {
+                VStack(spacing: 10) {
+                    if !typeSize.isAccessibilitySize { notices }
+                    bar
+                }
+                .padding(.horizontal, Metrics.pad).padding(.bottom, 6)
             }
-            .padding(.horizontal, Metrics.pad).padding(.bottom, 6)
         }
         .navigationTitle(Self.title(decision.request))
         .navigationBarTitleDisplayMode(.inline)

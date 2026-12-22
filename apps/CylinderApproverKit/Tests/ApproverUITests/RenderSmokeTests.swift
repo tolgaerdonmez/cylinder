@@ -453,6 +453,30 @@ import Testing
         #expect(!over.contains { $0.contains("The first answer counts") })
     }
 
+    /// Asked for at one time and approved ten minutes later: the row never gives the first as the second.
+    @Test func theTimeOfTheApprovalIsNotTheTimeOfTheRequest() throws {
+        let base = fixtures.grants[0]
+        func ago(_ minutes: Double) -> Date { fixtures.now.addingTimeInterval(-minutes * 60) }
+        func grant(startedAt: Date?) -> GrantModel {
+            GrantModel(
+                id: base.id, state: .active, tier: .strong, title: base.title, summary: "", explanation: nil,
+                claimedJob: nil, claimedHarness: nil, requester: .job, profile: nil, repos: [], mode: "user",
+                capabilities: base.capabilities, decidedBy: .device, deviceName: "phone", parent: nil, children: [],
+                createdAt: ago(40), lastUsedAt: nil, idleExpiresAt: nil, maxExpiresAt: nil, ending: nil,
+                reportedAt: ago(1), startedAt: startedAt)
+        }
+        func time(_ minutes: Double) -> String { Wording.moment(ago(minutes), now: fixtures.now) }
+        func row(_ grant: GrantModel, _ resolution: ResolutionModel? = nil) -> String {
+            Screen(GrantRow(grant: grant, resolution: resolution)).spoken.joined()
+        }
+        let resolution = ResolutionModel(
+            state: .approved, decision: .approve, decidedBy: .device, deviceName: "phone", at: ago(30), note: nil)
+        #expect(row(grant(startedAt: ago(20)), resolution).contains("approved on phone \(Wording.atMoment(ago(30), now: fixtures.now))"))
+        #expect(row(grant(startedAt: ago(20))).contains("approved on phone · in use since \(time(20))"))
+        let unused = row(grant(startedAt: nil))
+        #expect(unused.contains("approved on phone") && !unused.contains(time(40)))
+    }
+
     @Test func aGrantShowsWhyTheOrchestratorApproved() throws {
         let grant = given(fixtures.grants[0], id: "g_91ab", by: .orchestrator)
         let signed = try #require(fixtures.earlierRequests.first { $0.content?.grant?.grant == "g_91ab" })
@@ -508,7 +532,8 @@ import Testing
             repos: grant.repos, mode: grant.mode, capabilities: grant.capabilities, decidedBy: by,
             deviceName: grant.deviceName, parent: parent.map { GrantRef(box: grant.id.box, id: $0) }, children: [],
             createdAt: grant.createdAt, lastUsedAt: grant.lastUsedAt, idleExpiresAt: grant.idleExpiresAt,
-            maxExpiresAt: grant.maxExpiresAt, ending: nil, reportedAt: grant.reportedAt)
+            maxExpiresAt: grant.maxExpiresAt, ending: nil, reportedAt: grant.reportedAt,
+            startedAt: grant.startedAt)
     }
 
     /// A job's further grants stand under its first one and say what they are for. None vanishes.

@@ -101,7 +101,7 @@ Built only from the verified signed body, in this order (contract 1.8 allows the
 7. The terms: lifetime and mode, and a shorter lifetime (presets up to the request's maximum; none for one run). For a job's request first how far the approval reaches, and the command.
 8. A one-line note for the agent, sent with an approval or a denial. On the Mac it is next to the buttons.
 
-The actions are in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint. When the request is over, how it ended stands on top and the request stays readable below.
+The actions are in a bar at the bottom; with the three largest text sizes on the iPhone they are the end of the page, because the bar would leave nothing of the request in view. One action further: raw JSON, digest, box key fingerprint. When the request is over, how it ended stands on top and the request stays readable below.
 
 When a running job asks for more (contract 1.9, `subject.scopes`), the owner picks "Only this run", picked at first, or "Until the job ends". The pick is signed as `constraints.scope`; changing it restarts the first second. If "Until the job ends" is the only offer, nothing is picked: the wide choice is never the default. The command the job names stands with it as the agent's words, whole, each argument with visible borders; nobody checks what runs. A hub without `features.scope` gets no scope, and only one run is offered. The picker stands above the lifetime. A request somebody else decided names no pick, because nobody here knows it.
 

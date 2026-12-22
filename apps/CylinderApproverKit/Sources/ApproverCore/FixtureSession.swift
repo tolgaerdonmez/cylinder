@@ -253,7 +253,7 @@ extension GrantModel {
             repos: repos, mode: mode, capabilities: capabilities, decidedBy: decidedBy, deviceName: deviceName,
             parent: parent, children: children, createdAt: createdAt, lastUsedAt: lastUsedAt,
             idleExpiresAt: idleExpiresAt, maxExpiresAt: maxExpiresAt, ending: ending, reportedAt: reportedAt,
-            scope: scope, command: command)
+            scope: scope, command: command, startedAt: startedAt)
     }
 }
 

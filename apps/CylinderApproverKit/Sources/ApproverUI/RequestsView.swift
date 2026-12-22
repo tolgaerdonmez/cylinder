@@ -121,7 +121,9 @@ struct RequestsList: View {
                 let rest = own.dropFirst(Self.mostHoldings) + approved.filter { $0.giver != .owner }
                 ForEach(own.prefix(Self.mostHoldings)) { grant in
                     Button { openRoute(.grant(grant.id)) } label: {
-                        GrantRow(grant: grant, reach: grant.reach(among: grants.grants))
+                        GrantRow(
+                            grant: grant, reach: grant.reach(among: grants.grants),
+                            resolution: grant.request(in: pending.earlier)?.resolution)
                             .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
                     }
                     .buttonStyle(.row)

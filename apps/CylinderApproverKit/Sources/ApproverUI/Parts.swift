@@ -210,6 +210,8 @@ struct FactRow: View {
                 .font(monospaced ? .callout.monospaced() : .body).unhyphenated()
                 .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
                 .textSelection(.enabled)
+                // On the text itself too: seen once cut to one line in the app, not reproduced since.
+                .fixedSize(horizontal: false, vertical: true)
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)

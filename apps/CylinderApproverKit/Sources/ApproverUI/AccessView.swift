@@ -46,7 +46,7 @@ public struct AccessView: View {
                 Button { navigation.push(.grant(grant.id), in: .access) } label: {
                     GrantRow(
                         grant: grant, reach: grant.reach(among: session.grants.grants),
-                        orchestratorReason: grant.request(in: session.pending.earlier)?.resolution.orchestratorReason,
+                        resolution: grant.request(in: session.pending.earlier)?.resolution,
                         showsChevron: true)
                         .padding(.leading, isUnder ? 28 : 0)
                         .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
@@ -82,8 +82,8 @@ struct GrantRow: View {
     let grant: GrantModel
     /// For a grant a running job got: what it was approved for.
     var reach: Text?
-    /// Why an orchestrator approved it, where the request is at hand.
-    var orchestratorReason: AgentText?
+    /// How its request ended, where that is at hand: when it was approved, and why by an orchestrator.
+    var resolution: ResolutionModel?
     var showsChevron = false
 
     private var who: Text {
@@ -114,7 +114,7 @@ struct GrantRow: View {
                     Live { now in
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(who)\(Text(verbatim: approvedAt(now)))").font(.footnote).foregroundStyle(.secondary)
-                            if let orchestratorReason {
+                            if let orchestratorReason = resolution?.orchestratorReason {
                                 Text("Its reason: \(Text.agent(orchestratorReason))").font(.footnote).foregroundStyle(.secondary)
                             }
                             if let ending = grant.ending {
@@ -144,7 +144,10 @@ struct GrantRow: View {
     }
 
     private func approvedAt(_ now: Date) -> String {
-        grant.decidedBy == nil || grant.tier == .auto ? "" : " \(Wording.atMoment(grant.createdAt, now: now))"
+        guard grant.decidedBy != nil, grant.tier != .auto else { return "" }
+        // Never the time of the request: that is not when it was approved.
+        if let resolution { return " \(Wording.atMoment(resolution.at, now: now))" }
+        return grant.startedAt.map { " · in use since \(Wording.moment($0, now: now))" } ?? ""
     }
 }
 
@@ -314,7 +317,11 @@ struct GrantView: View {
         if let decided = Wording.decided("Approved", by: grant.decidedBy, device: grant.deviceName) {
             FactRow("Given", grant.tier == .auto ? "Automatically, by your policy" : decided)
         }
-        FactRow("Since", Wording.moment(grant.createdAt, now: now))
+        FactRow("Asked", Wording.moment(grant.createdAt, now: now))
+        if let resolution = grant.request(in: session.pending.earlier)?.resolution {
+            FactRow("Approved", Wording.moment(resolution.at, now: now))
+        }
+        if let started = grant.startedAt { FactRow("In use since", Wording.moment(started, now: now)) }
         FactRow("Last used", grant.lastUsedAt.map { Wording.ago($0, now: now) } ?? "Not yet")
         if let idle = grant.idleExpiresAt { FactRow("Ends if not used", Wording.moment(idle, now: now)) }
         if let end = grant.maxExpiresAt { FactRow("Ends at the latest", Wording.moment(end, now: now)) }
