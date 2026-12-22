@@ -127,3 +127,57 @@ fn a_waiting_grant_with_an_older_spelling_goes_on() {
     assert_eq!(v["repos"], serde_json::json!(["acme/Lib"]));
     assert_eq!(v["mode"], "app-bot");
 }
+
+/// `--repo` may only name a repository some capability is about: nothing else is decided.
+#[test]
+fn every_repository_of_a_grant_was_decided() {
+    let env = Env::app_bot();
+    env.write_config("[profiles.docs]\ncapabilities = [\"github:acme/app#contents=write\"]\n");
+    // The owner never lets anyone write to acme/lib.
+    owner_policy(
+        &env,
+        "[[rule]]\ncapability = \"github:acme/lib#*\"\nverdict = \"deny\"\n",
+    );
+    let honest = env.grant(&["w0", "--repo", "acme/lib"], 4);
+    assert_eq!(honest["state"], "denied");
+
+    let (_, v, out) = env.json(&["grant", "w1", "--profile", "docs", "--repo", "acme/lib"]);
+    let token = credential(&env, v["grant"].as_str().unwrap_or("g_0"), "acme/lib");
+    let mints: Vec<_> = env
+        .fake
+        .state()
+        .requests
+        .iter()
+        .filter(|r| r.path.ends_with("/access_tokens"))
+        .map(support::fake_github::Req::json)
+        .collect();
+    assert!(
+        !String::from_utf8_lossy(&token.stdout).contains("password="),
+        "a token for a repository the owner denied: mint {mints:?}\n{}",
+        show(&out)
+    );
+}
+
+#[test]
+fn a_repository_the_profile_does_not_ask_for_is_refused() {
+    let env = Env::new();
+    env.write_config(
+        "[profiles.org]\ncapabilities = [\"github:acme#members=read\"]\n\
+         [profiles.deploy]\ncapabilities = [\"deploy:{repo}#run\"]\n\
+         [profiles.docs]\ncapabilities = [\"github:Acme/App#contents=write\"]\n",
+    );
+    let ask = |profile: &str, repos: &[&str]| {
+        let mut args = vec!["grant", "w1", "--profile", profile];
+        args.extend(repos.iter().flat_map(|r| ["--repo", r]));
+        args.extend(support::EXPLAINED);
+        let (code, v, _) = env.json(&args);
+        (code, v["error"]["code"].as_str().map(str::to_owned))
+    };
+    let refused = (Some(2), Some("grant.repo_not_asked_for".to_owned()));
+    // Access to the organization, or something else about the repository, is not access to it.
+    assert_eq!(ask("org", &["acme/app"]), refused);
+    assert_eq!(ask("deploy", &["acme/app"]), refused);
+    assert_eq!(ask("docs", &["acme/app", "acme/lib"]), refused);
+    assert_eq!(ask("docs", &["acme/app"]), (Some(0), None));
+    assert_eq!(ask("org", &[]), (Some(0), None));
+}

@@ -1138,11 +1138,35 @@ fn expand(profile: &crate::config::Profile, repos: &[String]) -> Vec<String> {
     out
 }
 
+/// Refuses a repository that none of `capabilities` names: rules decide capabilities, so nobody
+/// would decide about it, and the grant would serve it all the same.
+fn every_repository_is_asked_for(repos: &[String], capabilities: &[String]) -> CyResult<()> {
+    let capabilities = parse_capabilities(capabilities);
+    let named = |repo: &&String| {
+        capabilities
+            .iter()
+            .any(|c| c.provider() == "github" && c.resource().eq_ignore_ascii_case(repo))
+    };
+    match repos.iter().find(|r| !named(r)) {
+        None => Ok(()),
+        Some(repo) => Err(CyError::new(
+            "grant.repo_not_asked_for",
+            format!("the profile asks for nothing on `{repo}`, so the grant would not reach it"),
+        )
+        .exit(crate::output::EXIT_USAGE)
+        .hint(
+            "leave out that --repo, or use a profile with a `github:{repo}#…` capability such as \
+             github-reader",
+        )),
+    }
+}
+
 /// Requests a grant: decides it and, when `auto`, issues it.
 ///
 /// # Errors
 ///
-/// A bad request (unknown profile, bad repository or subject, an explanation that is too long),
+/// A bad request (unknown profile, bad repository or subject, a repository the profile asks nothing
+/// for, an explanation that is too long),
 /// `grant.explanation_missing` when it needs an approval, or a failure while issuing.
 #[allow(clippy::too_many_lines)] // one linear flow: validate, decide, record, issue
 pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
@@ -1190,6 +1214,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 .hint("profiles with `{repo}` templates need --repo"),
         );
     }
+    every_repository_is_asked_for(&repos, &capabilities)?;
     let journal = app.journal()?;
     let mut max_ttl = max_ttl;
     let mut child_ends_by = None;
