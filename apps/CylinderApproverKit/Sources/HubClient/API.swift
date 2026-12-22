@@ -212,12 +212,13 @@ public struct HubInfo: Codable, Hashable, Sendable {
     public let protocols: [String]
     public let approval: [String]
     public let hubId: String
-    public let ownerKeyFingerprint: String
+    /// `nil` for a hub that has no roster yet, so nobody can be paired with it.
+    public let ownerKeyFingerprint: String?
     public let timeMs: UnixMs
     public let features: Features
     public let limits: Limits
     public init(
-        protocols: [String], approval: [String], hubId: String, ownerKeyFingerprint: String, timeMs: UnixMs,
+        protocols: [String], approval: [String], hubId: String, ownerKeyFingerprint: String?, timeMs: UnixMs,
         features: Features, limits: Limits
     ) {
         self.protocols = protocols
