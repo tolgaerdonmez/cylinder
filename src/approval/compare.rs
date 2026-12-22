@@ -148,28 +148,24 @@ impl Question {
     }
 
     /// `count` sets of words with the device's at `place`. No word is in two of them, so one look
-    /// at any word tells them apart.
+    /// at any word tells them apart. Within a set a word may come twice, as it may in a device's,
+    /// else a set with such a word would show that it is the right one.
     fn sets(&self, count: usize, place: usize) -> CyResult<Vec<Words>> {
         let list: Vec<&'static str> = word_list().collect();
-        let mut used: Vec<&str> = self.right.to_vec();
-        let mut sets = Vec::with_capacity(count);
-        for i in 0..count {
-            if i == place {
-                sets.push(self.right);
-                continue;
-            }
+        let mut sets = vec![self.right];
+        while sets.len() < count {
             let mut words = [""; 6];
             for word in &mut words {
                 *word = loop {
                     let candidate = list[random(list.len())?];
-                    if !used.contains(&candidate) {
+                    if !sets.iter().flatten().any(|used| *used == candidate) {
                         break candidate;
                     }
                 };
-                used.push(*word);
             }
             sets.push(words);
         }
+        sets.swap(0, place);
         Ok(sets)
     }
 }
@@ -216,13 +212,22 @@ mod tests {
             let sets: Vec<Vec<&str>> = asked.iter().map(|t| words(t)).collect();
             let place = sets.iter().position(|s| *s == RIGHT).unwrap();
             places.insert(place);
-            let all: BTreeSet<&str> = sets.iter().flatten().copied().collect();
-            assert_eq!(all.len(), 18, "no word is in two sets: {sets:?}");
+            for (i, set) in sets.iter().enumerate() {
+                let others = sets[i + 1..].iter().flatten();
+                assert!(others.clone().all(|w| !set.contains(w)), "{sets:?}");
+            }
             for text in &asked {
                 assert!(text.contains("wrong on purpose"), "{text}");
             }
         }
         assert_eq!(places, BTreeSet::from([1, 2]));
+    }
+
+    #[test]
+    fn a_word_that_comes_twice_gives_nothing_away() {
+        let twice = |set: &Words| set.iter().collect::<BTreeSet<_>>().len() < 6;
+        let found = (0..2000).any(|_| question().sets(3, 0).unwrap()[1..].iter().any(twice));
+        assert!(found, "wrong sets repeat a word as often as a device's do");
     }
 
     #[test]

@@ -308,6 +308,7 @@ If the words on the device never came up, another program opened your link: find
 Take the words only from the device's own screen, never from a terminal, a chat or an agent.
 
 When your owner key is behind a passphrase, `cy` shows four lines in the terminal instead, and asks for the passphrase after you choose the right one.
+It does so with `--passphrase-file` too. A script that pairs a test device sets `CYLINDER_NO_TTY=1`; then nobody compares the words.
 Whoever holds a paired device can approve for every box on the roster, so decline a prompt you did not start.
 
 `--tiers word` limits a device to `word` requests.
