@@ -89,10 +89,16 @@ extension ApprovalRequest: SignedBody {
 
         if isKnown {
             let grant = try fields.fields("subject")
-            subject = GrantSubject(
+            let known = GrantSubject(
                 grant: try grant.string("grant"), profile: try grant.optionalString("profile"),
                 repos: try grant.strings("repos"), mode: try grant.string("mode"),
-                idleTtlMs: try grant.integer("idle_ttl_ms"), maxTtlMs: try grant.integer("max_ttl_ms"))
+                idleTtlMs: try grant.integer("idle_ttl_ms"), maxTtlMs: try grant.integer("max_ttl_ms"),
+                command: grant.optional("command") == nil ? nil : try grant.strings("command"),
+                scopes: grant.optional("scopes") == nil
+                    ? nil : try grant.strings("scopes").map(GrantScope.init(rawValue:)),
+                onceTtlMs: grant.optional("once_ttl_ms") == nil ? nil : try grant.integer("once_ttl_ms"))
+            try known.check(isFromJob: requester.parentGrant != nil)
+            subject = known
         } else {
             subject = nil
         }
@@ -137,6 +143,27 @@ extension ApprovalRequest: SignedBody {
         guard createdAt.rawValue >= 0, expiresAt > createdAt else {
             throw .malformed("`expires_at` is not after `created_at`")
         }
+    }
+}
+
+extension GrantSubject {
+    static let mostArguments = 32
+    static let longestCommand = 2000
+
+    /// The limits of contract 1.9. That every argument is one plain line is checked before, for all
+    /// texts of the body.
+    fileprivate func check(isFromJob: Bool) throws(Refusal) {
+        if let command {
+            guard let program = command.first, !program.isBlank else { throw .malformed("`command` names no program") }
+            guard command.count <= Self.mostArguments,
+                command.reduce(0, { $0 + $1.unicodeScalars.count }) <= Self.longestCommand
+            else { throw .malformed("`command` is too long") }
+        }
+        guard (scopes == nil) == (onceTtlMs == nil) else {
+            throw .malformed("`scopes` and `once_ttl_ms` go together")
+        }
+        guard onceTtlMs.map({ $0 > 0 }) ?? true else { throw .malformed("`once_ttl_ms` is not positive") }
+        guard scopes == nil || isFromJob else { throw .malformed("`scopes` without a `parent_grant`") }
     }
 }
 
@@ -211,10 +238,10 @@ extension Decision: SignedBody {
         let isConstrained = fields.optional("constraints") != nil
         if isConstrained {
             let limits = try fields.fields("constraints")
-            try limits.refuseUnknown(besides: ["max_ttl_ms"])
-            if limits.optional("max_ttl_ms") != nil {
-                constraints = DecisionConstraints(maxTtlMs: try limits.integer("max_ttl_ms"))
-            }
+            try limits.refuseUnknown(besides: ["max_ttl_ms", "scope"])
+            constraints = DecisionConstraints(
+                maxTtlMs: limits.optional("max_ttl_ms") == nil ? nil : try limits.integer("max_ttl_ms"),
+                scope: limits.optional("scope") == nil ? nil : try limits.code("scope", [.once, .job]))
         }
         self.init(
             request: try fields.string("request"),

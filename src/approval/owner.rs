@@ -16,8 +16,8 @@ use cylinder_approval::pairing::{
 };
 use cylinder_approval::sync::MAX_WAIT_SECONDS;
 use cylinder_approval::{
-    Body as _, BoxKind, Decision, Device, Hub, OWNER_DEVICE, Platform, Presence, PublicKey, Roster,
-    RosterBox, Signed, Tier, Verb, Verified, b64_encode,
+    Body as _, BoxKind, Constraints, Decision, Device, Hub, OWNER_DEVICE, Platform, Presence,
+    PublicKey, Roster, RosterBox, Scope, Signed, Tier, Verb, Verified, b64_encode,
 };
 use cylinder_core::Cause;
 use ed25519_dalek::SigningKey;
@@ -218,7 +218,8 @@ pub struct InitOptions {
 }
 
 /// `cy approvals init`: writes roster version 1 (this box, no devices, the hub), or the next
-/// version with another hub address when there is a roster already.
+/// version with another hub address when there is a roster already. After [`turn_off`] the first
+/// roster goes on from the last version.
 ///
 /// # Errors
 ///
@@ -266,7 +267,7 @@ pub fn init(app: &App, owner: &dyn OwnerKey, options: &InitOptions) -> CyResult<
     let box_key = store::ensure_key(app)?;
     let roster = Roster {
         v: cylinder_approval::VERSION,
-        version: 1,
+        version: store::first_version(app)?,
         issued_at: app.clock.now_ms(),
         owner_key: public.clone(),
         hub,
@@ -281,6 +282,167 @@ pub fn init(app: &App, owner: &dyn OwnerKey, options: &InitOptions) -> CyResult<
     let signed = Signed::seal(&roster, &key).map_err(refusal_error)?;
     store::store_own_roster(app, &signed, Some(&public), local)?;
     Ok(signed)
+}
+
+/// How to turn approvals off.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OffOptions {
+    /// Go on although devices are paired: they can approve nothing any more.
+    pub remove_devices: bool,
+    /// Go on although the hub cannot tell the other boxes that the devices are gone.
+    pub without_hub: bool,
+}
+
+/// What [`turn_off`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TurnedOff {
+    /// The last roster version.
+    pub roster_version: u64,
+    /// The devices that lost access.
+    pub devices: Vec<String>,
+    /// The other boxes on the roster: they hold one of their own.
+    pub boxes: Vec<String>,
+    /// How many requests were open; their grants stay pending.
+    pub open_requests: usize,
+    /// Why the hub did not get the last roster; `None` when it has it.
+    pub hub_error: Option<String>,
+}
+
+/// `cy approvals off`: signs a last roster without devices and hands it to the hub, so that the
+/// other boxes hear of it too, then withdraws the open requests and removes the roster and the
+/// approval key. Pending grants and the audit log stay. `None` when approvals are off already.
+///
+/// # Errors
+///
+/// A job, no owner key, `approval.devices_paired`, the owner did not confirm, or
+/// `approval.hub` when other boxes could not be told: the devices are gone from the roster then,
+/// and approvals stay on until this is run again.
+pub async fn turn_off(
+    app: &App,
+    owner: &dyn OwnerKey,
+    hub: &dyn Carrier,
+    options: OffOptions,
+) -> CyResult<Option<TurnedOff>> {
+    if crate::grant::requester_from_env().0 == crate::kernel::Requester::Job {
+        return Err(CyError::new(
+            "approval.job",
+            "a job cannot turn approvals off",
+        ));
+    }
+    let Some(me) = Me::load(app)? else {
+        return Ok(None);
+    };
+    let held = own_roster(app, &owner.public()?)?;
+    let names: Vec<String> = held
+        .devices
+        .iter()
+        .map(|d| quoted(&clean(&d.name)))
+        .collect();
+    if !names.is_empty() && !options.remove_devices {
+        return Err(CyError::new(
+            "approval.devices_paired",
+            format!("these devices can still approve: {}", names.join(", ")),
+        )
+        .hint(
+            "run it again with --remove-devices; they lose access and have to be paired again \
+             after another `cy approvals init`",
+        ));
+    }
+    let mut reason = "turn off remote approvals on this box".to_owned();
+    if !names.is_empty() {
+        let _ = write!(reason, "; these devices lose access: {}", names.join(", "));
+    }
+    let key = owner.confirm(&reason)?;
+
+    let version = remove_all_devices(app, &key, &held)?;
+    let boxes: Vec<String> = held
+        .boxes
+        .iter()
+        .filter(|b| b.key != me.public())
+        .map(|b| b.name.clone())
+        .collect();
+    let mut hub_error = None;
+    if store::read_meta(app, store::UNPUBLISHED)?.is_some() {
+        hub_error = sync::publish(app, hub, TOTAL)
+            .await?
+            .err()
+            .map(|e| e.to_string());
+    }
+    if let Some(why) = &hub_error
+        && !boxes.is_empty()
+        && !options.without_hub
+    {
+        return Err(CyError::new(
+            "approval.hub",
+            format!(
+                "approvals are still on: no device can approve here any more, but the hub could \
+                 not be told ({why}), so these boxes still take their approvals: {}",
+                boxes.join(", ")
+            ),
+        )
+        .hint(
+            "start the hub and run it again, or pass --without-hub and turn approvals off on each \
+             of these boxes yourself",
+        ));
+    }
+    let now = app.clock.now_ms();
+    let open_requests = app.journal()?.store().write(|tx| {
+        store::create_tables(tx)?;
+        store::withdraw_requests(tx, now)
+    })?;
+    if hub_error.is_none() {
+        // So that the hub does not list them any longer. Nothing depends on it.
+        sync::retry_hub(app)?;
+        let told = sync::sync_with(app, hub, None).await?;
+        hub_error = told.hub_error;
+    }
+
+    let _lock = store::lock(app)?;
+    let done = TurnedOff {
+        roster_version: version,
+        devices: held.devices.iter().map(|d| clean(&d.name)).collect(),
+        boxes,
+        open_requests,
+        hub_error,
+    };
+    let data = serde_json::to_value(&done).map_err(CyError::internal)?;
+    if store::remove_roster(app, version, &data)? {
+        Ok(Some(done))
+    } else {
+        Err(changed())
+    }
+}
+
+/// Signs the roster after `held` without any device, unless it lists none. Returns the version
+/// held then.
+fn remove_all_devices(app: &App, key: &SigningKey, held: &Roster) -> CyResult<u64> {
+    if held.devices.is_empty() {
+        return Ok(held.version);
+    }
+    let last = sign_next(app, key, |now| {
+        // A device paired meanwhile is not one the owner was asked about.
+        if now.version != held.version {
+            return Err(changed());
+        }
+        next(app, now, |r| r.devices.clear())
+    })?;
+    for device in &held.devices {
+        audit(
+            app,
+            "approval.device.removed",
+            &device.id,
+            &json!({ "device": device.id, "name": device.name, "roster_version": last.version }),
+        )?;
+    }
+    Ok(last.version)
+}
+
+fn changed() -> CyError {
+    CyError::new(
+        "approval.changed",
+        "the roster was changed meanwhile, so approvals are still on",
+    )
+    .hint("look at `cy approvals status` and run it again")
 }
 
 /// The kind of box this program runs on.
@@ -788,6 +950,7 @@ pub fn decide(
     key: &SigningKey,
     request: &str,
     verb: Verb,
+    scope: Option<Scope>,
     note: Option<&str>,
 ) -> CyResult<()> {
     let me = Me::load(app)?.ok_or_else(off)?;
@@ -797,6 +960,8 @@ pub fn decide(
         .read(|conn| Ok(store::request(conn, request)?))?
         .ok_or_else(|| CyError::new("approval.no_request", "this box has no such request"))?;
     let stored = row.open(&me.public()).map_err(refusal_error)?;
+    // A request from before there were scopes offers none; without one it is for one run too.
+    let scope = scope.filter(|s| *s != Scope::Once || stored.subject.offers(*s));
     let decision = Decision {
         v: cylinder_approval::VERSION,
         request: stored.id.clone(),
@@ -805,7 +970,10 @@ pub fn decide(
         decision: verb,
         device: OWNER_DEVICE.to_owned(),
         decided_at: app.clock.now_ms(),
-        constraints: None,
+        constraints: scope.map(|scope| Constraints {
+            max_ttl_ms: None,
+            scope: Some(scope),
+        }),
         note: note.map(clean).filter(|n| !n.is_empty()),
     };
     let signed = Signed::seal(&decision, key).map_err(refusal_error)?;

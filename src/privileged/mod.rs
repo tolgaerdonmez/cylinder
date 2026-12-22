@@ -166,7 +166,7 @@ pub fn default_command() -> Vec<String> {
 ///
 /// ```toml
 /// [priv]
-/// orchestrators = ["ada"]          # may grant, run, end, approve with a quote and panic
+/// orchestrators = ["ada"]          # may grant, run, end, decide `word` grants and panic
 /// path = "/run/current-system/sw/bin" # PATH of sops and git under cy-priv
 /// worker = "cylinder-worker"       # jobs run as this user; never an orchestrator
 /// worker_path = "/run/wrappers/bin:/run/current-system/sw/bin" # PATH of jobs, after bin/

@@ -40,6 +40,9 @@ pub(super) const OWNER_KEY: &str = "approval.owner_key";
 pub(super) const HUB_LOCAL: &str = "approval.hub_local";
 /// `app_meta`: the version of a roster signed here that the hub does not have yet.
 pub(super) const UNPUBLISHED: &str = "approval.roster_unpublished";
+/// `app_meta`: the newest roster version this box held. It outlives the roster: the first roster
+/// after `cy approvals off` goes on from it, because hubs, devices and boxes take only newer ones.
+pub(super) const LAST_VERSION: &str = "approval.last_roster_version";
 
 const TABLES: &str = r"
 CREATE TABLE IF NOT EXISTS approval_requests (
@@ -268,6 +271,7 @@ fn write_roster(tx: &Tx<'_>, app: &App, roster: &Verified<Roster>) -> cylinder_c
             "hub": roster.hub.urls,
         }),
     )?;
+    set_meta(tx, LAST_VERSION, Some(&roster.version.to_string()))?;
     let text = serde_json::to_vec(roster.signed()).map_err(super::failed)?;
     fsutil::write_atomic(&app.state_dir.join(ROSTER_FILE), &text, 0o600).map_err(super::failed)
 }
@@ -316,6 +320,9 @@ pub(super) fn store_own_roster(
     app.journal()?.store().write(|tx| {
         if let Some(owner) = owner {
             set_meta(tx, OWNER_KEY, Some(&owner.to_string()))?;
+            // Left over from before, when the files were removed by hand.
+            create_tables(tx)?;
+            retire_requests(tx, app.clock.now_ms())?;
         }
         if let Some(url) = hub_local {
             set_meta(tx, HUB_LOCAL, Some(url))?;
@@ -324,6 +331,71 @@ pub(super) fn store_own_roster(
         write_roster(tx, app, roster)
     })?;
     Ok(())
+}
+
+/// The version the first roster of this box gets: 1, or one more than the last one it held.
+pub(super) fn first_version(app: &App) -> CyResult<u64> {
+    let last = read_meta(app, LAST_VERSION)?.and_then(|v| v.parse::<u64>().ok());
+    last.unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| CyError::internal("the roster version is exhausted"))
+}
+
+/// Withdraws the open requests; their grants stay pending. Returns how many there were.
+pub(super) fn withdraw_requests(tx: &Tx<'_>, now: i64) -> cylinder_core::Result<usize> {
+    Ok(tx.conn().execute(
+        "UPDATE approval_requests SET state = 'withdrawn', decided_by = 'system', decided_at = ?1,
+                                      resolution_sent = 0
+         WHERE state = 'pending'",
+        [now],
+    )?)
+}
+
+/// Withdraws the open requests before the approval key goes: nobody can check them after that. The
+/// ones the hub never got are not offered to it any more.
+fn retire_requests(tx: &Tx<'_>, now: i64) -> cylinder_core::Result<()> {
+    withdraw_requests(tx, now)?;
+    tx.conn().execute(
+        "UPDATE approval_requests SET hub_refusal = 'signed with an earlier approval key',
+                                      retry_at = NULL, resolution_sent = 1
+         WHERE sent = 0",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Turns approvals off on this box: removes the roster and the approval key and records `data`.
+/// `false` when another roster than `version` is held now. The caller holds [`lock`].
+pub(super) fn remove_roster(app: &App, version: u64, data: &serde_json::Value) -> CyResult<bool> {
+    if roster(app)?.is_none_or(|held| held.version != version) {
+        return Ok(false);
+    }
+    let now = app.clock.now_ms();
+    app.journal()?.store().write(|tx| {
+        create_tables(tx)?;
+        retire_requests(tx, now)?;
+        for key in [OWNER_KEY, HUB_LOCAL, UNPUBLISHED, HUB_DOWN_UNTIL] {
+            set_meta(tx, key, None)?;
+        }
+        set_meta(tx, LAST_VERSION, Some(&version.to_string()))?;
+        tx.audit(
+            &Cause::new(PLUGIN),
+            "approval.off",
+            &version.to_string(),
+            data,
+        )?;
+        // The roster first: without it approvals are off, whatever happens to the key.
+        for path in [app.state_dir.join(ROSTER_FILE), key_path(app)] {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(super::failed(format!("{}: {e}", path.display())));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    })?;
+    Ok(true)
 }
 
 /// Marks the held roster for publishing, on the machine that signs rosters: a hub that knows none

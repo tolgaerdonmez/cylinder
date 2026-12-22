@@ -42,6 +42,7 @@ Terminal 2, the device, with `T` set to the same folder and the link that `pair`
 cy-hub dev device --dir $T/device pair 'cylinder-approver://pair?…'
 cy-hub dev device --dir $T/device requests
 cy-hub dev device --dir $T/device approve --note "ok for today" --minutes 60
+cy-hub dev device --dir $T/device approve --scope job            # what a job asked for: `once` or `job`; `once` without it
 cy-hub dev device --dir $T/device deny --note "use the reader profile"
 cy-hub dev device --dir $T/device grants
 cy-hub dev device --dir $T/device end devbox g_…
@@ -61,7 +62,8 @@ For a phone or a simulator that reaches the hub under another address, start wit
 |---|---|
 | a request; `scenarios` lists the made-up ones | `request --scenario cluster-admin` |
 | a request with your own words, or a short deadline | `request --what "…" --why "…" --seconds 60` |
-| someone was faster (`already_decided`) | `decide approved --by quote`, `decide denied --by owner-key`, `decide withdrawn` |
+| a job asks for more and names a command | `request --parent g_… -- git push origin fix`, with an active grant from `status` |
+| someone was faster (`already_decided`) | `decide approved --by orchestrator`, `decide denied --by owner-key`, `decide withdrawn` |
 | `submitted`, and a command that stays `queued` | stop `run`, decide on the device, start `run` again |
 | the box refuses a decision (`last_refusal`) | `run --refuse` |
 | many automatic grants in one rollup | `grant --count 200` |

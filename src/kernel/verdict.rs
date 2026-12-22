@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 pub enum Verdict {
     /// The orchestrator grants it; nobody is asked.
     Auto,
-    /// The orchestrator grants it after the owner says yes in chat (quote recorded).
+    /// The orchestrator's level: it decides in its own name, with a reason that is recorded.
+    /// The owner may decide first.
     Word,
-    /// Needs an owner factor the orchestrator cannot produce.
+    /// Only the owner: needs a factor the orchestrator cannot produce.
     Strong,
     /// Never granted.
     Deny,

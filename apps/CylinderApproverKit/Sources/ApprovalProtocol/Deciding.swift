@@ -6,7 +6,10 @@ enum DecisionImplementation {
         _ checked: CheckedRequest, device: String, at time: UnixMs, constraints: DecisionConstraints?, note: String?
     ) throws(DecisionRefusal) -> Decision {
         guard checked.isApprovable, let request = checked.request else { throw .notApprovable }
-        if let constraints, !constraints.fit(request) { throw .maxTtlOutOfRange }
+        if let constraints {
+            guard constraints.fitScope(request) else { throw .scopeNotOffered }
+            guard constraints.fit(request) else { throw .maxTtlOutOfRange }
+        }
         return Decision(
             request: request.id, requestDigest: checked.digest, box: request.box, decision: .approve, device: device,
             decidedAt: time, constraints: constraints, note: try checkedNote(note))
@@ -30,9 +33,13 @@ enum DecisionImplementation {
 }
 
 extension DecisionConstraints {
-    /// They may only shorten what was asked for.
+    /// They may only shorten what was asked for, and name only a scope that was offered.
     func fit(_ request: ApprovalRequest) -> Bool {
         guard let subject = request.subject else { return false }
-        return maxTtlMs >= Self.shortestMaxTtlMs && maxTtlMs <= subject.maxTtlMs
+        return maxTtlMs.map { $0 >= Self.shortestMaxTtlMs && $0 <= subject.maxTtlMs } ?? true && fitScope(request)
+    }
+
+    fileprivate func fitScope(_ request: ApprovalRequest) -> Bool {
+        scope.map { request.subject?.offers($0) ?? false } ?? true
     }
 }

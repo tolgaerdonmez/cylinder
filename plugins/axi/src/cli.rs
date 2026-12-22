@@ -255,7 +255,9 @@ pub fn tilde(path: &str, env: &Vars) -> String {
     }
 }
 
-const COMMANDS: [&str; 6] = ["grants", "grant", "whoami", "secrets", "doctor", "setup"];
+const COMMANDS: [&str; 7] = [
+    "grants", "grant", "request", "whoami", "secrets", "doctor", "setup",
+];
 
 fn render(value: &Node) -> String {
     format!("{}\n", toon::encode(value))
@@ -288,7 +290,9 @@ fn dispatch(args: &[String], ctx: &Ctx) -> Result<Output> {
         return Err(usage("", format!("unknown command: {command}")));
     }
     let rest = args.get(1..).unwrap_or_default();
-    if rest.iter().any(|a| a == "--help" || a == "-h") {
+    // What follows `--` is the command a job names, with flags of its own.
+    let mut own = rest.iter().take_while(|a| *a != "--");
+    if own.any(|a| a == "--help" || a == "-h") {
         return Ok(Output::Text(text::help(command).unwrap_or_default()));
     }
     let out = match command {
@@ -306,6 +310,7 @@ fn dispatch(args: &[String], ctx: &Ctx) -> Result<Output> {
         }
         "grants" => commands::grants(ctx, rest)?,
         "grant" => commands::grant(ctx, rest)?,
+        "request" => commands::request(ctx, rest)?,
         "whoami" => commands::whoami(ctx, rest)?,
         "secrets" => commands::secrets(ctx, rest)?,
         "doctor" => commands::doctor(ctx, rest)?,

@@ -13,6 +13,7 @@
 //! max_ttl = "7d"
 //! pending_ttl = "1h"
 //! approved_ttl = "1h"
+//! once_ttl = "1h"
 //!
 //! [profiles.worker]
 //! capabilities = ["github:{repo}#contents=write", "github:{repo}#pull-requests=write"]
@@ -81,6 +82,8 @@ pub struct GrantsConfig {
     pub pending_ttl: Option<String>,
     /// How long an approved grant can be issued (default `1h`).
     pub approved_ttl: Option<String>,
+    /// The longest life of a grant for one run (default `1h`).
+    pub once_ttl: Option<String>,
 }
 
 /// A grant profile: capability templates (`{repo}` expands to each requested repository).
@@ -300,6 +303,15 @@ impl Config {
             HOUR,
             "grants.approved_ttl",
         )
+    }
+
+    /// `[grants] once_ttl` in milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// An unparsable duration.
+    pub fn once_ttl(&self) -> Result<i64, CyError> {
+        Self::duration(self.grants.once_ttl.as_ref(), HOUR, "grants.once_ttl")
     }
 
     /// The developer identity: `[identity]`, else git's global `user.name`/`user.email` (never

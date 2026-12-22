@@ -61,6 +61,16 @@ extension FakeHub {
         case .decidedElsewhere, .submittedThenRefused:
             pend(.docsTypo, expiresIn: 41)
             pend(.parserFix, expiresIn: 52)
+        case .jobAsks, .jobAsksOldHub:
+            pend(.trickyCommand, expiresIn: 27)
+            pend(.jobAnyRun, expiresIn: 41)
+            pend(.jobPush, expiresIn: 52)
+        case .orchestratorFirst:
+            pend(.parserFix, expiresIn: 52)
+            pend(.docsTypo, expiresIn: 41)
+            let soon = SampleRequest.readPulls.request(now: now, expiresIn: .seconds(1800), age: .seconds(30))
+            hold(soon)
+            later.append((now + .seconds(10), .orchestratorDecides(request: soon.id)))
         case .busyDay:
             pend(.renameBranch, expiresIn: 58)
             pend(.docsTypo, expiresIn: 41)
@@ -195,7 +205,7 @@ extension FakeHub {
                 box: "harbor", id: "g_12cc", tier: .word, title: "k8s-reader",
                 explanation: Explanation(
                     what: "Watch the staging rollout", why: "You wanted to know when version 2.4.1 runs everywhere."),
-                job: "rollout-watch", profile: "k8s-reader", requester: .orchestrator, decidedBy: .quote,
+                job: "rollout-watch", profile: "k8s-reader", requester: .orchestrator, decidedBy: .orchestrator,
                 capabilities: [
                     RequestedCapability(
                         capability: "k8s:staging#view",
@@ -266,7 +276,7 @@ extension FakeHub {
                     decidedBy: by, job: job, profile: profile, requester: role, title: title, detail: detail))
         }
         story(1.4, .notable, "grant.denied", "npm-publisher on acme/lib denied", detail: "by policy: only the release job may publish", tier: .deny, by: .policy, job: "changelog-3", profile: "npm-publisher", role: .job)
-        story(2.5, .notable, box: "harbor", "grant.approved", "k8s-reader approved", detail: "\"yes, watch the rollout\"", tier: .word, by: .quote, job: "rollout-watch", profile: "k8s-reader", role: .orchestrator)
+        story(2.5, .notable, box: "harbor", "grant.approved", "k8s-reader approved", detail: "It only reads, and you asked for the rollout report.", tier: .word, by: .orchestrator, job: "rollout-watch", profile: "k8s-reader", role: .orchestrator)
         story(7.2, .notable, "grant.failed", "github-worker on acme/ops failed", detail: "GitHub answered 502 three times", tier: .auto, by: .policy, job: "dependency-check-2", profile: "github-worker", role: .job)
         story(27, .attention, box: "mac", "approval.waiting", "ssh-keys.register waits for the owner", detail: "at a terminal on mac")
         story(28, .attention, box: "mac", "grant.ended", "deploy ended", detail: "by the owner at a terminal", tier: .strong, by: .ownerKey, job: "release-2.4.0", profile: "deploy", role: .orchestrator)

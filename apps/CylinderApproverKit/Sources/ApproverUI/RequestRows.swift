@@ -47,6 +47,9 @@ struct RequestRow: View {
             Text.agent(content.explanation.why)
                 .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             FactLine(request: request, content: content, font: .footnote, isOverview: true).padding(.top, 2)
+            if request.scopes != nil {
+                Text("A running job asks for more").font(.footnote).foregroundStyle(.secondary)
+            }
             if !request.isSupported {
                 Text("Update the app to decide this").font(.footnote.weight(.medium)).foregroundStyle(Tone.caution)
             } else if case .elsewhere(let devices) = request.decidability {
@@ -94,6 +97,7 @@ struct RequestRow: View {
         return "\(request.isDangerous ? "Strong request" : "Request"). \(name), on \(request.box), "
             + "writes: \(content.explanation.what.spoken). \(content.explanation.why.spoken). "
             + "cylinder says: \(Wording.tier(content.tier)), \(Wording.facts(content))."
+            + (request.scopes == nil ? "" : " A running job asks for more.")
     }
 }
 
@@ -126,6 +130,10 @@ struct EarlierRow: View {
                 Text(verbatim: Wording.earlier(request.resolution))
                     .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let reason = request.resolution.orchestratorReason {
+                    Text.agent(reason).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.vertical, 10).padding(.horizontal, Metrics.pad)

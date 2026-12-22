@@ -90,12 +90,42 @@ enum Wording {
             ? "Ends \(span(idle)) after last use, \(span(end)) at most" : "Ends after \(span(end))"
     }
 
+    /// Of a job's request. Nothing picked: both, so that nothing looks decided.
+    static func lifetime(_ offer: ScopeOffer, _ scope: GrantScope?, shortenedTo shorter: Duration?) -> String {
+        let once = "when it exits, after \(span(offer.onceLimit)) at most"
+        let job = "with the job, after \(span(shorter ?? offer.jobLimit)) at most"
+        switch scope {
+        case .once?: return "Ends \(once)"
+        case .job?: return "Ends \(job)"
+        default:
+            let ends = [(GrantScope.once, once), (.job, job)].filter { offer.choices.contains($0.0) }.map(\.1)
+            return "Ends " + ends.joined(separator: "; or ")
+        }
+    }
+
     // MARK: Codes
+
+    static func scope(_ scope: GrantScope) -> String {
+        switch scope {
+        case .once: "Only this run"
+        case .job: "Until the job ends"
+        default: scope.rawValue
+        }
+    }
+
+    /// What cylinder does not do, in the place where one could think that it does. The limit is named
+    /// only where cylinder holds it.
+    static func unchecked(_ scope: GrantScope?, isEnforced: Bool?) -> String {
+        scope == .once && isEnforced == true
+            ? "cylinder limits this to one run. It does not check which command runs."
+            : "cylinder does not check which command runs."
+    }
 
     static func tier(_ tier: Tier) -> String {
         switch tier {
         case .auto: "automatic"
-        case .word: "your word"
+        // Who may decide it. `strong` is only the owner's.
+        case .word: "you or orchestrator"
         case .strong: "strong"
         case .deny: "denied"
         default: tier.rawValue
@@ -116,13 +146,25 @@ enum Wording {
         switch by {
         case .device?: device.map { "\(verb) on \($0)" } ?? "\(verb) on one of your devices"
         case .ownerKey?, .localPresence?, .localPassphrase?: "\(verb) at a terminal"
-        case .quote?: "\(verb) by your word, passed on by the orchestrator"
+        case .orchestrator?: "\(verb) by your orchestrator"
+        case .quote?: "\(verb) by your orchestrator, quoting you"
         case .policy?: "\(verb) by your policy"
         case .requester?: "\(verb) by the agent"
         case .system?: "\(verb) by cylinder"
         case let other?: "\(verb) by \(other.rawValue)"
         case nil: nil
         }
+    }
+
+    /// How many grants there are and who gave them. What the orchestrator approved is not the owner's.
+    static func holdings(_ approved: [GrantModel], automatic: Int) -> String {
+        func count(_ giver: GrantModel.Giver) -> Int { approved.filter { $0.giver == giver }.count }
+        let (yours, orchestrators, others) = (count(.owner), count(.orchestrator), count(.other))
+        var parts = yours > 0 || approved.isEmpty ? ["\(yours) you approved"] : []
+        if orchestrators > 0 { parts.append("\(orchestrators) your orchestrator approved") }
+        if others > 0 { parts.append("\(others) approved otherwise") }
+        if automatic > 0 || approved.isEmpty { parts.append("\(automatic) automatic") }
+        return parts.joined(separator: " · ")
     }
 
     static func earlier(_ resolution: ResolutionModel) -> String {
@@ -327,9 +369,10 @@ enum Wording {
                     "“Send again” sends the same answer. It does not ask you again.",
                 ])
         case .decidedHere(let receipt):
+            let reach = receipt.scope == .once ? " for one run" : receipt.scope == .job ? " until the job ends" : ""
             return receipt.decision == .approve
                 ? Message(
-                    look: .good, symbol: "checkmark.circle.fill", title: "Approved",
+                    look: .good, symbol: "checkmark.circle.fill", title: "Approved\(reach)",
                     lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now))."])
                 : Message(
                     look: .neutral, symbol: "xmark.circle.fill", title: "Denied",
@@ -343,15 +386,21 @@ enum Wording {
                 ])
         case .decidedElsewhere(let resolution, let dropped):
             let verb = resolution.decision == .deny ? "Denied" : "Approved"
+            let sent = dropped ? "Your answer came later and did not count." : "Nothing was sent from this device."
+            let symbol = resolution.decision == .deny ? "xmark.circle" : "checkmark.circle"
+            if resolution.decidedBy == .orchestrator {
+                let at = atMoment(resolution.at, now: now)
+                return Message(
+                    look: .neutral, symbol: symbol, title: "Your orchestrator \(verb.lowercased()) this",
+                    lines: ["It did so \(at), in its own name. \(sent)"])
+            }
             var lines = [
                 (decided(verb, by: resolution.decidedBy, device: resolution.deviceName) ?? verb) + " "
                     + atMoment(resolution.at, now: now) + "."
             ]
             if let note = resolution.note { lines.append("Note: “\(note)”") }
-            lines.append(dropped ? "Your answer came later and did not count." : "Nothing was sent from this device.")
-            return Message(
-                look: .neutral, symbol: resolution.decision == .deny ? "xmark.circle" : "checkmark.circle",
-                title: "Already decided", lines: lines)
+            lines.append(sent)
+            return Message(look: .neutral, symbol: symbol, title: "Already decided", lines: lines)
         case .refusedByBox(let refusal):
             return Message(
                 look: .danger, symbol: "xmark.octagon", title: "\(box) refused your answer",
@@ -524,6 +573,18 @@ extension RequestContent {
 }
 
 extension GrantModel {
+    enum Giver { case owner, orchestrator, other }
+
+    /// Who approved it. Only what names the owner counts as the owner's; an orchestrator that quotes the
+    /// owner, in older records, is still the orchestrator.
+    var giver: Giver {
+        switch decidedBy {
+        case .device?, .ownerKey?, .localPresence?, .localPassphrase?: .owner
+        case .orchestrator?, .quote?: .orchestrator
+        default: .other
+        }
+    }
+
     /// The capability that matters most first.
     var sortedCapabilities: [RequestedCapability] {
         capabilities.enumerated().sorted {

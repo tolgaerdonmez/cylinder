@@ -279,10 +279,11 @@ fn rules(table: &[(&str, Verdict)]) -> RuleSet {
     )
 }
 
-/// The built-in rules for the orchestrator.
+/// The built-in rules for the orchestrator. Nothing here is `word`, the level it may approve
+/// itself: that comes from [`grant_floor`], from [`job`] and from the owner's rules.
 #[must_use]
 pub fn orchestrator() -> RuleSet {
-    use Verdict::{Auto, Deny, Strong, Word};
+    use Verdict::{Auto, Deny, Strong};
     rules(&[
         // Reads.
         ("github:*#*=read", Auto),
@@ -291,16 +292,17 @@ pub fn orchestrator() -> RuleSet {
         ("github:*#contents=write", Auto),
         ("github:*#pull-requests=write", Auto),
         ("github:*#issues=write", Auto),
-        ("github:*#workflows=write", Word),
+        // A workflow can read the repository's CI secrets, so only the owner allows changing one.
+        ("github:*#workflows=write", Strong),
         ("github:*#resume", Strong),
         ("github:*#administration=*", Deny),
         ("k8s:*#view", Auto),
         ("k8s:*#cluster-admin", Strong),
         // Files under `agent` in any project (`<owner>/<repo>/agent/…/<key>`); a deeper
-        // `…/<x>/agent/…` file is more specific and stays `word`, like every other secret.
+        // `…/<x>/agent/…` file is more specific and needs the owner, like every other secret.
         ("secret:*/*/agent/*#read", Auto),
-        ("secret:*/*/*/agent/*#read", Word),
-        ("secret:*#read", Word),
+        ("secret:*/*/*/agent/*#read", Strong),
+        ("secret:*#read", Strong),
         ("deploy:*#*", Strong),
         ("hetzner:*#write", Strong),
         ("money:*#*", Strong),
@@ -311,8 +313,8 @@ pub fn orchestrator() -> RuleSet {
     ])
 }
 
-/// The built-in rules for a job asking for more (escalation): reads need the owner's word,
-/// writes an owner factor, administration never.
+/// The built-in rules for a job asking for more (escalation): an orchestrator may approve
+/// reads, only the owner writes, and administration is never granted.
 #[must_use]
 pub fn job() -> RuleSet {
     use Verdict::{Deny, Strong, Word};
@@ -331,10 +333,18 @@ pub fn layers(role: Requester, owner: &RuleSet) -> Layers {
         Requester::Orchestrator => orchestrator(),
         Requester::Job => job(),
     };
+    let mut owner = owner.for_role(role);
+    if role == Requester::Job {
+        // What a job asks for is never granted at once. A rule written for everyone means the
+        // orchestrator when it loosens; only one that names jobs loosens for them.
+        owner
+            .rules
+            .retain(|r| r.requester == Some(Requester::Job) || r.verdict >= Verdict::Strong);
+    }
     builtin.rules.extend(builtin::rules().rules);
     Layers {
         builtin,
-        owner: owner.for_role(role),
+        owner,
         project: None,
     }
 }

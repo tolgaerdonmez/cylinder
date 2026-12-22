@@ -73,8 +73,12 @@ struct RequestPlan: Equatable {
             parts.append(.requester)
             if !request.isDangerous || !canStillDecide { parts.append(.summary) }
             parts.append(.words)
-            if !content.capabilities.isEmpty { parts.append(.capabilities) }
-            if !content.risks.isEmpty { parts.append(.risks) }
+            let facts: [Part] = [
+                content.risks.isEmpty ? nil : .risks, content.capabilities.isEmpty ? nil : .capabilities,
+            ].compactMap { $0 }
+            // What is ticked comes last on a dangerous request, so that nobody gets to approve past
+            // the risk lines.
+            parts += request.isDangerous ? facts : facts.reversed()
             if content.grant != nil { parts.append(.terms) }
             if canStillDecide, request.canDeny { parts.append(.note) }
         } else {
@@ -91,6 +95,9 @@ struct RequestPlan: Equatable {
             default: .none
             }
     }
+
+    /// The first of cylinder's facts, which has its heading.
+    var firstFact: Part? { parts.first { $0 == .risks || $0 == .capabilities } }
 
     /// On a wide screen the agent's words stand left and cylinder's facts right, under what is above both.
     var columns: (top: [Part], agent: [Part], facts: [Part]) {

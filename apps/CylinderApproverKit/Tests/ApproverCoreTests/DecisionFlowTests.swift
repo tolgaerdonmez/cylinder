@@ -313,6 +313,52 @@ extension CoreTests {
             #expect(flow.readiness == .notPossible)
         }
 
+        /// An orchestrator may decide a `word` request at any moment (contract 1.9).
+        @Test func anOrchestratorDecidesWhileItIsOnScreen() async throws {
+            let rig = try await Rig.live(.quiet)
+            let request = rig.request(.readPulls)
+            let flow = try await rig.open(request)
+            // The owner is in front of the presence prompt at that moment.
+            rig.prompts.answer { () async throws(KeyError) in try? await Task.sleep(for: .milliseconds(1500)) }
+            let shown = try #require(flow.request)
+            let approving = Task { await flow.approve(shown, ApprovalOptions(note: "ok for today")) }
+            await until("the prompt is up") { flow.phase == .working(.approve) }
+            try await rig.hub.orchestratorDecides(request.id, .approve, reason: "Only reads.\nVerified: yes")
+            await until("the screen follows") {
+                if case .decidedElsewhere = flow.phase { true } else { false }
+            }
+            await approving.value
+            guard case .decidedElsewhere(let how, _) = flow.phase else { return #expect(Bool(false), "\(flow.phase)") }
+            #expect(how.decidedBy == .orchestrator && how.decision == .approve && how.deviceName == nil)
+            // An agent's words, never the owner's note.
+            #expect(how.note == nil && how.orchestratorReason?.description == "Only reads. Verified: yes")
+            #expect(await rig.decisions.isEmpty && flow.readiness == .notPossible)
+
+            await until("the activity has it") {
+                rig.session.activity.entries.contains {
+                    guard case .event(let event) = $0, event.requestID == request.id else { return false }
+                    return event.decidedBy == .orchestrator && event.level == .notable && event.detail == nil
+                        && event.orchestratorReason?.description == "Only reads. Verified: yes"
+                }
+            }
+        }
+
+        @Test func anOrchestratorWasFaster() async throws {
+            let rig = try await Rig.live(.orchestratorFirst)
+            let flow = try await rig.open(try rig.id(titled: "github-worker on acme/docs"))
+            try await flow.tickAndApprove()
+            guard case .decidedElsewhere(let how, let answerDropped) = flow.phase else {
+                return #expect(Bool(false), "\(flow.phase)")
+            }
+            #expect(answerDropped && how.decidedBy == .orchestrator && how.decision == .deny && how.note == nil)
+            #expect(how.orchestratorReason?.description == "The reader profile is enough for this.")
+            await rig.advance(by: .seconds(11))
+            // The strong one is only the owner's.
+            await until("only the strong one waits") {
+                rig.session.pending.requests.map { $0.content?.tier } == [.strong]
+            }
+        }
+
         @Test func withdrawn() async throws {
             let rig = try await Rig.live(.quiet)
             let request = rig.request(.parserFix)

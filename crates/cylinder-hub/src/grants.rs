@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use cylinder_approval::sync::DecidedBy;
-use cylinder_approval::{Capability, Explanation, Role, Verdict};
+use cylinder_approval::{Capability, Explanation, Role, Scope, Verdict, validate_command};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,6 +37,10 @@ struct Snapshot {
     profile: Option<String>,
     harness: Option<String>,
     parent_grant: Option<String>,
+    /// What the approval of a job's request covers.
+    scope: Option<Scope>,
+    /// The command a job named: the agent's words.
+    command: Option<Vec<String>>,
     /// The hub works them out when the box does not say.
     children: Option<Vec<String>>,
     decided_by: Option<DecidedBy>,
@@ -75,6 +79,9 @@ fn checked(snapshot: &Value) -> ApiResult<Value> {
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
     {
         return Err(ApiError::invalid("the grant: `id` is not a grant id"));
+    }
+    if let Some(command) = &read.command {
+        validate_command(command).map_err(|e| ApiError::invalid(format!("the grant: {e}")))?;
     }
     if let Value::Object(known) = serde_json::to_value(&read)? {
         fields.extend(known);

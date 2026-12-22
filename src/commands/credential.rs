@@ -72,13 +72,15 @@ pub async fn run(app: &App, op: &str, grant_id: &str) -> CyResult<bool> {
     }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
-    if !grant.request.covers(&repo) {
+    let now = app.clock.now_ms();
+    let serving = crate::grant::covering(&journal, &grant, owner, Some(&repo), now)?;
+    if !serving.request.covers(&repo) {
         output::errln(&format!(
             "cy: grant {grant_id} does not cover {repo}; no credentials given"
         ));
         return Ok(false);
     }
-    let entry = cache::token(app, &journal, &grant, owner).await?;
+    let entry = cache::token(app, &journal, &serving, owner).await?;
     output::secret_out(&format!(
         "username={}\npassword={}\n",
         entry.username,

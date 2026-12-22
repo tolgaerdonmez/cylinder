@@ -21,7 +21,14 @@ extension RequestModel {
             decidability: Self.decidability(request?.tier, link),
             shorterLifetimes: request?.subject.map { Self.shorterLifetimes(than: $0.maxTtlMs) } ?? [],
             lastRefusal: refusal, rawJSON: ReadableJSON.text(of: checked.body), digest: checked.digest.description,
-            boxKeyFingerprint: checked.signed.key.fingerprint)
+            boxKeyFingerprint: checked.signed.key.fingerprint,
+            scopes: request?.subject.flatMap { ScopeOffer($0, hubTakesScope: link.hubTakesScope) })
+    }
+
+    /// Whether these options say what is on screen, and only what may be said.
+    func allows(_ options: ApprovalOptions, picked: GrantScope?) -> Bool {
+        let scope = scopes == nil ? options.scope : options.scope ?? .once
+        return scope == picked && options.lifetime.map(lifetimes(for: picked).contains) ?? true
     }
 
     /// From the owner's roster and the signed tier, never from what the hub says.
@@ -44,6 +51,19 @@ extension RequestModel {
     }
 
     var expiresAt: Date? { content?.expiresAt }
+}
+
+extension ScopeOffer {
+    /// `nil` when the signed request offers no scopes.
+    init?(_ subject: GrantSubject, hubTakesScope: Bool) {
+        guard subject.scopes != nil, let onceTtlMs = subject.onceTtlMs else { return nil }
+        let known = [GrantScope.once, .job].filter(subject.offers)
+        let isSent = hubTakesScope && !known.isEmpty
+        self.init(
+            choices: isSent ? known : [.once],
+            onceLimit: .milliseconds(min(onceTtlMs, subject.maxTtlMs)), jobLimit: .milliseconds(subject.maxTtlMs),
+            isSent: isSent)
+    }
 }
 
 extension RequestContent {

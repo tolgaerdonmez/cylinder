@@ -73,7 +73,7 @@ fn accept_current(project: &Project) {
             factor: "test-factor".to_owned(),
             verified_at: 1,
         }),
-        quote: None,
+        reason: None,
     };
     acceptance::accept(
         journal.store(),

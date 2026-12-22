@@ -9,7 +9,8 @@ use cylinder_approval::pairing::{Claim, NewDevice, Offer};
 use cylinder_approval::soft::P256Key;
 use cylinder_approval::{
     Command as Order, CommandKind, Constraints, Decision, Platform, Presence, PublicKey, Request,
-    Roster, Signed, Signer, Verb, Verified, accept_roster, b64_decode, b64_encode, verify_request,
+    Roster, Scope, Signed, Signer, Verb, Verified, accept_roster, b64_decode, b64_encode,
+    verify_request,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -54,6 +55,9 @@ pub enum Command {
         /// Shorten the lifetime to this many minutes
         #[arg(long)]
         minutes: Option<i64>,
+        /// `once` (only this run) or `job` (until the job ends), when the request offers it
+        #[arg(long, value_parser = parse_scope)]
+        scope: Option<Scope>,
         /// Sign with the auth key instead, which the hub must refuse
         #[arg(long)]
         with_auth_key: bool,
@@ -329,7 +333,7 @@ impl DevDevice {
         request: &Verified<Request>,
         decision: Verb,
         note: Option<String>,
-        max_ttl_ms: Option<i64>,
+        constraints: Option<Constraints>,
         auth_key: bool,
     ) -> DevResult<Signed> {
         let body = Decision {
@@ -340,9 +344,7 @@ impl DevDevice {
             decision,
             device: self.id(),
             decided_at: now(),
-            constraints: max_ttl_ms.map(|ms| Constraints {
-                max_ttl_ms: Some(ms),
-            }),
+            constraints,
             note,
         };
         let key = if decision == Verb::Approve && !auth_key {
@@ -420,6 +422,10 @@ fn pretty(value: &Value) -> DevResult<()> {
     Ok(())
 }
 
+fn parse_scope(name: &str) -> Result<Scope, String> {
+    serde_json::from_value(json!(name)).map_err(|_| "`once` or `job`".to_owned())
+}
+
 fn show(request: &Verified<Request>) {
     let who = &request.requester;
     say(&format!(
@@ -446,6 +452,12 @@ fn show(request: &Verified<Request>) {
         "  the agent says: {} - why: {}",
         says.what, says.why
     ));
+    if let Some(command) = &request.subject.command {
+        say(&format!("  the agent will run: {command:?}"));
+    }
+    if let Some(scopes) = &request.subject.scopes {
+        say(&format!("  approve with --scope {}", scopes.join(" or ")));
+    }
     say(&format!("  digest {}", request.digest()));
 }
 
@@ -564,13 +576,19 @@ pub async fn run(dir: &Path, command: Command) -> DevResult<()> {
             id,
             note,
             minutes,
+            scope,
             with_auth_key,
         } => {
             let id = device.newest(id).await?;
             let request = device.request(&id).await?;
             show(&request);
-            let max = minutes.map(|m| m * 60_000);
-            let signed = device.sign_decision(&request, Verb::Approve, note, max, with_auth_key)?;
+            let constraints = Constraints {
+                max_ttl_ms: minutes.map(|m| m * 60_000),
+                scope,
+            };
+            let constraints = (constraints != Constraints::default()).then_some(constraints);
+            let signed =
+                device.sign_decision(&request, Verb::Approve, note, constraints, with_auth_key)?;
             outcome(device.post_decision(&id, &signed).await?)?;
         }
         Command::Deny { id, note } => {

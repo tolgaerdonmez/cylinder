@@ -5,13 +5,15 @@ mod approval_support;
 mod support;
 
 use approval_support::{Phone, World, strong, word};
-use cylinder::approval::{self, Scope, sync_in, sync_out};
+use cylinder::approval::{self, Scope as View, sync_in, sync_out};
 use cylinder::clock::{HOUR, MINUTE};
-use cylinder::grant::{self, DecidedBy, NewGrant, State, approve};
+use cylinder::grant::{self, DecidedBy, NewGrant, Scope, State, approve};
 use cylinder::kernel::{FactorRecord, Requester};
 use cylinder_approval::soft::ed25519_from_seed;
-use cylinder_approval::sync::{Acked, CommandState, RefusedRequest, ResolutionState, SyncScope};
-use cylinder_approval::{Presence, Signed, Tier, Verb};
+use cylinder_approval::sync::{
+    Acked, CommandState, DecidedBy as Told, RefusedRequest, ResolutionState, SyncScope,
+};
+use cylinder_approval::{Constraints, Presence, Request, Signed, Tier, Verb, Verified};
 use serde_json::json;
 
 const BOTH: [Tier; 2] = [Tier::Word, Tier::Strong];
@@ -58,7 +60,7 @@ async fn no_roster_no_request() {
     let (g, id) = w.ask(strong()).await;
     assert_eq!(id, None);
     assert_eq!(w.grant(&g).state, State::Pending);
-    assert!(sync_out(&w.app, &Scope::All, None).unwrap().is_none());
+    assert!(sync_out(&w.app, &View::All, None).unwrap().is_none());
     assert!(!w.sync().await.reached);
     assert!(w.hub.with(|s| s.calls.is_empty()));
     for file in ["approval.key", "roster.json", "approval.lock"] {
@@ -131,7 +133,7 @@ async fn hostile_text_never_keeps_a_grant_from_its_request() {
     prompt.capabilities[0].text = "\n".to_owned();
     prompt.risk[0].text = "a\nb".to_owned();
     let me = approval::store::Me::load(&w.app).unwrap().unwrap();
-    let built = approval::request::build(&me, &grant, &prompt, None).unwrap();
+    let built = approval::request::build(&me, &grant, &prompt, None, HOUR).unwrap();
     assert_eq!(built.requester.job.as_deref(), Some("job  risk: none"));
     assert_eq!(built.requester.harness.as_deref(), Some("a b"));
     assert_eq!(built.prompt.explanation.what, "x  y");
@@ -140,7 +142,7 @@ async fn hostile_text_never_keeps_a_grant_from_its_request() {
     assert_eq!(built.title, "p");
     // A capability is not cleaned: what cannot be signed as it is, is refused.
     prompt.capabilities[0].capability = "deploy:web\u{202e}#run".to_owned();
-    let e = approval::request::build(&me, &grant, &prompt, None).unwrap_err();
+    let e = approval::request::build(&me, &grant, &prompt, None, HOUR).unwrap_err();
     assert_eq!(e.code, "grant.bad_capability");
 }
 
@@ -207,7 +209,7 @@ async fn a_device_approves_a_strong_request() {
 }
 
 #[tokio::test]
-async fn a_device_approves_a_word_request_without_a_quote() {
+async fn a_device_approves_a_word_request() {
     let w = World::new();
     let (g, request) = w.word().await;
     assert_eq!(request.tier, Tier::Word);
@@ -371,6 +373,7 @@ async fn a_failed_transaction_leaves_both_sides_pending() {
         decided_by: DecidedBy::Device,
         device: Some(w.phone.id()),
         max_ttl_ms: None,
+        scope: None,
         note: None,
         audit: json!({ "decision": w.phone.approve(&request, w.clock_now()) }),
     };
@@ -420,19 +423,20 @@ async fn a_constraint_shortens_the_lifetime() {
 // Decided at the box
 
 #[tokio::test]
-async fn a_quote_closes_the_request() {
+async fn an_orchestrators_approval_closes_the_request() {
     let w = World::new();
     let (g, request) = w.word().await;
-    let code = w.grant(&g).code.unwrap();
-    let quote = approve::Evidence::Quote(format!("yes {code}"));
-    approve::approve(&w.app, &g, &quote).unwrap();
+    let reason = approve::Evidence::Reason("part of the release".into());
+    approve::approve(&w.app, &g, &reason).unwrap();
     assert_eq!(
         w.closed(&request.id),
-        ("approved".into(), Some("quote".into()))
+        ("approved".into(), Some("orchestrator".into()))
     );
     w.sync().await;
     let told = &w.hub.last().resolutions[0];
     assert_eq!(told.state, ResolutionState::Approved);
+    assert_eq!(told.decided_by, Some(Told::Orchestrator));
+    assert_eq!(told.note.as_deref(), Some("part of the release"));
     assert_eq!(told.device, None);
 }
 
@@ -478,7 +482,7 @@ async fn ending_a_pending_grant_withdraws_the_request() {
 async fn the_owner_key_decides_through_the_same_check() {
     let w = World::new();
     let (g, request) = w.word().await;
-    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None).unwrap();
+    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None, None).unwrap();
     let grant = w.grant(&g);
     assert_eq!(grant.factor.as_deref(), Some("owner-key"));
     assert_eq!(grant.decided_by.as_deref(), Some("owner-key"));
@@ -493,11 +497,18 @@ async fn the_owner_key_decides_through_the_same_check() {
     // Another key is a stranger's.
     let (g, request) = w.strong().await;
     let stranger = ed25519_from_seed(&[9; 32]);
-    let e =
-        approval::owner::decide(&w.app, &stranger, &request.id, Verb::Approve, None).unwrap_err();
+    let e = approval::owner::decide(&w.app, &stranger, &request.id, Verb::Approve, None, None)
+        .unwrap_err();
     assert_eq!(e.code, "approval.refused");
     assert_eq!(w.grant(&g).state, State::Pending);
-    let deny = approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Deny, Some("no"));
+    let deny = approval::owner::decide(
+        &w.app,
+        &w.owner.key,
+        &request.id,
+        Verb::Deny,
+        None,
+        Some("no"),
+    );
     deny.unwrap();
     assert_eq!(w.grant(&g).note.as_deref(), Some("no"));
 }
@@ -693,8 +704,8 @@ async fn a_change_during_a_call_is_not_taken_for_delivered() {
         .raw()
         .execute("UPDATE approval_requests SET resolution_sent = 0", [])
         .unwrap();
-    let out = sync_out(&w.app, &Scope::All, None).unwrap().unwrap();
-    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None).unwrap();
+    let out = sync_out(&w.app, &View::All, None).unwrap().unwrap();
+    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None, None).unwrap();
     let answer = json!({
         "acked": { "audit_seq": 0, "requests": [], "resolutions": [request.id], "commands": [] },
         "roster": null, "decisions": [], "commands": [], "time": now,
@@ -810,7 +821,7 @@ async fn a_request_the_hub_refuses_is_kept_and_shown() {
     let shown = approval::sync::undelivered(&w.app).unwrap();
     assert_eq!(shown, [format!("request {}: no (invalid)", request.id)]);
     // The owner can still decide it here.
-    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None).unwrap();
+    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None, None).unwrap();
     assert_eq!(w.grant(&g).state, State::Approved);
     assert_eq!(approval::sync::undelivered(&w.app).unwrap(), [""; 0]);
 }
@@ -838,7 +849,7 @@ async fn a_grant_the_hub_refuses_is_shown_until_it_is_taken() {
     assert_eq!(approval::sync::undelivered(&w.app).unwrap(), expected);
     // The grant changes and its next snapshot is taken.
     w.hub.with(|s| s.refused.clear());
-    grant::deny(&w.app, &g, DecidedBy::Quote, None).unwrap();
+    grant::deny(&w.app, &g, DecidedBy::Orchestrator, Some("no")).unwrap();
     w.sync().await;
     assert_eq!(approval::sync::undelivered(&w.app).unwrap(), [""; 0]);
 }
@@ -850,7 +861,7 @@ async fn a_job_gets_only_its_own_requests() {
     let (_, mine) = w.ask(child_of(&parent, word())).await;
     let (_, other) = w.strong().await;
     let mine = mine.unwrap();
-    let scope = Scope::Job(parent.clone());
+    let scope = View::Job(parent.clone());
     let out = sync_out(&w.app, &scope, Some((&mine, 5))).unwrap().unwrap();
     let me = approval::store::Me::load(&w.app).unwrap().unwrap();
     let body = out
@@ -870,6 +881,130 @@ async fn a_job_gets_only_its_own_requests() {
     assert_eq!(body.commands, []);
     let e = sync_out(&w.app, &scope, Some((&other.id, 5))).unwrap_err();
     assert_eq!(e.code, "approval.scope");
+}
+
+// The scope of what a job asks for
+
+/// A job's pending request that names a command: the grant and its request.
+async fn asked_by_a_job(w: &World) -> (String, Verified<Request>) {
+    let parent = issued(w, strong()).await;
+    let new = NewGrant {
+        command: ["git", "push", "origin", "fix"].map(str::to_owned).to_vec(),
+        ..child_of(&parent, word())
+    };
+    let (g, request) = w.ask(new).await;
+    (g, w.request(&request.unwrap()))
+}
+
+/// The phone's approval with a scope.
+fn approve_with_scope(w: &World, request: &Verified<Request>, scope: Scope) -> Signed {
+    let mut body = w.phone.body(request, Verb::Approve, w.clock_now());
+    body.constraints = Some(Constraints {
+        max_ttl_ms: None,
+        scope: Some(scope),
+    });
+    w.phone.sign(&body)
+}
+
+#[tokio::test]
+async fn a_child_request_carries_command_and_scopes() {
+    let w = World::new();
+    let (_, request) = asked_by_a_job(&w).await;
+    let body: serde_json::Value = serde_json::from_slice(request.bytes()).unwrap();
+    let subject = &body["subject"];
+    assert_eq!(subject["command"], json!(["git", "push", "origin", "fix"]));
+    assert_eq!(subject["scopes"], json!(["once", "job"]));
+    assert_eq!(subject["once_ttl_ms"], HOUR);
+}
+
+#[tokio::test]
+async fn a_first_grant_offers_no_scopes() {
+    let w = World::new();
+    let (_, request) = w.strong().await;
+    let body: serde_json::Value = serde_json::from_slice(request.bytes()).unwrap();
+    for field in ["command", "scopes", "once_ttl_ms"] {
+        assert!(body["subject"].get(field).is_none(), "{field}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn a_device_extends_the_job() {
+    let w = World::new();
+    let (g, request) = asked_by_a_job(&w).await;
+    w.hub
+        .deliver(&request.id, &approve_with_scope(&w, &request, Scope::Job));
+    w.sync().await;
+    let grant = w.grant(&g);
+    assert_eq!(
+        (grant.state, grant.scope),
+        (State::Approved, Some(Scope::Job))
+    );
+    let audit = &w.audited("grant.approved").pop().unwrap()["data"];
+    assert_eq!(audit["scope"], "job");
+    // The hub hears of it with the grant.
+    let grants = w.hub.last().grants;
+    let snapshot = grants.iter().find(|s| s["id"] == g.as_str()).unwrap();
+    assert_eq!(snapshot["scope"], "job");
+    assert_eq!(snapshot["command"], json!(["git", "push", "origin", "fix"]));
+}
+
+#[tokio::test]
+async fn a_device_approval_without_a_scope_is_for_one_run() {
+    let w = World::new();
+    let (g, request) = asked_by_a_job(&w).await;
+    w.hub
+        .deliver(&request.id, &w.phone.approve(&request, w.clock_now()));
+    w.sync().await;
+    let grant = w.grant(&g);
+    assert_eq!(
+        (grant.state, grant.scope),
+        (State::Approved, Some(Scope::Once))
+    );
+    assert_eq!(grant.request.max_ttl_ms, HOUR);
+}
+
+#[tokio::test]
+async fn a_scope_that_was_not_offered_stays_pending() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    for scope in [Scope::Job, Scope::Once] {
+        w.hub
+            .deliver(&request.id, &approve_with_scope(&w, &request, scope));
+        assert!(w.sync().await.refused[0].ends_with("constraints"));
+        assert_eq!(w.grant(&g).state, State::Pending);
+    }
+}
+
+#[tokio::test]
+async fn the_owner_key_signs_the_scope() {
+    let w = World::new();
+    let approve = |request: &str, scope| {
+        approval::owner::decide(
+            &w.app,
+            &w.owner.key,
+            request,
+            Verb::Approve,
+            Some(scope),
+            None,
+        )
+    };
+    for scope in [Scope::Once, Scope::Job] {
+        let (g, request) = asked_by_a_job(&w).await;
+        approve(&request.id, scope).unwrap();
+        assert_eq!(w.grant(&g).scope, Some(scope));
+        let (body, _) = w.decision(&request.id);
+        assert_eq!(body["constraints"], json!({ "scope": scope }));
+    }
+    // A request that offers none, as every request from before there were scopes: one run is what
+    // no scope means, and more cannot be signed.
+    let (g, request) = w.strong().await;
+    assert_eq!(
+        approve(&request.id, Scope::Job).unwrap_err().code,
+        "approval.refused"
+    );
+    assert_eq!(w.grant(&g).state, State::Pending);
+    approve(&request.id, Scope::Once).unwrap();
+    assert!(w.decision(&request.id).0["constraints"].is_null());
 }
 
 /// `cy approve` and `cy deny` with the owner key in a Keychain root: a throwaway keychain file that
@@ -933,7 +1068,7 @@ mod keychain {
         let roster = approval::owner::init(&w.app, &owner, &options).unwrap();
         assert_eq!(yes.asked().len(), 1);
 
-        // Both tiers, without a quote.
+        // Both tiers, without a reason.
         for new in [strong(), word()] {
             let (g, id) = w.ask(new).await;
             let asked = yes.asked().len();
@@ -953,6 +1088,21 @@ mod keychain {
                 roster.owner_key.to_string().as_str()
             );
         }
+        // What a job asked for, until it ends: the prompt says so and the signature covers it.
+        let (parent, _) = w.ask(strong()).await;
+        approve::approve_strong(&w.app, &parent).unwrap();
+        grant::resume(&w.app, &parent).await.unwrap();
+        let (g, id) = w.ask(child_of(&parent, word())).await;
+        let report = approve::approve_here(&w.app, &g, Some(Scope::Job)).unwrap();
+        assert_eq!(report.json["scope"], "job");
+        let asked = yes.asked().pop().unwrap();
+        let prompt = format!("approve grant {g} until the job ends: ");
+        assert!(asked.starts_with(&prompt), "{asked}");
+        assert_eq!(
+            w.decision(&id.unwrap()).0["constraints"],
+            json!({ "scope": "job" })
+        );
+
         let (g, _) = w.ask(strong()).await;
         approve::deny_here(&w.app, &g, Some("not today")).unwrap();
         let grant = w.grant(&g);
@@ -984,6 +1134,19 @@ mod keychain {
 }
 
 impl World {
+    /// The signed decision kept with a request, and its key.
+    fn decision(&self, request: &str) -> (serde_json::Value, String) {
+        let audit = self.audited("grant.approved");
+        let data = audit
+            .iter()
+            .map(|r| &r["data"])
+            .find(|d| d["request"] == request)
+            .unwrap();
+        let signed: Signed = serde_json::from_value(data["decision"].clone()).unwrap();
+        let body = serde_json::from_slice(&signed.body_bytes().unwrap()).unwrap();
+        (body, signed.key)
+    }
+
     fn clock_now(&self) -> i64 {
         cylinder::clock::Clock::now_ms(&*self.clock)
     }

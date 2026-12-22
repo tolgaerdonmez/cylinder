@@ -106,7 +106,7 @@ struct RequestsList: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Image(systemName: "key.fill").foregroundStyle(.secondary).frame(minWidth: 22)
                             .accessibilityHidden(true)
-                        Text(verbatim: "\(approved.count) you approved · \(automatic) automatic").font(.body)
+                        Text(verbatim: Wording.holdings(approved, automatic: automatic)).font(.body)
                             .fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         Chevron()
@@ -118,14 +118,15 @@ struct RequestsList: View {
             } else {
                 ForEach(approved.prefix(Self.mostHoldings)) { grant in
                     Button { openRoute(.grant(grant.id)) } label: {
-                        GrantRow(grant: grant).padding(.horizontal, Metrics.pad).padding(.vertical, 10)
+                        GrantRow(grant: grant, reach: grant.reach(among: grants.grants))
+                            .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
                     }
                     .buttonStyle(.row)
                     Divider().padding(.leading, Metrics.pad + 40)
                 }
                 if approved.count > Self.mostHoldings || automatic > 0 {
                     Button(action: openAccess) {
-                        AutomaticRow(text: restText(approved.count, automatic))
+                        AutomaticRow(text: restText(Array(approved.dropFirst(Self.mostHoldings)), automatic))
                             .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
                     }
                     .buttonStyle(.row)
@@ -135,10 +136,10 @@ struct RequestsList: View {
         }
     }
 
-    private func restText(_ approved: Int, _ automatic: Int) -> String {
-        let more = approved - Self.mostHoldings
-        let given = "\(Wording.count(automatic, "grant")), given automatically"
-        return more <= 0 ? given : automatic == 0 ? "\(more) more you approved" : "\(more) more you approved · \(automatic) automatic"
+    private func restText(_ more: [GrantModel], _ automatic: Int) -> String {
+        more.isEmpty
+            ? "\(Wording.count(automatic, "grant")), given automatically"
+            : "And \(Wording.holdings(more, automatic: automatic))"
     }
 
     @ViewBuilder private var earlier: some View {
