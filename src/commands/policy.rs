@@ -489,6 +489,7 @@ pub async fn accept(app: &App, project: &str) -> CyResult<Report> {
                 Outcome::Ok
             }
             answer => {
+                crate::approval::waiting(app, &format!("accepting the policy of {id}"), None);
                 out.hint = Some(format!(
                     "accepting a project policy is `strong`: {}",
                     answer.hint(

@@ -1,0 +1,237 @@
+//! `cy approvals`: turn remote approvals on, see how they are set up, and sync with the hub.
+
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use clap::Subcommand;
+use cylinder_approval::{BoxKind, group_fingerprint};
+use serde_json::{Value, json};
+
+use crate::app::App;
+use crate::approval::carrier::{Call, Carrier, Http, Method, TOTAL};
+use crate::approval::owner::{self, InitOptions, LocalOwner};
+use crate::approval::{store, sync};
+use crate::output::{CyError, CyResult, Outcome, Report};
+
+/// How many calls one `cy approvals sync` makes to hand over a long audit log.
+const MAX_ROUNDS: usize = 20;
+
+/// `cy approvals …`.
+#[derive(Debug, Subcommand)]
+pub enum ApprovalsCommand {
+    /// Turn remote approvals on for this box (the owner confirms in person): creates its approval
+    /// key and signs the first roster. Run again with another address to move the hub.
+    Init {
+        /// The hub's address for devices and remote boxes, such as
+        /// `https://<mac>.<tailnet>.ts.net:8443`; repeat for several.
+        #[arg(long = "hub-url", required = true)]
+        hub_urls: Vec<String>,
+        /// This machine's own way to the hub, tried first: `unix:<path>` or
+        /// `http://127.0.0.1:<port>`.
+        #[arg(long)]
+        local_url: Option<String>,
+        /// Read the owner passphrase (when the owner key is sealed with one) from the first line
+        /// of this file.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Show the roster, its devices and boxes, and whether the hub answers.
+    Status,
+    /// Hand new requests and activity to the hub and apply what the owner decided.
+    Sync,
+}
+
+/// Runs `cy approvals`.
+///
+/// # Errors
+///
+/// What the command could not do.
+pub async fn run(app: &App, command: ApprovalsCommand) -> CyResult<Report> {
+    match command {
+        ApprovalsCommand::Init {
+            hub_urls,
+            local_url,
+            passphrase_file,
+        } => {
+            let options = InitOptions {
+                hub_urls,
+                local_url,
+            };
+            init(app, &LocalOwner::new(app, passphrase_file), &options).await
+        }
+        ApprovalsCommand::Status => status(app).await,
+        ApprovalsCommand::Sync => sync_now(app).await,
+    }
+}
+
+async fn init(app: &App, key: &LocalOwner<'_>, options: &InitOptions) -> CyResult<Report> {
+    let roster = owner::init(app, key, options)?;
+    let note = match store::Me::load(app)? {
+        Some(me) => owner::publish(app, &carrier(app, &me)?).await?,
+        None => None,
+    };
+    let mut text = format!(
+        "remote approvals are on: roster version {}, hub {}\nowner key: {}\nnext: start the hub, \
+         then pair a device with `cy device pair`",
+        roster.version,
+        roster.hub.urls.join(", "),
+        group_fingerprint(&roster.owner_key.fingerprint()),
+    );
+    if let Some(note) = &note {
+        let _ = write!(text, "\nnote: {note}");
+    }
+    Ok(Report::ok(
+        json!({
+            "roster_version": roster.version,
+            "hub_urls": roster.hub.urls,
+            "owner_key": roster.owner_key,
+            "note": note,
+        }),
+        text,
+    ))
+}
+
+fn carrier(app: &App, me: &store::Me) -> CyResult<Http> {
+    Ok(Http::new(&sync::hub_urls(app, me)?))
+}
+
+/// Whether the hub answers at `url`, and which one it is.
+async fn probe(url: &str, owner_fingerprint: &str) -> Result<(), String> {
+    let call = Call {
+        method: Method::Get,
+        path: "/v1/info".to_owned(),
+        body: Vec::new(),
+        within: TOTAL,
+    };
+    let answer = Http::new(&[url.to_owned()])
+        .call(call)
+        .await
+        .map_err(|e| e.to_string())?;
+    let info: Value = serde_json::from_slice(&answer).map_err(|_| "not a hub".to_owned())?;
+    match info["owner_key_fingerprint"].as_str() {
+        Some(other) if other != owner_fingerprint => {
+            Err("this hub belongs to another owner key".to_owned())
+        }
+        _ if info["protocols"].is_array() => Ok(()),
+        _ => Err("not a hub".to_owned()),
+    }
+}
+
+/// `cy approvals status`.
+///
+/// # Errors
+///
+/// A roster or key that does not count, or a database error.
+pub async fn status(app: &App) -> CyResult<Report> {
+    let Some(me) = store::Me::load(app)? else {
+        return Ok(Report::ok(
+            json!({ "enabled": false }),
+            "remote approvals are off on this box\nturn them on with `cy approvals init --hub-url \
+             <url>` on the owner's machine",
+        ));
+    };
+    let roster = &me.roster;
+    let owner = roster.owner_key.fingerprint();
+    let mut hubs = Vec::new();
+    for url in sync::hub_urls(app, &me)? {
+        let problem = probe(&url, &owner).await.err();
+        hubs.push(json!({
+            "url": url, "answers": problem.is_none(), "problem": problem,
+            "for_everyone": roster.hub.urls.contains(&url),
+        }));
+    }
+    let reachable = hubs
+        .iter()
+        .any(|h| h["for_everyone"] == true && h["answers"] == true);
+    let public = me.public();
+    let enforced = roster
+        .boxes
+        .iter()
+        .find(|b| b.key == public)
+        .map_or_else(|| app.is_privileged(), |b| b.enforced);
+    let json = json!({
+        "enabled": true,
+        "box": me.name,
+        "box_key_fingerprint": public.fingerprint(),
+        "roster_version": roster.version,
+        "owner_key_fingerprint": owner,
+        "devices": roster.devices,
+        "boxes": roster.boxes,
+        "hub": hubs,
+        "reachable_by_others": reachable,
+        "enforced": enforced,
+    });
+    let mut text = format!(
+        "box: {} (key {})\nroster: version {}, owner key {}\n",
+        me.name,
+        group_fingerprint(&public.fingerprint()),
+        roster.version,
+        group_fingerprint(&owner)
+    );
+    for hub in &hubs {
+        let state = match hub["problem"].as_str() {
+            None => "answers".to_owned(),
+            Some(why) => why.to_owned(),
+        };
+        let _ = writeln!(text, "hub: {}  {state}", hub["url"].as_str().unwrap_or(""));
+    }
+    if !reachable {
+        text.push_str("devices and remote boxes cannot reach the hub\n");
+    }
+    for b in &roster.boxes {
+        let kind = match b.kind {
+            BoxKind::Macos => "macos",
+            BoxKind::Linux => "linux",
+        };
+        let worth = if b.enforced { "enforced" } else { "advisory" };
+        let _ = writeln!(text, "box {}: {kind}, {worth}", b.name);
+    }
+    text.push_str(&crate::device_cli::list_text(roster));
+    if !enforced {
+        text.push_str(
+            "\napprovals on this box are advisory: agents here run as the same user as cylinder",
+        );
+    }
+    Ok(Report::ok(json, text))
+}
+
+async fn sync_now(app: &App) -> CyResult<Report> {
+    if store::Me::load(app)?.is_none() {
+        return Err(CyError::new("approval.off", "this box has no roster")
+            .hint("turn remote approvals on with `cy approvals init --hub-url <url>`"));
+    }
+    // Someone asked for it, so a hub that was away before is tried again.
+    sync::retry_hub(app)?;
+    let mut total = sync(app, None).await?;
+    for _ in 1..MAX_ROUNDS {
+        if !total.reached || !total.more {
+            break;
+        }
+        total.merge(sync(app, None).await?);
+    }
+    let text = if total.reached {
+        format!(
+            "synced: {} approved, {} denied, {} refused, {} command(s), {} audit record(s)",
+            total.approved.len(),
+            total.denied.len(),
+            total.refused.len(),
+            total.commands,
+            total.records
+        )
+    } else {
+        "not synced".to_owned()
+    };
+    let text = match &total.hub_error {
+        Some(e) => format!("{text}\n{e}"),
+        None => text,
+    };
+    Ok(Report::with(
+        if total.reached {
+            Outcome::Ok
+        } else {
+            Outcome::Problems
+        },
+        serde_json::to_value(&total).map_err(CyError::internal)?,
+        text,
+    ))
+}
