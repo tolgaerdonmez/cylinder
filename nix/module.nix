@@ -19,6 +19,10 @@
 # material, 0700 cylinder), /run/cylinder/{workspaces,run} (tmpfs, setgid cylinder-agents: jobs
 # read their workspace and hold their run lock, never write either), /var/lib/<worker> (the
 # worker's home, 0700).
+#
+# Remote approvals: once the owner turned them on for this box (`cy approvals enable-box` on their
+# machine), `cylinder-sync.timer` lets `cylinder-sync`, a user that may do nothing else, carry what
+# cy-priv signed to the owner's hub and the answers back, every minute.
 self:
 {
   config,
@@ -32,12 +36,15 @@ let
   sw = "/run/current-system/sw/bin";
   # Everyone who reaches cy-priv: the listed users, the orchestrators and the worker.
   privUsers = lib.unique (cfg.users ++ cfg.orchestrators ++ [ cfg.worker ]);
+  # The user of the approvals timer. It is not in `cylinder-agents`: it reads no workspace.
+  syncer = "cylinder-sync";
   # sudoers names a user id as `#<n>`; `[priv] orchestrators` as `uid:<n>`.
   sudoUser = u: if lib.hasPrefix "uid:" u then "#" + lib.removePrefix "uid:" u else u;
   settings = lib.recursiveUpdate {
     box = cfg.box;
     priv = {
       inherit (cfg) orchestrators worker;
+      inherit syncer;
       path = sw;
       # Jobs find sudo (for cy-priv) in the wrappers, then the worker's and the system's tools.
       worker_path = "/run/wrappers/bin:/etc/profiles/per-user/${cfg.worker}/bin:${sw}";
@@ -124,6 +131,10 @@ in
         ]);
         message = "services.cylinder.worker must not be root or cylinder";
       }
+      {
+        assertion = !(lib.elem syncer privUsers);
+        message = "services.cylinder: ${syncer} only carries approvals and can be neither a user, an orchestrator nor the worker";
+      }
     ];
 
     users.users.${cfg.worker} = {
@@ -148,6 +159,14 @@ in
       extraGroups = [ "cylinder-agents" ];
     };
     users.groups.cylinder = { };
+
+    users.users.${syncer} = {
+      isSystemUser = true;
+      group = syncer;
+      description = "carries cylinder's signed approvals to the hub";
+    };
+    users.groups.${syncer} = { };
+
     users.groups.cylinder-agents.members = lib.filter (u: !lib.hasPrefix "uid:" u) privUsers;
 
     environment.systemPackages = [
@@ -168,7 +187,7 @@ in
     security.sudo.extraRules = [
       # The only way in: the stable path, no arguments (`""`), no wildcard, no SETENV.
       {
-        users = map sudoUser privUsers;
+        users = map sudoUser privUsers ++ [ syncer ];
         runAs = "cylinder";
         commands = [
           {
@@ -188,6 +207,35 @@ in
           options = [ "NOPASSWD" ];
         }
       ];
+    };
+
+    # Remote approvals: hand the hub what is new and apply what the owner decided. cy-priv signs
+    # and checks; this side holds signed bytes and no key.
+    systemd.services.cylinder-sync = {
+      description = "cylinder approvals sync";
+      # Off until the box holds a roster.
+      unitConfig.ConditionPathExists = "/var/lib/cylinder/roster.json";
+      path = [ "/run/wrappers" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = syncer;
+        Group = syncer;
+        ExecStart = "${sw}/cy approvals sync";
+        TimeoutStartSec = "2min";
+        # A hub that is away (a sleeping Mac) is normal; the journal says so and the next run
+        # tries again.
+        SuccessExitStatus = 1;
+      };
+    };
+    systemd.timers.cylinder-sync = {
+      description = "cylinder approvals sync, every minute";
+      wantedBy = [ "timers.target" ];
+      # A calendar timer, because one that counts from the last run never runs again after the
+      # condition above failed.
+      timerConfig = {
+        OnCalendar = "minutely";
+        AccuracySec = "5s";
+      };
     };
 
     # The lifecycle backstop at boot (L-7): ends grants whose `cy run` wrapper died.
