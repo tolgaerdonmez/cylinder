@@ -122,12 +122,12 @@ fn stricter_project_rule_applies() {
 }
 
 #[test]
-fn accepted_project_rule_may_loosen_an_unlocked_rule() {
+fn accepted_project_rule_loosens_nothing() {
     let l = layers(
         vec![rule(CAP, Verdict::Strong, false)],
         Some((vec![rule(CAP, Verdict::Auto, false)], true)),
     );
-    assert_eq!(l.floor(CAP), Verdict::Auto);
+    assert_eq!(l.floor(CAP), Verdict::Strong);
 }
 
 #[test]

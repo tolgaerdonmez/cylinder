@@ -32,9 +32,10 @@ use crate::kernel::capability::without_git;
 use crate::kernel::prompt::{
     Explanation, MAX_WHAT, MAX_WHY, Prompt, StoredPrompt, one_line, quoted,
 };
-use crate::kernel::{Capability, Kernel, Requester, Verdict};
+use crate::kernel::{Capability, Requester, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
 use crate::policy;
+use crate::scope::Decider;
 use crate::workspace::{self, GrantFiles, NoPayload, Spec};
 
 /// Audit attribution for grant operations.
@@ -1235,10 +1236,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         mode = own_mode;
     }
     let host = Host::start(app).await?;
-    let kernel = Kernel::new(
-        app.config.kernel.clone(),
-        policy::layers(requester, &app.config.policy),
-    );
+    let decider = Decider::new(&host, &app.config.owner, requester, &repos, &capabilities).await?;
     let refused = match &parent {
         Some(parent) => partial::refused_to(&journal, parent)?,
         None => Vec::new(),
@@ -1248,7 +1246,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let mut decisions = Vec::new();
     let mut denial = None;
     for c in &capabilities {
-        let mut d = kernel.decide(&host.ctx(), c).await;
+        let mut d = decider.decide(c).await;
         partial::hold(&mut d, &refused);
         if d.verdict == Verdict::Deny && denial.is_none() {
             denial = Some(
@@ -1418,6 +1416,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 "profile": new.profile,
                 "requester": requester,
                 "verdict": verdict,
+                "unread_policies": decider.unread,
                 "summary": summary,
                 "reason": denial,
                 "explanation": explanation,

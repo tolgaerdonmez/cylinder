@@ -254,6 +254,21 @@ impl GitSource {
 }
 
 impl ProjectSource for GitSource {
+    fn known(&self, project: &ProjectId) -> bool {
+        let dir = self.repo_dir(project);
+        dir.join("HEAD").exists()
+            && git(
+                &dir,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{REF}^{{commit}}"),
+                ],
+            )
+            .is_ok()
+    }
+
     fn resolve(
         &self,
         project: &ProjectId,

@@ -5,12 +5,24 @@ mod fixture;
 
 use std::collections::BTreeMap;
 
-use cylinder::kernel::Verdict;
+use cylinder::kernel::{Kernel, Layers, Verdict, builtin};
 use cylinder::policy::{Owner, ProjectView};
 use cylinder::project::git::{GitSource, redact};
 use cylinder::project::{ProjectId, ProjectSource};
 use cylinder_core::Runtime;
 use fixture::{CAP, Project, git, rule};
+
+/// The kernel over the locked built-in rules and the owner's, without a requester's table.
+fn kernel(owner: &Owner) -> Kernel {
+    Kernel::new(
+        owner.kernel.clone(),
+        Layers {
+            builtin: builtin::rules(),
+            owner: owner.rules.clone(),
+            project: None,
+        },
+    )
+}
 
 fn id() -> ProjectId {
     ProjectId::parse("acme/app").unwrap()
@@ -29,8 +41,7 @@ async fn decide(source: &GitSource, owner_policy: &str) -> Verdict {
         .await
         .unwrap();
     let rt = Runtime::new();
-    owner
-        .kernel()
+    kernel(&owner)
         .with_project(view.layer)
         .decide(&rt.ctx(), CAP)
         .await
@@ -101,8 +112,7 @@ async fn symlinked_policy_file_is_refused() {
         .unwrap();
     let owner = Owner::from_sources(None, Some(("policy.toml", &rule(CAP, "auto")))).unwrap();
     let rt = Runtime::new();
-    let d = owner
-        .kernel()
+    let d = kernel(&owner)
         .with_project(view.layer)
         .decide(&rt.ctx(), CAP)
         .await;

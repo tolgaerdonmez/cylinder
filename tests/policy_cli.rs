@@ -204,7 +204,11 @@ fn status_tracks_acceptance_and_changes() {
     assert_eq!(json(&stdout)[0]["state"], "accepted");
     let (_, check, _) =
         run(cy(&project).args(["policy", "check", "--json", "--project", "acme/app", CAP]));
-    assert_eq!(json(&check)["decisions"][0]["verdict"], "auto");
+    assert_eq!(
+        json(&check)["decisions"][0]["verdict"],
+        "strong",
+        "a project only tightens"
+    );
     let (code, accept, _) = run(cy(&project).args(["policy", "accept", "acme/app"]));
     assert_eq!(code, 0);
     assert!(accept.contains("already accepted"), "{accept}");

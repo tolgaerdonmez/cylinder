@@ -56,8 +56,12 @@ An accepted minter SHALL be stored as a file readable only by its owner (0600) i
 On `word` or `strong` the view command SHALL return pending (exit 3) and on `deny` it SHALL exit 4, minting nothing in either case.
 
 #### Scenario: Not auto
-- **WHEN** no rule makes `k8s:prod-data#view` `auto`
+- **WHEN** an owner rule makes `k8s:prod-data#view` `strong`
 - **THEN** the command exits 3 and no token is minted
+
+#### Scenario: Called from inside a grant
+- **WHEN** a job runs the command and the owner's `auto` rule does not say `requester = "job"`
+- **THEN** it exits 3, nothing is minted, and the hint says to run it outside `cy run` or to add such a rule
 
 #### Scenario: Denied
 - **WHEN** the owner policy makes `k8s:prod-data#view` `deny`

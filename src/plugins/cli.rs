@@ -285,11 +285,11 @@ struct Env {
     journal: Arc<Journal>,
 }
 
-/// The kernel over the built-in and owner layers (`[kernel]`, `policy.toml` and the
-/// `[[label]]`s), as for every other command.
+/// The kernel for whoever runs this command (`[kernel]`, `policy.toml` and the `[[label]]`s), as
+/// for every other command.
 fn owner_kernel(dir: &Path) -> Result<Kernel, CyError> {
     crate::policy::Owner::load(Some(dir))
-        .map(|owner| owner.kernel())
+        .map(|owner| owner.kernel(crate::grant::requester_from_env().0))
         .map_err(|e| CyError::new("config", e.to_string()))
 }
 

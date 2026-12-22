@@ -3,7 +3,7 @@
 //! - A capability is parsed before any plugin sees it; an unparsable one is denied.
 //! - The account allowlist (`[kernel.accounts]`) denies resources of unlisted accounts.
 //! - The floor verdict comes from the rule layers (built-in → owner → project, see [`project`]
-//!   for how unaccepted project content can only tighten); the `policy` service and
+//!   for how project content can only tighten); the `policy` service and
 //!   `policy/decide` listeners run with the floor as the innermost default, and the final verdict
 //!   is the stricter of the floor and their answer. Plugins can tighten, never loosen.
 //! - Approving `strong` needs a factor record; approving `word` needs an orchestrator's
@@ -173,6 +173,26 @@ impl Decision {
             floor: None,
             labels: Vec::new(),
             reason: Some(reason),
+        }
+    }
+
+    /// The stricter of two decisions about the same capability, with the labels of both.
+    #[must_use]
+    pub fn stricter(self, other: Self) -> Self {
+        let labels: BTreeSet<String> = self.labels.iter().chain(&other.labels).cloned().collect();
+        let floor = match (self.floor, other.floor) {
+            (Some(a), Some(b)) => Some(a.stricter(b)),
+            (a, b) => a.or(b),
+        };
+        let strictest = if other.verdict > self.verdict {
+            other
+        } else {
+            self
+        };
+        Self {
+            floor,
+            labels: labels.into_iter().collect(),
+            ..strictest
         }
     }
 }

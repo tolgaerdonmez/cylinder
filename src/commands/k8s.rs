@@ -8,11 +8,11 @@ use cylinder_core::Cause;
 use serde_json::json;
 
 use crate::app::App;
-use crate::grant::approve;
+use crate::grant::{approve, requester_from_env};
 use crate::host::Host;
 use crate::k8s::{self, Cluster, K8sError};
 use crate::kernel::prompt::Prompt;
-use crate::kernel::{Approval, Decision, Verdict};
+use crate::kernel::{Approval, Decision, Requester, Verdict};
 use crate::output::{CyError, CyResult, EXIT_USAGE, Outcome, Report};
 use crate::plugins::native::K8sConfig;
 use crate::sshkeys::{self, BoxName, SshError};
@@ -227,8 +227,10 @@ async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) ->
             duration_secs,
         } => match role.as_deref() {
             None | Some(k8s::VIEW) => {
-                let decision = host
-                    .kernel
+                let decision = app
+                    .config
+                    .owner
+                    .kernel(requester_from_env().0)
                     .decide(&host.ctx(), &cluster.view_capability())
                     .await;
                 view(&*kube, cluster, &decision, duration_secs, &out)
@@ -252,13 +254,30 @@ async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) ->
                     })
                     .exit(EXIT_USAGE));
                 }
-                let decision = host
-                    .kernel
+                let decision = app
+                    .config
+                    .owner
+                    .kernel(requester_from_env().0)
                     .decide(&host.ctx(), &cluster.role_capability(name))
                     .await;
                 role_kubeconfig(app, &*kube, cluster, name, &decision, duration_secs, &out)
             }
         },
+    }
+}
+
+/// Why a kubeconfig was not minted, and what to do: a job is told that it is one.
+fn only_auto(kind: &str, decision: &Decision) -> String {
+    let capability = decision.capability.as_deref().unwrap_or_default();
+    match requester_from_env() {
+        (Requester::Job, _) => format!(
+            "refused because this call comes from inside a grant: run it outside `cy run`, or let \
+             the owner add a rule for `{capability}` with `requester = \"job\"` to policy.toml"
+        ),
+        (Requester::Orchestrator, _) => format!(
+            "{kind} kubeconfigs are minted directly only when policy makes them `auto` (an owner \
+             rule for `{capability}` in policy.toml)"
+        ),
     }
 }
 
@@ -279,11 +298,7 @@ fn role_kubeconfig(
                 decision.capability.as_deref(),
             );
         }
-        return Ok(pending(
-            decision,
-            "role kubeconfigs are minted directly only when policy makes them `auto` (an owner \
-             rule for `k8s:<cluster>#<role>` in policy.toml)",
-        ));
+        return Ok(pending(decision, &only_auto("role", decision)));
     }
     let minted = kube
         .mint_role(cluster, role, duration_secs, out)
@@ -315,10 +330,7 @@ fn view(
     out: &Path,
 ) -> CyResult<Report> {
     if decision.verdict != Verdict::Auto {
-        return Ok(pending(
-            decision,
-            "view kubeconfigs are minted directly only when policy makes them `auto`",
-        ));
+        return Ok(pending(decision, &only_auto("view", decision)));
     }
     let minted = kube
         .mint_view(cluster, duration_secs, out)
@@ -387,8 +399,10 @@ async fn ssh_keys_on(
             text,
         ));
     }
-    let mut decision = host
-        .kernel
+    let mut decision = app
+        .config
+        .owner
+        .kernel(requester_from_env().0)
         .decide(&host.ctx(), &name.register_capability())
         .await;
     decision.verdict = sshkeys::register_verdict(decision.verdict);

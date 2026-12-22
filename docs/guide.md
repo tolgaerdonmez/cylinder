@@ -208,7 +208,15 @@ Debugger attach is left to macOS (both programs are hardened without `get-task-a
 
 ## Project policy
 
-A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs Touch ID on a Mac whose owner key is in the Keychain, else the owner's passphrase at a terminal).
+A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself.
+They make a grant for that project stricter, never looser. Removing a rule or label counts only after you accept the new content with `cy policy accept owner/repo` (Touch ID on a Mac whose owner key is in the Keychain, else your passphrase at a terminal); before the first acceptance it counts at once.
+
+`cy` reads a project's policy when you list it (`[projects."owner/repo"]` in `cylinder.toml`), accepted it, or looked at it once with `cy policy status owner/repo`. It does not fetch other repositories for a grant.
+Offline, the last fetched version counts; a policy that is known but broken denies.
+A listed project that `cy` could never read does not stop a grant; the grant's audit record names it (`unread_policies`).
+
+`cy policy check <capability>… [--project owner/repo]` says what a grant gets, for you or, with `--as job`, for a running job. An owner rule without `requester = "job"` never loosens anything for a job.
+That holds for `cy k8s kubeconfig` too: called from inside `cy run` it needs such a rule, called outside it does not.
 
 ## Remote approvals
 

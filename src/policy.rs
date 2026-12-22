@@ -186,17 +186,11 @@ impl Owner {
         })
     }
 
-    /// The kernel over the built-in and owner layers.
+    /// The kernel that decides for `role`. Every command builds it here, so that they all answer
+    /// the same; the projects' own rules join it in [`crate::scope::Decider`].
     #[must_use]
-    pub fn kernel(&self) -> Kernel {
-        Kernel::new(
-            self.kernel.clone(),
-            Layers {
-                builtin: builtin::rules(),
-                owner: self.rules.clone(),
-                project: None,
-            },
-        )
+    pub fn kernel(&self, role: Requester) -> Kernel {
+        Kernel::new(self.kernel.clone(), layers(role, &self.rules))
     }
 
     /// The canonical URL overrides from `[projects]`.
