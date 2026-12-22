@@ -58,6 +58,25 @@ Package modules, each using only those above it:
 - Screens read the `…Providing` protocols of `ApproverCore`. `Fixtures` and `FixtureSession` give every request, phase and offline case without a hub, in debug builds only.
 - No third-party package: this code signs approvals.
 
+## ApprovalProtocol
+
+Everything an app believes about a request goes through this module. It reads as strictly as the box's code, `crates/cylinder-approval`: **what a box refuses, the apps refuse too.**
+
+| Checked | By |
+|---|---|
+| Roster: signed by the pinned owner key, newer than the held one, no key or name twice | `Verifier.roster`, which makes a `VerifiedRoster` or throws a `RosterRefusal` |
+| Request: signed by the key the roster lists for its box, the one that was asked for | `Verifier.request`, which makes a `CheckedRequest`; `RequestTrust` and `VerificationFailure` say what failed |
+| Approve: only a verified `ApprovalRequest` of a known kind, only a shorter lifetime, a one-line note | `Decision.approve` and `Decision.deny`, or a `DecisionRefusal` |
+| Pairing link, claim, six words | `PairingOffer.parse`, `PairingClaim.make`, `KeyCheckWords` |
+| Decision, command and claim as the box and the hub check them | `Verifier.decision`, `.command`, `.claim`, which throw a `Refusal`. For the fake hub, and to verify a stored `resolution.signed` |
+
+- **Never read a signed body with a `JSONDecoder`.** Foundation takes `1.0` for an integer, picks one of two fields with the same name, and reads `createdAt` as `created_at`. Use the results above. `ContractJSON` is for unsigned answers and for encoding.
+- Everything signed is a `SignedObject`: the exact bytes, signed by a `MessageSigner` in a `SigningDomain`. `RequestDigest`, `PublicKey`, `Base64URL` and `AuthHeaders` are the other wire pieces; `Command` ends a grant (`GrantRef`), `Roster` lists each `RosterBox` and `RosterDevice`.
+- `Decision.approve` does not look at the clock or at this device's tiers (`RosterDevice.mayDecide`). The caller does.
+- `AgentText` is always one line without control or direction characters. A signed body with such a character in any text or field name is unreadable, so labels, risk lines and capability strings of a verified request have none; those of the hub's unsigned lists may.
+
+**Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
+
 ## Shared files
 
 `CylinderApproverKit/Package.swift`, every `API.swift`, `project.yml`, `project.push.yml`, `Config/` and `scripts/lib.sh` have one owner, the scaffold step of the plan.
