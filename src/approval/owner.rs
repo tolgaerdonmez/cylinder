@@ -140,13 +140,13 @@ fn audit(app: &App, action: &str, subject: &str, data: &serde_json::Value) -> Cy
 
 // Roster
 
-fn off() -> CyError {
+pub(super) fn off() -> CyError {
     CyError::new("approval.off", "this box has no roster")
         .hint("turn remote approvals on with `cy approvals init --hub-url <url>`")
 }
 
 /// The roster of the machine that signs rosters.
-fn own_roster(app: &App, owner: &PublicKey) -> CyResult<Verified<Roster>> {
+pub(super) fn own_roster(app: &App, owner: &PublicKey) -> CyResult<Verified<Roster>> {
     let roster = store::roster(app)?.ok_or_else(off)?;
     if roster.owner_key == *owner {
         Ok(roster)
@@ -344,6 +344,26 @@ pub fn remove_device(
         &json!({ "device": device.id, "name": device.name, "roster_version": new.version }),
     )?;
     Ok((device, new))
+}
+
+/// Takes a box off the roster, with the owner `key` that was just confirmed for removing it, and
+/// returns the new roster. `None` when the roster does not list it, on a machine without a
+/// roster, and for this machine's own box, which signs for itself.
+///
+/// # Errors
+///
+/// The roster was signed by another owner key, or a file or database error.
+pub fn remove_box(app: &App, key: &SigningKey, name: &str) -> CyResult<Option<Verified<Roster>>> {
+    let Some(me) = Me::load(app)? else {
+        return Ok(None);
+    };
+    if me.name == name || me.roster.box_named(name).is_none() {
+        return Ok(None);
+    }
+    sign_next(app, key, |held| {
+        next(app, held, |r| r.boxes.retain(|b| b.name != name))
+    })
+    .map(Some)
 }
 
 // Pairing

@@ -284,6 +284,32 @@ other = 2002
             .unwrap()
     }
 
+    /// Runs `sql` on the box's database.
+    pub fn sql(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) {
+        let journal = cylinder::state::open_with(&self.state(), &self.workspaces()).unwrap();
+        journal.store().raw().execute(sql, args).unwrap();
+    }
+
+    /// Makes `child` a grant that the job of `parent` asked for.
+    pub fn adopt(&self, parent: &str, child: &str) {
+        self.sql(
+            "UPDATE grants SET requester = 'job', request = json_set(request, '$.parent', ?1)
+             WHERE id = ?2",
+            &[&parent, &child],
+        );
+    }
+
+    /// The lease of a grant, as its job reads it.
+    pub fn lease(&self, grant: &str) -> String {
+        std::fs::read_to_string(self.workspaces().join(grant).join("lease")).unwrap()
+    }
+
+    /// From now on this test user is the box's worker and no orchestrator.
+    pub fn become_worker(&self) {
+        self.write_passwd(&[("agentw", uid())]);
+        self.set_priv("worker = \"agentw\"");
+    }
+
     /// Every audit record on this box.
     pub fn audit(&self) -> Vec<Value> {
         let journal = cylinder::state::open_with(&self.state(), &self.workspaces()).unwrap();

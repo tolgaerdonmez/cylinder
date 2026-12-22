@@ -6,6 +6,7 @@
 //! manifests). The box verifies it against its configured owner key, refuses another box's name,
 //! a time more than [`MAX_SKEW_MS`] away and a nonce it has already accepted.
 
+use cylinder_approval::Signed;
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -47,6 +48,13 @@ pub enum Action {
         /// Why (audited).
         reason: String,
     },
+    /// Turn remote approvals on: create the box's approval key if needed and answer with its
+    /// public half, and store the roster when one is given.
+    Approvals {
+        /// The owner-signed roster.
+        #[serde(default)]
+        roster: Option<Signed>,
+    },
 }
 
 impl Action {
@@ -57,6 +65,7 @@ impl Action {
             Self::Receive(_) => "receive",
             Self::RotateKey(_) => "rotate-key",
             Self::Panic { .. } => "panic",
+            Self::Approvals { .. } => "approvals",
         }
     }
 }
