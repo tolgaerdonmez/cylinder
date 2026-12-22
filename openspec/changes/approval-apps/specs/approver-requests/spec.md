@@ -6,8 +6,8 @@ How the apps show a pending request and let the owner approve or deny it, how a 
 
 ## ADDED Requirements
 
-### Requirement: Pending requests are listed with the dangerous ones first
-Each app SHALL list every pending request the hub reports, across all boxes, with dangerous requests first and then the soonest expiry first. A request is dangerous when its signed `tier` is `strong` or its signed `prompt.severity` is `high`; the apps SHALL NOT derive danger from any other text.
+### Requirement: Pending requests are listed with those only the owner decides first
+Each app SHALL list every pending request the hub reports, across all boxes, first those with tier `strong`, which wait for the owner alone, then dangerous ones an orchestrator may decide too, then the others, and in each group the soonest expiry first. A request is dangerous when its signed `tier` is `strong` or its signed `prompt.severity` is `high`; the apps SHALL NOT derive danger from any other text.
 
 #### Scenario: Order
 - **WHEN** a `word` request expiring in 5 minutes and a `strong` request expiring in 50 minutes are pending
@@ -44,6 +44,14 @@ The tier `word` SHALL be labelled as one that the owner or an orchestrator may d
 #### Scenario: Word request
 - **WHEN** a `word` request is listed or opened
 - **THEN** its label reads "you or orchestrator"
+
+#### Scenario: Opened while it can be answered
+- **WHEN** a request is opened
+- **THEN** a `word` request says that the orchestrator may answer it too and that the first answer counts, and a `strong` one says that only the owner can answer it
+
+#### Scenario: Word request with admin access
+- **WHEN** a `word` request has the severity `high`
+- **THEN** it has the danger header, the ticks and deny as the default action, and is called "High-risk" and not "Strong"
 
 ### Requirement: On the Mac both voices are in view
 In the Mac app an opened request SHALL have two columns below the danger band: the requester and the agent's explanation on the left, cylinder's facts on the right. The menu bar panel SHALL grow wider for it.
@@ -100,7 +108,7 @@ For a request the kit marks unverified the screen SHALL say that the request cou
 - **THEN** the screen shows "not verified" and the failed check, has no approve action, and shows no text of the request
 
 ### Requirement: A dangerous request looks and behaves differently
-For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", SHALL make deny the default action in the place approve has otherwise, and SHALL ask for the ticks of the next requirement. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no tick.
+For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", or "High-risk" when its tier is `word`, SHALL make deny the default action in the place approve has otherwise, and SHALL ask for the ticks of the next requirement. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no tick.
 
 #### Scenario: Strong request
 - **WHEN** a `strong` request with two capabilities that need the owner and one automatic capability is opened

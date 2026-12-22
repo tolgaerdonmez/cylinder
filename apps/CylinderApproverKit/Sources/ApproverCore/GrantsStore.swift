@@ -120,7 +120,8 @@ final class GrantsStore: GrantsProviding {
             children: grant.children.map { GrantRef(box: grant.box, id: $0) }, createdAt: grant.createdAt.date,
             lastUsedAt: grant.lastUsedAt?.date, idleExpiresAt: grant.idleExpiresAt?.date,
             maxExpiresAt: grant.maxExpiresAt?.date, ending: ending, reportedAt: grant.reportedAt.date,
-            scope: grant.scope, command: grant.command.map(AgentCommand.init))
+            scope: grant.scope, command: grant.command.map(AgentCommand.init),
+            startedAt: grant.issuedAt?.date)
     }
 
     // MARK: Ending

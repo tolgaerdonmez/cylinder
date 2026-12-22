@@ -85,16 +85,22 @@ struct Content {
 
     private static func grant(
         _ id: String, box: String, tier: Tier, title: String, job: String, capabilities: [RequestedCapability],
-        minutesOld: Double, minutesLeft: Double, explanation: AgentExplanation? = nil
+        minutesOld: Double, minutesLeft: Double, explanation: AgentExplanation? = nil, device: String = "phone"
     ) -> GrantModel {
         GrantModel(
             id: GrantRef(box: box, id: id), state: .active, tier: tier, title: title, summary: "",
             explanation: explanation, claimedJob: AgentText(job), claimedHarness: AgentText("claude-code"),
             requester: .job, profile: "github-worker", repos: [], mode: "user", capabilities: capabilities,
-            decidedBy: .device, deviceName: "phone", parent: nil, children: [], createdAt: ago(minutesOld),
+            decidedBy: .device, deviceName: device, parent: nil, children: [], createdAt: ago(minutesOld + 4),
             lastUsedAt: ago(3), idleExpiresAt: now.addingTimeInterval(minutesLeft * 60),
-            maxExpiresAt: now.addingTimeInterval(minutesLeft * 60 + 7 * 3600), ending: nil, reportedAt: now)
+            maxExpiresAt: now.addingTimeInterval(minutesLeft * 60 + 7 * 3600), ending: nil, reportedAt: now,
+            startedAt: ago(minutesOld))
     }
+
+    static let grantWithLongNames = grant(
+        "g_10ng", box: "integration-runner-eu-central", tier: .strong, title: "k8s-operator on staging",
+        job: "rotate-the-build-runner-second-attempt", capabilities: strong.content!.capabilities, minutesOld: 96,
+        minutesLeft: 41, device: "the phone in the kitchen drawer")
 
     static func session(waiting: Bool) -> FixtureSession {
         let session = FixtureSession(fixtures, pending: waiting ? [strong, normal] : [])

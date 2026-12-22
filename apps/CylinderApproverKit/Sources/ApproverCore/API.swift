@@ -488,13 +488,18 @@ public struct GrantModel: Hashable, Sendable, Identifiable {
     public let scope: GrantScope?
     /// What the job said it would run. The agent's words.
     public let command: AgentCommand?
+    /// When the agent began to use it, right after the approval. `nil` before that. `createdAt` is when it
+    /// was asked for, and the hub does not say when it was approved: that is in the request's
+    /// `ResolutionModel.at`.
+    public let startedAt: Date?
     public init(
         id: GrantRef, state: GrantState, tier: Tier, title: String, summary: String,
         explanation: AgentExplanation?, claimedJob: AgentText?, claimedHarness: AgentText?,
         requester: RequesterRole, profile: String?, repos: [String], mode: String,
         capabilities: [RequestedCapability], decidedBy: DecidedBy?, deviceName: String?, parent: GrantRef?,
         children: [GrantRef], createdAt: Date, lastUsedAt: Date?, idleExpiresAt: Date?, maxExpiresAt: Date?,
-        ending: GrantEnding?, reportedAt: Date, scope: GrantScope? = nil, command: AgentCommand? = nil
+        ending: GrantEnding?, reportedAt: Date, scope: GrantScope? = nil, command: AgentCommand? = nil,
+        startedAt: Date? = nil
     ) {
         self.id = id
         self.state = state
@@ -521,6 +526,7 @@ public struct GrantModel: Hashable, Sendable, Identifiable {
         self.reportedAt = reportedAt
         self.scope = scope
         self.command = command
+        self.startedAt = startedAt
     }
 }
 

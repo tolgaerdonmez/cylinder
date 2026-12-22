@@ -30,8 +30,8 @@ public struct MenuBarLabel: View {
         let waiting =
             switch (state.pending, state.hasDangerous) {
             case (0, _): "nothing waits"
-            case (1, true): "1 strong request waiting"
-            case (let count, true): "\(count) requests waiting, at least one of them strong"
+            case (1, true): "1 high-risk request waiting"
+            case (let count, true): "\(count) requests waiting, at least one of them high-risk"
             case (let count, false): "\(Wording.count(count, "request")) waiting"
             }
         return "Cylinder Approver, \(waiting)"

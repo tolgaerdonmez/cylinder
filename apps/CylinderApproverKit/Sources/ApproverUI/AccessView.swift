@@ -44,7 +44,10 @@ public struct AccessView: View {
             SectionHead(title, trailing: "\(grants.count)").padding(.top, 16).padding(.bottom, 4)
             ForEach(GrantModel.underTheirParents(GrantModel.strongFirst(grants)), id: \.grant.id) { grant, isUnder in
                 Button { navigation.push(.grant(grant.id), in: .access) } label: {
-                    GrantRow(grant: grant, reach: grant.reach(among: session.grants.grants), showsChevron: true)
+                    GrantRow(
+                        grant: grant, reach: grant.reach(among: session.grants.grants),
+                        resolution: grant.request(in: session.pending.earlier)?.resolution,
+                        showsChevron: true)
                         .padding(.leading, isUnder ? 28 : 0)
                         .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
                 }
@@ -79,6 +82,8 @@ struct GrantRow: View {
     let grant: GrantModel
     /// For a grant a running job got: what it was approved for.
     var reach: Text?
+    /// How its request ended, where that is at hand: when it was approved, and why by an orchestrator.
+    var resolution: ResolutionModel?
     var showsChevron = false
 
     private var who: Text {
@@ -109,6 +114,9 @@ struct GrantRow: View {
                     Live { now in
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(who)\(Text(verbatim: approvedAt(now)))").font(.footnote).foregroundStyle(.secondary)
+                            if let orchestratorReason = resolution?.orchestratorReason {
+                                Text("Its reason: \(Text.agent(orchestratorReason))").font(.footnote).foregroundStyle(.secondary)
+                            }
                             if let ending = grant.ending {
                                 Text(verbatim: Wording.ending(ending, box: grant.id.box, now: now).title)
                                     .font(.footnote.weight(.medium)).foregroundStyle(Tone.caution)
@@ -136,7 +144,10 @@ struct GrantRow: View {
     }
 
     private func approvedAt(_ now: Date) -> String {
-        grant.decidedBy == nil || grant.tier == .auto ? "" : " \(Wording.atMoment(grant.createdAt, now: now))"
+        guard grant.decidedBy != nil, grant.tier != .auto else { return "" }
+        // Never the time of the request: that is not when it was approved.
+        if let resolution { return " \(Wording.atMoment(resolution.at, now: now))" }
+        return grant.startedAt.map { " · in use since \(Wording.moment($0, now: now))" } ?? ""
     }
 }
 
@@ -203,10 +214,7 @@ struct GrantReason: Equatable {
     let isSigned: Bool
 
     init?(_ grant: GrantModel, _ earlier: [EarlierRequestModel]) {
-        // `content` is only there when the bytes verify. Grant ids are unique per box only.
-        let request = earlier.first {
-            $0.resolution.state == .approved && $0.box == grant.id.box && $0.content?.grant?.grant == grant.id.id
-        }
+        let request = grant.request(in: earlier)
         guard let explanation = request?.content?.explanation ?? grant.explanation else { return nil }
         self.explanation = explanation
         isSigned = request != nil
@@ -258,6 +266,9 @@ struct GrantView: View {
                     Divider()
                     AgentLetter(explanation: reason.explanation, signature: reason.signature)
                 }
+                if let reason = grant.request(in: session.pending.earlier)?.resolution.orchestratorReason {
+                    OrchestratorReason(reason: reason)
+                }
                 if let command = grant.command { AgentCommandView(command: command) }
                 Divider()
             }
@@ -306,7 +317,11 @@ struct GrantView: View {
         if let decided = Wording.decided("Approved", by: grant.decidedBy, device: grant.deviceName) {
             FactRow("Given", grant.tier == .auto ? "Automatically, by your policy" : decided)
         }
-        FactRow("Since", Wording.moment(grant.createdAt, now: now))
+        FactRow("Asked", Wording.moment(grant.createdAt, now: now))
+        if let resolution = grant.request(in: session.pending.earlier)?.resolution {
+            FactRow("Approved", Wording.moment(resolution.at, now: now))
+        }
+        if let started = grant.startedAt { FactRow("In use since", Wording.moment(started, now: now)) }
         FactRow("Last used", grant.lastUsedAt.map { Wording.ago($0, now: now) } ?? "Not yet")
         if let idle = grant.idleExpiresAt { FactRow("Ends if not used", Wording.moment(idle, now: now)) }
         if let end = grant.maxExpiresAt { FactRow("Ends at the latest", Wording.moment(end, now: now)) }
@@ -328,6 +343,14 @@ struct GrantView: View {
 }
 
 extension GrantModel {
+    /// The approved request behind it. With `content` only when its bytes verify, so also only then
+    /// found here. Grant ids are unique per box only.
+    func request(in earlier: [EarlierRequestModel]) -> EarlierRequestModel? {
+        earlier.first {
+            $0.resolution.state == .approved && $0.box == id.box && $0.content?.grant?.grant == id.id
+        }
+    }
+
     static func strongFirst(_ grants: [GrantModel]) -> [GrantModel] {
         grants.filter { $0.tier == .strong } + grants.filter { $0.tier != .strong }
     }

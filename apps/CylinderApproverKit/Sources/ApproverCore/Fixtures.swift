@@ -375,7 +375,8 @@ public struct Fixtures: Sendable {
                 capabilities: base.capabilities, decidedBy: base.decidedBy, deviceName: base.deviceName,
                 parent: GrantRef(box: "devbox", id: "g_91ab"), children: [], createdAt: base.createdAt,
                 lastUsedAt: base.lastUsedAt, idleExpiresAt: base.idleExpiresAt, maxExpiresAt: base.maxExpiresAt,
-                ending: nil, reportedAt: base.reportedAt, scope: scope, command: command)
+                ending: nil, reportedAt: base.reportedAt, scope: scope, command: command,
+                startedAt: base.startedAt)
         }
         return [
             made("g_91ac", .once, jobRequest.content?.command, maxHours: 1), made("g_91ad", .job, nil, maxHours: 5),
@@ -410,7 +411,8 @@ public struct Fixtures: Sendable {
             decidedBy: decidedBy, deviceName: device, parent: nil,
             children: children.map { GrantRef(box: box, id: $0) }, createdAt: ago(minutesOld),
             lastUsedAt: ago(minutesOld / 4), idleExpiresAt: later(60 - minutesOld / 4),
-            maxExpiresAt: later(maxHours * 60 - minutesOld), ending: ending, reportedAt: ago(1))
+            maxExpiresAt: later(maxHours * 60 - minutesOld), ending: ending, reportedAt: ago(1),
+            startedAt: ago(minutesOld))
     }
 
     // MARK: Activity

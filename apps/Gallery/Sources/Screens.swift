@@ -19,7 +19,7 @@ struct Shot {
     static let names = [
         "requests", "quiet", "normal", "strong", "strong-ready", "strong-one-missing", "long", "forged", "unknown-kind",
         "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
-        "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "activity", "boxes", "box", "device",
+        "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "grant-long", "activity", "boxes", "box", "device",
         "settings", "offline", "removed", "new-device", "pairing", "paste", "offered", "words", "pairing-failed", "locked",
         "empty", "phone-cut-off", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
     ]
@@ -101,6 +101,10 @@ struct Shot {
         case "grant":
             session = two
             route = .grant(GrantRef(box: "harbor", id: "g_12cc"))
+        case "grant-long":
+            two.fixtureGrants.grants = [Content.grantWithLongNames]
+            session = two
+            route = .grant(Content.grantWithLongNames.id)
         case "activity", "boxes", "settings": session = two
         case "box":
             session = two

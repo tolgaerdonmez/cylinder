@@ -25,11 +25,11 @@ Request content, list rows, banners, the danger header and the key-check words S
 - **THEN** its header has an opaque fill and its text contrast does not depend on what is behind it
 
 ### Requirement: Danger is not carried by colour alone
-A dangerous request SHALL differ from a harmless one by a symbol, the word "Strong", its position in the list and the layout of its actions, in addition to colour.
+A dangerous request SHALL differ from a harmless one by a symbol, the word "Strong" or "High-risk", its position in the list and the layout of its actions, in addition to colour.
 
 #### Scenario: Colour removed
 - **WHEN** the request screen is rendered in greyscale
-- **THEN** the warning symbol, the word "Strong" and the ticks on the capabilities are still present
+- **THEN** the warning symbol, the word "Strong" or "High-risk" and the ticks on the capabilities are still present
 
 ### Requirement: Who speaks is not carried by colour alone
 The agent's words SHALL differ from those of cylinder and the app by the serif typeface and quotation marks, in light and dark, at every text size and on both platforms. The app's own text SHALL NOT use the serif typeface. A command an agent wrote MAY be monospaced instead, in quotation marks and named as the agent's.

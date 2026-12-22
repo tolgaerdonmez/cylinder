@@ -422,6 +422,82 @@ import Testing
         }
     }
 
+    /// "Strong" means that only the owner decides. A `word` request with admin access is dangerous and
+    /// still one an orchestrator may answer.
+    @Test func strongIsOnlyWhatTheOwnerDecidesAlone() throws {
+        let old = fixtures.strongRequest, content = try #require(old.content)
+        let risky = RequestModel(
+            id: "ar_risky", box: old.box, boxIsEnforced: true,
+            content: RequestContent(
+                title: content.title, kind: .grant, tier: .word, severity: .high, requester: content.requester,
+                explanation: content.explanation, capabilities: content.capabilities.map {
+                    RequestedCapability(
+                        capability: $0.capability, text: $0.text, verdict: .word, labels: [], access: .admin,
+                        severity: .high)
+                }, risks: [], grant: content.grant, createdAt: content.createdAt, expiresAt: content.expiresAt),
+            failure: nil, isSupported: true, decidability: .onThisDevice, shorterLifetimes: [], lastRefusal: nil,
+            rawJSON: "", digest: "", boxKeyFingerprint: nil)
+        #expect(risky.isDangerous)
+        for (request, only) in [(old, true), (risky, false), (fixtures.wordRequest, false)] {
+            let page = spoken(request) {
+                for tick in request.capabilitiesToConfirm { $0.confirm(tick, true, of: request) }
+            }
+            #expect(page.contains("Only you can answer this.") == only)
+            #expect(page.contains("Your orchestrator may answer this too. The first answer counts.") == !only)
+            #expect(page.contains { $0.lowercased().contains("strong") } == only)
+            #expect(Screen(RequestRow(request: request) {}).spoken.joined().lowercased().contains("strong") == only)
+        }
+        #expect(spoken(risky).contains { $0.contains("High-risk approval") })
+        // Over: nobody answers any more.
+        let over = spoken(fixtures.wordRequest) { $0.phase = .expired }
+        #expect(!over.contains { $0.contains("The first answer counts") })
+    }
+
+    /// Asked for at one time and approved ten minutes later: the row never gives the first as the second.
+    @Test func theTimeOfTheApprovalIsNotTheTimeOfTheRequest() throws {
+        let base = fixtures.grants[0]
+        func ago(_ minutes: Double) -> Date { fixtures.now.addingTimeInterval(-minutes * 60) }
+        func grant(startedAt: Date?) -> GrantModel {
+            GrantModel(
+                id: base.id, state: .active, tier: .strong, title: base.title, summary: "", explanation: nil,
+                claimedJob: nil, claimedHarness: nil, requester: .job, profile: nil, repos: [], mode: "user",
+                capabilities: base.capabilities, decidedBy: .device, deviceName: "phone", parent: nil, children: [],
+                createdAt: ago(40), lastUsedAt: nil, idleExpiresAt: nil, maxExpiresAt: nil, ending: nil,
+                reportedAt: ago(1), startedAt: startedAt)
+        }
+        func time(_ minutes: Double) -> String { Wording.moment(ago(minutes), now: fixtures.now) }
+        func row(_ grant: GrantModel, _ resolution: ResolutionModel? = nil) -> String {
+            Screen(GrantRow(grant: grant, resolution: resolution)).spoken.joined()
+        }
+        let resolution = ResolutionModel(
+            state: .approved, decision: .approve, decidedBy: .device, deviceName: "phone", at: ago(30), note: nil)
+        #expect(row(grant(startedAt: ago(20)), resolution).contains("approved on phone \(Wording.atMoment(ago(30), now: fixtures.now))"))
+        #expect(row(grant(startedAt: ago(20))).contains("approved on phone · in use since \(time(20))"))
+        let unused = row(grant(startedAt: nil))
+        #expect(unused.contains("approved on phone") && !unused.contains(time(40)))
+    }
+
+    @Test func aGrantShowsWhyTheOrchestratorApproved() throws {
+        let grant = given(fixtures.grants[0], id: "g_91ab", by: .orchestrator)
+        let signed = try #require(fixtures.earlierRequests.first { $0.content?.grant?.grant == "g_91ab" })
+        let session = FixtureSession(fixtures)
+        session.fixtureGrants.grants = [grant]
+        func shows() -> [Bool] {
+            [
+                Screen(AccessView(session: session, navigation: ApproverNavigation())).spoken.joined(),
+                Screen(GrantView(session: session, reference: grant.id), height: 1600).spoken.joined(),
+            ].map { $0.contains("“The job only reads pull requests") }
+        }
+        session.fixturePending.earlier = [
+            EarlierRequestModel(
+                id: signed.id, box: signed.box, title: signed.title, content: signed.content,
+                resolution: fixtures.approvedByOrchestrator)
+        ]
+        #expect(shows() == [true, true])
+        session.fixturePending.earlier = []
+        #expect(shows() == [false, false])
+    }
+
     /// Each kind of key declares what it is. A debug build has keys without a lock, says so and can pair.
     /// The words are on the device alone. Both sides say that wrong ones will come.
     @Test func wordsToCompare() {
@@ -473,7 +549,8 @@ import Testing
             repos: grant.repos, mode: grant.mode, capabilities: grant.capabilities, decidedBy: by,
             deviceName: grant.deviceName, parent: parent.map { GrantRef(box: grant.id.box, id: $0) }, children: [],
             createdAt: grant.createdAt, lastUsedAt: grant.lastUsedAt, idleExpiresAt: grant.idleExpiresAt,
-            maxExpiresAt: grant.maxExpiresAt, ending: nil, reportedAt: grant.reportedAt)
+            maxExpiresAt: grant.maxExpiresAt, ending: nil, reportedAt: grant.reportedAt,
+            startedAt: grant.startedAt)
     }
 
     /// A job's further grants stand under its first one and say what they are for. None vanishes.

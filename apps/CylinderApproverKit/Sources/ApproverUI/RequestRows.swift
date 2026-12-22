@@ -94,7 +94,7 @@ struct RequestRow: View {
             return "Request that is not verified. \(Wording.failure(request.failure)) You can only deny it."
         }
         let name = content.requester.claimedJob.map { "An agent that calls itself \($0.spoken)" } ?? "An agent without a name"
-        return "\(request.isDangerous ? "Strong request" : "Request"). \(name), on \(request.box), "
+        return "\(RequestPage.title(request)). \(name), on \(request.box), "
             + "writes: \(content.explanation.what.spoken). \(content.explanation.why.spoken). "
             + "cylinder says: \(Wording.tier(content.tier)), \(Wording.facts(content))."
             + (request.scopes == nil ? "" : " A running job asks for more.")
