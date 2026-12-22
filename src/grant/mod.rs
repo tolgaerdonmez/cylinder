@@ -8,6 +8,8 @@
 
 use std::fmt::Write as _;
 pub mod approve;
+pub mod child;
+pub mod scope;
 pub mod wait;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +20,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use self::scope::{Scope, covering};
 use crate::app::App;
 use crate::clock::rfc3339;
 use crate::fsutil;
@@ -86,8 +89,8 @@ impl State {
 pub enum DecidedBy {
     /// Policy alone (`auto` and `deny`).
     Policy,
-    /// The orchestrator, relaying the owner's word.
-    Quote,
+    /// An orchestrator, in its own name.
+    Orchestrator,
     /// An approver device, by a verified signature.
     Device,
     /// The owner key, by a verified signature.
@@ -108,7 +111,7 @@ impl DecidedBy {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Policy => "policy",
-            Self::Quote => "quote",
+            Self::Orchestrator => "orchestrator",
             Self::Device => "device",
             Self::OwnerKey => "owner-key",
             Self::LocalPresence => "local-presence",
@@ -293,9 +296,8 @@ pub struct Grant {
     pub verdict: Verdict,
     /// cylinder's summary of the request (shown in approvals).
     pub summary: String,
-    /// The `word` code.
-    pub code: Option<String>,
-    /// The owner's relayed quote.
+    /// The owner's relayed words, on a `word` grant approved before orchestrators decided in
+    /// their own name.
     pub quote: Option<String>,
     /// The `strong` factor.
     pub factor: Option<String>,
@@ -321,7 +323,8 @@ pub struct Grant {
     pub explanation: Option<Explanation>,
     /// The approval prompt as JSON (see [`stored_prompt`]).
     pub prompt: Option<String>,
-    /// The owner's note to the requester, one line.
+    /// What the decider tells the requester, one line: the owner's note, or an orchestrator's
+    /// reason (see `decided_by`).
     pub note: Option<String>,
     /// Who decided it (a [`DecidedBy`] name).
     pub decided_by: Option<String>,
@@ -329,6 +332,12 @@ pub struct Grant {
     pub device: Option<String>,
     /// An approved grant must be issued before this.
     pub approved_until: Option<i64>,
+    /// What the approval covers; only a job's request has a scope.
+    pub scope: Option<Scope>,
+    /// The command the job named: its own words, recorded and not checked.
+    pub command: Option<Vec<String>>,
+    /// When the one run of a `once` grant started.
+    pub run_started_at: Option<i64>,
 }
 
 /// The prompt stored with a grant that needed an approval; `None` for other grants and for those
@@ -338,10 +347,10 @@ pub fn stored_prompt(grant: &Grant) -> Option<StoredPrompt> {
     serde_json::from_str(grant.prompt.as_deref()?).ok()
 }
 
-const COLUMNS: &str = "id, subject, profile, requester, state, request, verdict, summary, code, \
+const COLUMNS: &str = "id, subject, profile, requester, state, request, verdict, summary, \
                        quote, factor, error, fiber_id, lease_hash, created_at, pending_until, \
                        issued_at, max_expires_at, last_used_at, end_on_exit, explanation, prompt, note, \
-                       decided_by, device, approved_until";
+                       decided_by, device, approved_until, scope, command, run_started_at";
 
 fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, String)> {
     let request: String = r.get(5)?;
@@ -373,26 +382,30 @@ fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, String)> {
             },
             verdict: serde_json::from_value(Value::String(verdict)).unwrap_or(Verdict::Deny),
             summary: r.get(7)?,
-            code: r.get(8)?,
-            quote: r.get(9)?,
-            factor: r.get(10)?,
-            error: r.get(11)?,
-            fiber_id: r.get(12)?,
-            lease_hash: r.get(13)?,
-            created_at: r.get(14)?,
-            pending_until: r.get(15)?,
-            issued_at: r.get(16)?,
-            max_expires_at: r.get(17)?,
-            last_used_at: r.get(18)?,
-            end_on_exit: r.get::<_, i64>(19)? != 0,
+            quote: r.get(8)?,
+            factor: r.get(9)?,
+            error: r.get(10)?,
+            fiber_id: r.get(11)?,
+            lease_hash: r.get(12)?,
+            created_at: r.get(13)?,
+            pending_until: r.get(14)?,
+            issued_at: r.get(15)?,
+            max_expires_at: r.get(16)?,
+            last_used_at: r.get(17)?,
+            end_on_exit: r.get::<_, i64>(18)? != 0,
             explanation: r
-                .get::<_, Option<String>>(20)?
+                .get::<_, Option<String>>(19)?
                 .and_then(|e| serde_json::from_str(&e).ok()),
-            prompt: r.get(21)?,
-            note: r.get(22)?,
-            decided_by: r.get(23)?,
-            device: r.get(24)?,
-            approved_until: r.get(25)?,
+            prompt: r.get(20)?,
+            note: r.get(21)?,
+            decided_by: r.get(22)?,
+            device: r.get(23)?,
+            approved_until: r.get(24)?,
+            scope: r.get::<_, Option<String>>(25)?.map(|s| scope::parse(&s)),
+            command: r
+                .get::<_, Option<String>>(26)?
+                .and_then(|c| serde_json::from_str(&c).ok()),
+            run_started_at: r.get(27)?,
         },
         request,
     ))
@@ -593,17 +606,20 @@ pub struct Denial {
     pub by: DecidedBy,
     /// The approver device, for a device's decision.
     pub device: Option<String>,
-    /// The owner's note to the requester; kept as one line of at most 200 characters.
+    /// The owner's note to the requester, or the orchestrator's reason; kept as one line of at
+    /// most 200 characters.
     pub note: Option<String>,
     /// More fields for the audit record (an object), such as the signed decision.
     pub audit: Value,
 }
 
-/// `cy deny`: refuses a pending grant, with a note the requester sees as `owner says:`.
+/// `cy deny`: refuses a pending grant, with a note the requester sees as `owner says:` or
+/// `orchestrator says:`.
 ///
 /// # Errors
 ///
-/// `approval.job` when a job denies on its own, or a grant that is not pending.
+/// `approval.job` when a job denies on its own, `approval.reason_missing` when an orchestrator
+/// gives no reason, or a grant that is not pending.
 pub fn deny(app: &App, id: &str, by: DecidedBy, note: Option<&str>) -> CyResult<Report> {
     deny_with(
         app,
@@ -635,7 +651,11 @@ pub fn deny_with(app: &App, id: &str, denial: Denial) -> CyResult<Report> {
         return Err(CyError::new("approval.job", "a job cannot deny grants"));
     }
     let note = clean_note(note.as_deref())?;
+    let orchestrator = by == DecidedBy::Orchestrator;
     let grant = decide_pending(app, id, |tx, grant, now| {
+        if orchestrator && note.is_none() {
+            return Ok(Err(reason_missing("deny", id)));
+        }
         tx.conn().execute(
             "UPDATE grants SET state = 'denied', decided_at = ?1, decided_by = ?2, device = ?3,
                                note = ?4
@@ -645,7 +665,7 @@ pub fn deny_with(app: &App, id: &str, denial: Denial) -> CyResult<Report> {
         let mut data = object(audit);
         data["by"] = json!(by);
         data["device"] = json!(device);
-        data["note"] = json!(note);
+        data[if orchestrator { "reason" } else { "note" }] = json!(note);
         data["verdict"] = json!(grant.verdict);
         data["summary"] = json!(grant.summary);
         audit_decision(tx, "grant.denied", id, by, data)?;
@@ -662,16 +682,25 @@ fn object(value: Value) -> Value {
     if value.is_object() { value } else { json!({}) }
 }
 
-/// The longest note from the owner, in characters.
+fn reason_missing(verb: &str, id: &str) -> CyError {
+    CyError::new(
+        "approval.reason_missing",
+        format!("an orchestrator decides in its own name and says why; grant `{id}` stays pending"),
+    )
+    .exit(crate::output::EXIT_USAGE)
+    .hint(format!("run `cy {verb} {id} --reason \"<why>\"`"))
+}
+
+/// The longest note or reason, in characters.
 const MAX_NOTE: usize = 200;
 
-/// The owner's note as one line; `None` when there is nothing to say.
+/// A note or reason as one line; `None` when there is nothing to say.
 fn clean_note(note: Option<&str>) -> CyResult<Option<String>> {
     let note = note.map(one_line).filter(|n| !n.is_empty());
     if note.as_ref().is_some_and(|n| n.chars().count() > MAX_NOTE) {
         return Err(CyError::new(
             "approval.note_too_long",
-            format!("the note may have at most {MAX_NOTE} characters"),
+            format!("a note or reason may have at most {MAX_NOTE} characters"),
         )
         .exit(crate::output::EXIT_USAGE));
     }
@@ -686,7 +715,9 @@ fn explain(what: Option<&str>, why: Option<&str>) -> CyResult<Option<Explanation
         if length > max {
             return Err(CyError::new(
                 "grant.explanation_too_long",
-                format!("`{flag}` has {length} characters; at most {max} are shown to the owner"),
+                format!(
+                    "`{flag}` has {length} characters; at most {max} are shown to whoever decides"
+                ),
             )
             .exit(crate::output::EXIT_USAGE)
             .hint("say it shorter; nothing is cut for you"));
@@ -698,7 +729,7 @@ fn explain(what: Option<&str>, why: Option<&str>) -> CyResult<Option<Explanation
     Ok(what.zip(why).map(|(what, why)| Explanation { what, why }))
 }
 
-/// The refusal of a request the owner would have to decide without knowing what it is for. The
+/// The refusal of a request someone would have to decide without knowing what it is for. The
 /// hint is the call that was made, completed, so that the next try works.
 fn unexplained(new: &NewGrant, verdict: Verdict) -> CyError {
     let given = |text: &Option<String>| text.as_deref().map(one_line).filter(|t| !t.is_empty());
@@ -708,16 +739,7 @@ fn unexplained(new: &NewGrant, verdict: Verdict) -> CyError {
         (None, _) => "`--what` is missing",
         _ => "`--why` is missing",
     };
-    let word = |s: &str| {
-        let plain = s
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b));
-        if plain && !s.is_empty() {
-            s.to_owned()
-        } else {
-            workspace::sh_quote(s)
-        }
-    };
+    let word = scope::shell_word;
     let mut call = format!(
         "cy grant {} --profile {}",
         word(&new.subject),
@@ -751,10 +773,13 @@ fn unexplained(new: &NewGrant, verdict: Verdict) -> CyError {
             "The release build fails on empty input and the fix belongs in this repository"
         )
     );
+    if !new.command.is_empty() {
+        let _ = write!(call, " -- {}", scope::shell(&new.command));
+    }
     CyError::new(
         "grant.explanation_missing",
         format!(
-            "this grant needs the owner's approval (`{verdict}`), and the owner must be able to \
+            "this grant needs an approval (`{verdict}`), and whoever decides must be able to \
              understand it: {missing}. Nothing was stored"
         ),
     )
@@ -816,6 +841,8 @@ pub struct NewGrant {
     pub what: Option<String>,
     /// Why it needs this access.
     pub why: Option<String>,
+    /// The program and arguments a job says it needs the access for; empty for none.
+    pub command: Vec<String>,
     /// Who asks; default [`requester_from_env`].
     pub requester: Option<(Requester, Option<String>)>,
     /// The process that called `cy-priv`, for `requester.observed`.
@@ -896,17 +923,25 @@ fn overdue_now(app: &App, grant: &Grant) -> Option<Grant> {
         .filter(|g| g.state == State::Expired)
 }
 
+/// Whose words the grant's note is.
+fn decider(grant: &Grant) -> &'static str {
+    if grant.decided_by.as_deref() == Some(DecidedBy::Orchestrator.as_str()) {
+        "orchestrator"
+    } else {
+        "owner"
+    }
+}
+
 /// Appends what must happen next to a grant that is not issued yet.
 fn next_step(text: &mut String, grant: &Grant, needs: Option<&str>) {
     match needs {
         Some("word") => {
             let _ = write!(
                 text,
-                "\nneeds the owner's word: relay the summary and code {}; then \
-             `cy approve {} --quote \"<their words>\"` and `cy grant resume {}`",
-                grant.code.as_deref().unwrap_or("?"),
-                grant.id,
-                grant.id
+                "\nneeds an orchestrator, which decides in its own name: `cy approve {id} --reason \
+                 \"<why>\"` or `cy deny {id} --reason \"<why>\"`; the owner may decide it too. Then \
+                 `cy grant resume {id}`",
+                id = grant.id
             );
         }
         Some("strong") => {
@@ -949,6 +984,7 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         .filter(|_| grant.state == State::Active)
         .and_then(|f| app.journal().ok()?.fiber(f).ok()?.expires_at);
     let warnings: Vec<&str> = separation_warning().into_iter().collect();
+    let help = scope::help(grant);
     let json = json!({
         "grant": grant.id,
         "state": grant.state,
@@ -963,7 +999,6 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "harness": grant.request.harness,
         "summary": grant.summary,
         "needs": needs,
-        "code": if pending { grant.code.clone() } else { None },
         "pending_until": grant.pending_until.map(rfc3339),
         "request": request_id(app, &grant.id),
         "wait": pending.then(|| format!("cy grant wait {}", grant.id)),
@@ -972,6 +1007,9 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "decided_by": grant.decided_by,
         "device": grant.device,
         "note": grant.note,
+        "scope": grant.scope,
+        "command": grant.command,
+        "help": help,
         "workspace": workspace,
         "env": workspace.as_ref().map(|w| w.join("env")),
         "expires_at": expires_at.map(rfc3339),
@@ -989,8 +1027,11 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     if pending {
         let _ = write!(text, "\nto wait for the answer: cy grant wait {}", grant.id);
     }
+    if let Some(help) = &help {
+        let _ = write!(text, "\n{help}");
+    }
     if let Some(note) = &grant.note {
-        let _ = write!(text, "\nowner says: {}", quoted(note));
+        let _ = write!(text, "\n{} says: {}", decider(grant), quoted(note));
     }
     if let Some(w) = &workspace {
         let _ = write!(
@@ -1011,19 +1052,16 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     }
     // Agent text comes last, after everything cylinder says itself.
     if let Some(explanation) = grant.explanation.as_ref().filter(|_| pending) {
+        if let Some(command) = &grant.command {
+            let _ = write!(
+                text,
+                "\nrequester names the command: {}",
+                scope::shell(command)
+            );
+        }
         let _ = write!(text, "\n{explanation}");
     }
     Report::with(outcome, json, text)
-}
-
-fn word_code() -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    let mut bytes = [0u8; 6];
-    getrandom::fill(&mut bytes).expect("operating system randomness");
-    bytes
-        .iter()
-        .map(|b| char::from(ALPHABET[usize::from(*b) % ALPHABET.len()]))
-        .collect()
 }
 
 fn expand(profile: &crate::config::Profile, repos: &[String]) -> Vec<String> {
@@ -1046,7 +1084,7 @@ fn expand(profile: &crate::config::Profile, repos: &[String]) -> Vec<String> {
 /// # Errors
 ///
 /// A bad request (unknown profile, bad repository or subject, an explanation that is too long),
-/// `grant.explanation_missing` when it needs the owner, or a failure while issuing.
+/// `grant.explanation_missing` when it needs an approval, or a failure while issuing.
 #[allow(clippy::too_many_lines)] // one linear flow: validate, decide, record, issue
 pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let explanation = explain(new.what.as_deref(), new.why.as_deref())?;
@@ -1083,8 +1121,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         policy_max,
     )?;
     let box_name = app.box_name()?;
-    let mode = new.mode.unwrap_or(app.github_config()?.mode);
+    let mut mode = new.mode.unwrap_or(app.github_config()?.mode);
     let (requester, parent) = new.requester.clone().unwrap_or_else(requester_from_env);
+    let command = scope::named_command(new.command.clone(), parent.as_ref())?;
     let capabilities = expand(&profile, &repos);
     if capabilities.is_empty() {
         return Err(
@@ -1093,6 +1132,24 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         );
     }
     let journal = app.journal()?;
+    let mut max_ttl = max_ttl;
+    let mut child_ends_by = None;
+    if let Some(parent) = &parent {
+        sweep(app)?;
+        let now = app.clock.now_ms();
+        let (ends_by, own_mode) = journal
+            .store()
+            .read(|conn| Ok(child::admit(conn, parent)?))?
+            .and_then(|()| {
+                child::deliverable(app, &capabilities)?;
+                let ends_by = child::ends_by(&journal, parent, now)?;
+                Ok((ends_by, child::mode(&journal, parent, new.mode)?))
+            })
+            .map_err(|e| child::refuse(&journal, parent, &new, e))?;
+        max_ttl = max_ttl.min(ends_by - now);
+        child_ends_by = Some(ends_by);
+        mode = own_mode;
+    }
     let host = Host::start(app).await?;
     let kernel = Kernel::new(
         app.config.kernel.clone(),
@@ -1128,8 +1185,14 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         .collect();
     verdict = verdict.stricter(policy::grant_floor(&parsed, max_ttl, policy_max));
     let reason = policy::grant_floor_reason(&parsed, max_ttl, policy_max);
-    let needs_owner = matches!(verdict, Verdict::Word | Verdict::Strong);
-    if needs_owner && explanation.is_none() {
+    // What a rule grants a job at once is as narrow as an approval that names no scope.
+    let scope = (verdict == Verdict::Auto && parent.is_some()).then_some(Scope::Once);
+    let once_ttl = app.config.once_ttl()?;
+    if scope.is_some() {
+        max_ttl = max_ttl.min(once_ttl);
+    }
+    let needs_approval = matches!(verdict, Verdict::Word | Verdict::Strong);
+    if needs_approval && explanation.is_none() {
         host.stop().await;
         return Err(unexplained(&new, verdict));
     }
@@ -1152,10 +1215,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         Verdict::Auto => State::Approved,
         Verdict::Word | Verdict::Strong => State::Pending,
     };
-    let code = (verdict == Verdict::Word).then(word_code);
     let summary = summary(&new.subject, &request, reason.as_deref());
     let pending = state == State::Pending;
-    let pending_until = pending.then(|| now + pending_ttl);
+    let pending_until = pending.then(|| (now + pending_ttl).min(child_ends_by.unwrap_or(i64::MAX)));
     let approved_until = (state == State::Approved).then(|| now + approved_ttl);
     let prompt = explanation
         .clone()
@@ -1184,12 +1246,22 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         return Err(e);
     }
     let text = serde_json::to_string(&request).map_err(CyError::internal)?;
-    journal.store().write(|tx| {
+    let command = command
+        .map(|c| serde_json::to_string(&c))
+        .transpose()
+        .map_err(CyError::internal)?;
+    let stored = journal.store().write(|tx| {
+        if let Some(parent) = &request.parent
+            && let Err(e) = child::admit(tx.conn(), parent)?
+        {
+            return Ok(Err(e));
+        }
         tx.conn().execute(
             "INSERT INTO grants (id, subject, profile, requester, state, request, verdict, summary,
-                                 code, error, created_at, decided_at, pending_until, explanation,
-                                 prompt, decided_by, approved_until)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                 error, created_at, decided_at, pending_until, explanation,
+                                 prompt, decided_by, approved_until, scope, command)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18)",
             params![
                 id,
                 new.subject,
@@ -1199,7 +1271,6 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 text,
                 verdict.to_string(),
                 summary,
-                code,
                 denial,
                 now,
                 (!pending).then_some(now),
@@ -1208,6 +1279,8 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 prompt,
                 decided_by.map(DecidedBy::as_str),
                 approved_until,
+                scope.map(Scope::as_str),
+                command,
             ],
         )?;
         let action = match state {
@@ -1215,7 +1288,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             State::Pending => "grant.pending",
             _ => "grant.approved",
         };
-        let request = if let Some(me) = &approvals {
+        let approval = if let Some(me) = &approvals {
             let grant = load(tx.conn(), &id)?.map_err(rolled_back)?;
             stored_prompt(&grant)
                 .map(|p| {
@@ -1225,6 +1298,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                         &grant,
                         &p,
                         observed(app, new.caller.as_ref()),
+                        once_ttl,
                     )
                 })
                 .transpose()?
@@ -1236,19 +1310,26 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             action,
             &id,
             &json!({
-                "request": request,
+                "request": approval,
                 "subject": new.subject,
                 "profile": new.profile,
                 "requester": requester,
                 "verdict": verdict,
                 "summary": summary,
-                "code": code,
                 "reason": denial,
                 "explanation": explanation,
+                "command": new.command,
+                "scope": scope,
                 "decided_by": decided_by,
             }),
-        )
+        )?;
+        Ok(Ok(()))
     })?;
+    if let Err(e) = stored {
+        host.stop().await;
+        let parent = request.parent.as_deref().unwrap_or_default();
+        return Err(child::refuse(&journal, parent, &new, e));
+    }
     let grant = get(&journal, &id)?;
     if grant.state == State::Approved {
         let grant = issue(app, &host, grant).await?;
@@ -1381,9 +1462,12 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
         }
     }
     let now = app.clock.now_ms();
-    let max_expires = now + grant.request.max_ttl_ms;
-    let expires = (now + grant.request.idle_ttl_ms).min(max_expires);
     let journal = &host.journal()?;
+    let mut max_expires = now + grant.request.max_ttl_ms;
+    if let Some(parent) = &grant.request.parent {
+        max_expires = max_expires.min(child::ends_by(journal, parent, now)?);
+    }
+    let expires = (now + grant.request.idle_ttl_ms).min(max_expires);
     let fiber = journal.open_fiber(
         &cause,
         "grant",
@@ -1421,8 +1505,17 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
             let n = tx.conn().execute(
                 "UPDATE grants SET state = 'active', request = ?1, fiber_id = ?2, lease_hash = ?3,
                                issued_at = ?4, max_expires_at = ?5, last_used_at = ?4, error = NULL
-             WHERE id = ?6 AND state = 'approved'",
-                params![text, fiber, lease_hash, now, max_expires, grant.id],
+             WHERE id = ?6 AND state = 'approved'
+               AND (?7 IS NULL OR EXISTS (SELECT 1 FROM grants WHERE id = ?7 AND state = 'active'))",
+                params![
+                    text,
+                    fiber,
+                    lease_hash,
+                    now,
+                    max_expires,
+                    grant.id,
+                    grant.request.parent
+                ],
             )?;
             if n == 0 {
                 return Err(cylinder_core::Error::Journal(format!(
@@ -1476,7 +1569,11 @@ pub fn live(journal: &Journal, grant: &Grant, now: i64) -> CyResult<()> {
         )
         .hint("request a new grant"));
     }
-    Ok(())
+    // A child is never alive without its parent, also before the next command ends it.
+    match &grant.request.parent {
+        Some(parent) => live(journal, &get(journal, parent)?, now),
+        None => Ok(()),
+    }
 }
 
 /// Slides an active grant's expiry after a mint or privileged call at `now`: `idle_ttl` from
@@ -1596,12 +1693,54 @@ pub async fn end(app: &App, host: &Host, id: &str, reason: &str) -> CyResult<Rep
     end_with(app, host, id, &ending).await
 }
 
-/// [`end`] for someone else than the requester, with what backs it.
+/// [`end`] for someone else than the requester, with what backs it. Every grant made from this
+/// one ends with it, also when this one was over before; `children` in the report names them.
 ///
 /// # Errors
 ///
 /// As [`end`].
 pub async fn end_with(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyResult<Report> {
+    let journal = host.journal()?;
+    // The parent first, so that nothing new can be made from it. One that cannot be finished now
+    // still takes its children with it.
+    let ended = end_one(app, host, id, ending).await;
+    let below = Ending {
+        reason: child::PARENT_ENDED,
+        by: ending.by,
+        device: ending.device,
+        audit: ending.audit.clone(),
+    };
+    let mut queue = child::open_children(&journal, id)?;
+    let mut children = Vec::new();
+    let mut failed = None;
+    while let Some(next) = queue.pop() {
+        if children.contains(&next) {
+            continue;
+        }
+        if let Err(e) = end_one(app, host, &next, &below).await {
+            failed.get_or_insert(e);
+        }
+        // Grants made before the depth was limited may have children too.
+        queue.extend(child::open_children(&journal, &next)?);
+        children.push(next);
+    }
+    let mut report = ended?;
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    if !children.is_empty() {
+        let _ = write!(
+            report.text,
+            "; {} grant(s) made from it ended too",
+            children.len()
+        );
+        report.json["children"] = json!(children);
+    }
+    Ok(report)
+}
+
+/// Ends one grant and nothing below it.
+async fn end_one(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyResult<Report> {
     let journal = host.journal()?;
     let grant = get(&journal, id)?;
     let cause = Cause::new(KERNEL);
@@ -1704,6 +1843,8 @@ pub struct Maintenance {
     /// Grants marked expired: not approved or not issued in time, or their fiber was disposed by
     /// expiry.
     pub expired: Vec<String>,
+    /// Grants ended because the grant they were made from is over.
+    pub orphaned: Vec<String>,
     /// The journal's garbage collection.
     pub gc: cylinder_core::journal::GcReport,
 }
@@ -1765,6 +1906,18 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
             out.expired.push(grant.id.clone());
         }
     }
+    let ending = Ending {
+        reason: child::PARENT_ENDED,
+        by: DecidedBy::System,
+        device: None,
+        audit: Value::Null,
+    };
+    for id in child::orphans(&journal)? {
+        // One that cannot be finished now is tried again by the next command.
+        if end_with(app, host, &id, &ending).await.is_ok() {
+            out.orphaned.push(id);
+        }
+    }
     Ok(out)
 }
 
@@ -1799,6 +1952,7 @@ pub fn list_report(app: &App) -> CyResult<Report> {
             json!({
                 "grant": g.id, "state": g.state, "subject": g.subject, "verdict": g.verdict,
                 "repos": g.request.repos, "created_at": rfc3339(g.created_at),
+                "scope": g.scope, "command": g.command,
             })
         })
         .collect();
@@ -1809,12 +1963,17 @@ pub fn list_report(app: &App) -> CyResult<Report> {
             .iter()
             .map(|g| {
                 format!(
-                    "{}  {:<8}  {:<7}  {}  {}",
+                    "{}  {:<8}  {:<7}  {}  {}{}",
                     g.id,
                     g.state.as_str(),
                     g.verdict.to_string(),
                     g.subject,
-                    g.request.repos.join(",")
+                    g.request.repos.join(","),
+                    match g.scope {
+                        Some(Scope::Once) => "  (one run)",
+                        Some(Scope::Job) => "  (until the job ends)",
+                        None => "",
+                    }
                 )
             })
             .collect::<Vec<_>>()

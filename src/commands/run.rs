@@ -22,7 +22,7 @@ use serde_json::json;
 use crate::app::App;
 use crate::delivery;
 use crate::fsutil;
-use crate::grant::{self, Grant, KERNEL};
+use crate::grant::{self, Grant, KERNEL, Scope, scope};
 use crate::host::Host;
 use crate::kernel::Capability;
 use crate::output::{self, CyError, CyResult};
@@ -92,9 +92,15 @@ pub fn workspace_env(app: &App, grant: &Grant) -> CyResult<Vec<(String, String)>
 
 /// Checks the grant, takes its run lock, delivers its secrets, slides it and returns the child's
 /// environment (local state).
-async fn start_local(app: &App, grant_id: &str, end_on_exit: bool) -> CyResult<Started> {
+async fn start_local(
+    app: &App,
+    grant_id: &str,
+    end_on_exit: bool,
+    argv: &[String],
+) -> CyResult<Started> {
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
+    let command = scope::check_run(&grant, argv)?;
     let lock_path = app.run_dir(&grant.id).join("lock");
     let lock = fsutil::try_lock(&lock_path).map_err(CyError::internal)?;
     let Some(lock) = lock else {
@@ -107,11 +113,31 @@ async fn start_local(app: &App, grant_id: &str, end_on_exit: bool) -> CyResult<S
     if end_on_exit {
         grant::mark_end_on_exit(&journal, &grant.id)?;
     }
-    Ok((child_env(app, &grant)?, lock, delivered))
+    let env = child_env(app, &grant)?;
+    // Last, when nothing of ours can fail any more: this uses the run of a `once` grant.
+    scope::start_run(&journal, &grant, &command, app.clock.now_ms())?;
+    Ok(Started {
+        command,
+        env,
+        lock,
+        delivered,
+        ends: end_on_exit || grant.scope == Some(Scope::Once),
+    })
 }
 
-/// What a started run holds: the child's environment, the grant's run lock and its secrets.
-type Started = (Vec<(String, String)>, std::fs::File, Delivered);
+/// A run that may start its command.
+struct Started {
+    /// The program and its arguments.
+    command: Vec<String>,
+    /// The child's environment.
+    env: Vec<(String, String)>,
+    /// The grant's run lock.
+    lock: std::fs::File,
+    /// Its secrets.
+    delivered: Delivered,
+    /// Whether the grant ends when the command exits.
+    ends: bool,
+}
 
 fn busy(grant_id: &str) -> CyError {
     CyError::new(
@@ -122,24 +148,31 @@ fn busy(grant_id: &str) -> CyError {
 
 /// The same through `cy-priv`: it checks the grant, creates the run lock and hands out the
 /// environment; the wrapper takes the lock (a read-only open is enough) before `--end-on-exit`
-/// is recorded, so the backstop never sees an unheld lock for a live wrapper. `cy-priv` refuses a
+/// or the start of a `once` grant's run is recorded, so the backstop never sees an unheld lock for a live wrapper. `cy-priv` refuses a
 /// grant that carries `secret:` keys: secret delivery does not go through it yet. `PATH` is the
 /// workspace `bin/` before `launch`'s base path.
 fn start_privileged(
     client: &Client,
     grant_id: &str,
     end_on_exit: bool,
+    argv: &[String],
     launch: &Launch,
 ) -> CyResult<Started> {
     let lease = client.lease(grant_id)?;
-    let run = |end_on_exit: bool| {
+    let run = |end_on_exit: bool, start: bool, command: &[String]| {
         client.report(&Op::Run {
             grant: grant_id.to_owned(),
             lease: Some(lease.clone()),
             end_on_exit,
+            start,
+            command: command.to_vec(),
         })
     };
-    let started = run(false)?;
+    let started = run(false, false, &[])?;
+    let once = started.json["scope"] == json!(Scope::Once);
+    if argv.is_empty() && !once {
+        return Err(CyError::new("run.no_command", "nothing to run").exit(output::EXIT_USAGE));
+    }
     let lock_path = started.json["lock"]
         .as_str()
         .map(std::path::PathBuf::from)
@@ -147,9 +180,6 @@ fn start_privileged(
     let lock = fsutil::try_lock_existing(&lock_path)
         .map_err(|e| CyError::new("run.lock", format!("{}: {e}", lock_path.display())))?
         .ok_or_else(|| busy(grant_id))?;
-    if end_on_exit {
-        run(true)?;
-    }
     let mut env: Vec<(String, String)> = started.json["env"]
         .as_object()
         .map(|m| {
@@ -164,7 +194,25 @@ fn start_privileged(
         .ok_or_else(|| CyError::new("priv.bad_response", "cy-priv named no workspace"))?;
     let base = launch.base_path().unwrap_or_default();
     env.push(("PATH".to_owned(), with_bin_on(&bin, &base)?));
-    Ok((env, lock, Delivered::default()))
+    // Last, when nothing of ours can fail any more: this uses the run of a `once` grant, which
+    // may also name the command.
+    let command = if once {
+        let answer = run(end_on_exit, true, argv)?;
+        serde_json::from_value(answer.json["command"].clone())
+            .map_err(|_| CyError::new("priv.bad_response", "cy-priv named no command"))?
+    } else {
+        if end_on_exit {
+            run(true, false, &[])?;
+        }
+        argv.to_vec()
+    };
+    Ok(Started {
+        command,
+        env,
+        lock,
+        delivered: Delivered::default(),
+        ends: end_on_exit || once,
+    })
 }
 
 /// The grant's secrets for one run: the files' directory (removed when dropped) and the values
@@ -307,31 +355,44 @@ fn short(commit: &str) -> &str {
     commit.get(..12).unwrap_or(commit)
 }
 
-/// Runs the command; returns its exit code (128 + signal when it was killed).
+/// Runs the command; returns its exit code (128 + signal when it was killed). A `once` grant may
+/// name the command itself, is used by one run and always ends with it.
 ///
 /// # Errors
 ///
-/// An inactive grant, a busy run lock, a granted secret that cannot be read or written, or a
+/// An inactive or used grant, a busy run lock, a granted secret that cannot be read or written, or a
 /// command that cannot start.
 pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) -> CyResult<u8> {
-    let (program, rest) = argv
-        .split_first()
-        .ok_or_else(|| CyError::new("run.no_command", "nothing to run").exit(output::EXIT_USAGE))?;
     // On a box with a worker user, who may start the job and as whom is settled before the
     // grant is touched.
     let launch = match app.client() {
         Some(client) => worker::launch(&app.config.privileged, &client.roots)?,
         None => Launch::Direct,
     };
-    let (env, lock, mut delivered) = match app.client() {
-        Some(client) => start_privileged(client, grant_id, end_on_exit, &launch)?,
-        None => start_local(app, grant_id, end_on_exit).await?,
+    let Started {
+        command,
+        env,
+        lock,
+        mut delivered,
+        ends,
+    } = match app.client() {
+        Some(client) => start_privileged(client, grant_id, end_on_exit, argv, &launch)?,
+        None => start_local(app, grant_id, end_on_exit, argv).await?,
     };
+    let (program, rest) = command
+        .split_first()
+        .ok_or_else(|| CyError::internal("a run without a command"))?;
     let mut cmd = launch.command(program, rest, &env);
     delivered.apply(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| CyError::new("run.spawn", format!("{program}: {e}")))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            if ends {
+                end(app, grant_id, lock).await?;
+            }
+            return Err(CyError::new("run.spawn", format!("{program}: {e}")));
+        }
+    };
     // The child has its copy; cylinder's values are wiped now (the files stay until it exits).
     drop(cmd);
     delivered.sets.clear();
@@ -365,31 +426,38 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
         .map(|c| u8::try_from(c).unwrap_or(1))
         .or_else(|| status.signal().map(|s| u8::try_from(128 + s).unwrap_or(1)))
         .unwrap_or(1);
-    if end_on_exit {
-        let ended = if let Some(client) = app.client() {
-            client
-                .lease(grant_id)
-                .and_then(|lease| {
-                    client.report(&Op::End {
-                        grant: grant_id.to_owned(),
-                        lease: Some(lease),
-                        parent: None,
-                    })
-                })
-                .map(drop)
-        } else {
-            let host = Host::start(app).await?;
-            let ended = grant::end(app, &host, grant_id, "worker exited").await;
-            host.stop().await;
-            ended.map(drop)
-        };
-        drop(lock);
-        if let Err(e) = ended {
-            output::errln(&format!(
-                "cy: ending grant {grant_id} failed: {}",
-                e.message
-            ));
-        }
+    if ends {
+        end(app, grant_id, lock).await?;
     }
     Ok(code)
+}
+
+/// Ends the grant after its run and then lets go of its run lock. A failure is printed: the next
+/// `cy` command ends it.
+async fn end(app: &App, grant_id: &str, lock: std::fs::File) -> CyResult<()> {
+    let ended = if let Some(client) = app.client() {
+        client
+            .lease(grant_id)
+            .and_then(|lease| {
+                client.report(&Op::End {
+                    grant: grant_id.to_owned(),
+                    lease: Some(lease),
+                    parent: None,
+                })
+            })
+            .map(drop)
+    } else {
+        let host = Host::start(app).await?;
+        let ended = grant::end(app, &host, grant_id, "worker exited").await;
+        host.stop().await;
+        ended.map(drop)
+    };
+    drop(lock);
+    if let Err(e) = ended {
+        output::errln(&format!(
+            "cy: ending grant {grant_id} failed: {}",
+            e.message
+        ));
+    }
+    Ok(())
 }

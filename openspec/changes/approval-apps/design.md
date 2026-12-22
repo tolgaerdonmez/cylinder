@@ -3,7 +3,7 @@
 ## Context
 
 See proposal.md - Why.
-The protocol is not designed here. The `remote-approval` change owns it, and its contract (version 1.8, frozen for milestone 1) is what the apps build against:
+The protocol is not designed here. The `remote-approval` change owns it, and its contract (version 1.9) is what the apps build against:
 
 - **`cylinder-approval/1`**: signed objects. A box signs a request (ed25519). A device signs a decision or a command (P-256). The owner key signs the roster: who may approve, which boxes exist, where the hub is.
 - **`cylinder-hub/1`**: the HTTP API of `cy-hub`, a separate program on the owner's Mac that listens on loopback (or a Unix socket) and is published to the tailnet by Tailscale Serve. The hub carries and lists; only a box decides whether a decision counts.
@@ -72,7 +72,7 @@ The owner chose the layout "Inbox" (2026-12-22) out of three that were built as 
 | Tab | Content |
 |---|---|
 | **Requests** (first) | Which boxes are connected, under the title. "Waiting for you": each request a row like a mail: who, the agent's sentence, two lines of its reason, one line from cylinder; dangerous first. With none: "Nothing is waiting for you" and when the owner was last asked. "Holding access now": while something waits, one line with the counts; on a quiet day the grants a person approved, in cylinder's plain words, and the automatic ones as one line. "Earlier requests" with the agent's sentence and the result. Last, one line and a bar from the hub's daily statistics. |
-| **Access** | Active grants grouped Strong, Your word, Automatic (folded per profile); each with job, box, who approved, idle and hard end; End. |
+| **Access** | Active grants grouped by who gave them: you approved (strong first), your orchestrator approved, automatic (folded per profile); each with job, box, who approved, idle and hard end; End. |
 | **Activity** | Default "Notable": each attention and notable event, routine events as the hub's hourly rollups. Filters "Asked you" and "Everything", a box filter. A note says the list is a report from the hub. |
 | **Boxes** | Boxes (kind, enforced or advisory, fingerprint, last seen, fresh, counts), approver devices (presence, tiers, last decision), this device, unpair. |
 
@@ -97,11 +97,13 @@ Built only from the verified signed body, in this order (contract 1.8 allows the
 3. Not dangerous: cylinder's one line, with tier, widest access, target and longest lifetime. So a fact stands above the agent's words in both cases.
 4. The agent's explanation, what it wants to do and why, as a letter, in full.
 5. "cylinder checked": each capability with cylinder's plain words, verdict, access and the owner's labels, then the canonical string in a monospaced face, never truncated. On a dangerous request with a tick.
-6. Cylinder's risk lines, without a tick.
-7. The terms: lifetime and mode, and a shorter lifetime (presets up to the request's maximum). Further choices about an approval, such as its scope, get a row here.
+6. Cylinder's risk lines, without a tick. On a dangerous request they stand above the capabilities, under the same heading, so that nobody gets to the ticks and to approve past them.
+7. The terms: lifetime and mode, and a shorter lifetime (presets up to the request's maximum; none for one run). For a job's request first how far the approval reaches, and the command.
 8. A one-line note for the agent, sent with an approval or a denial. On the Mac it is next to the buttons.
 
 The actions are in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint. When the request is over, how it ended stands on top and the request stays readable below.
+
+When a running job asks for more (contract 1.9, `subject.scopes`), the owner picks "Only this run", picked at first, or "Until the job ends". The pick is signed as `constraints.scope`; changing it restarts the first second. If "Until the job ends" is the only offer, nothing is picked: the wide choice is never the default. The command the job names stands with it as the agent's words, whole, each argument with visible borders; nobody checks what runs. A hub without `features.scope` gets no scope, and only one run is offered. The picker stands above the lifetime. A request somebody else decided names no pick, because nobody here knows it.
 
 ### Harmless and dangerous
 
@@ -127,6 +129,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Approved or denied here | Result, the signed decision's digest and time, link to the grant |
 | Sent, waiting for a remote box | "Sent, waiting for <box>" and when it last checked in |
 | Already decided | Who, which way, when; "your answer was not sent" |
+| Decided by an orchestrator (`word` only) | "Your orchestrator approved this" and its reason as an agent's words |
 | Expired; withdrawn | Nothing was granted; the agent has to ask again |
 | Box refused the decision | The box's reason; whether it can be decided again |
 | Request changed (`digest_mismatch`) | Reloaded from the start; ticks, note and shorter lifetime cleared |
@@ -231,7 +234,7 @@ The approver is a separate app. Reasons: it holds approval keys, so it must be a
 - [The simulator runtime is not installed] → compile-only checks and package tests run without it; screenshot and UI tests need either the download or the phone.
 - [Server-sent events or long waits through Tailscale Serve may be buffered or cut] → first check of the end-to-end task; the summary long-poll is the fallback transport for live updates.
 - [XcodeGen may lag behind a new Xcode project format] → the scaffold task proves it first; the fallback is a minimal committed project with folder references.
-- [The contract changes] → it is frozen (now 1.8) and only grows; models ignore unknown fields; the vectors gate the package.
+- [The contract changes] → it is frozen (now 1.9) and only grows; models ignore unknown fields; the vectors gate the package.
 
 ## Open Questions
 

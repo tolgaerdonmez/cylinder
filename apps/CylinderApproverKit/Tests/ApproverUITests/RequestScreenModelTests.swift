@@ -14,16 +14,18 @@ import Testing
 
     @Test func aDangerousRequestComesInItsOrder() {
         let plan = Plan(fixtures.strongRequest, .open)
-        #expect(plan.parts == [.danger, .requester, .words, .capabilities, .risks, .terms, .note])
+        #expect(plan.parts == [.danger, .requester, .words, .risks, .capabilities, .terms, .note])
+        #expect(plan.firstFact == .risks)
         #expect(plan.actions == .dangerous)
         let columns = plan.columns
         #expect(columns.top == [.danger] && columns.agent == [.requester, .words])
-        #expect(columns.facts == [.capabilities, .risks, .terms])
+        #expect(columns.facts == [.risks, .capabilities, .terms])
     }
 
     @Test func aHarmlessRequestComesInItsOrder() {
         let plan = Plan(fixtures.advisoryRequest, .open)
         #expect(plan.parts == [.requester, .summary, .words, .capabilities, .risks, .terms, .note])
+        #expect(plan.firstFact == .capabilities)
         #expect(plan.actions == .normal)
         #expect(plan.columns.top.isEmpty)
         // Word tier with severity `elevated` is still harmless.
@@ -91,10 +93,16 @@ import Testing
             let parts = Plan(request, .open).parts
             let words = try #require(parts.firstIndex(of: .words)), facts = try #require(parts.firstIndex(of: .capabilities))
             #expect(words < facts)
+            // The risk lines are passed on the way to the ticks.
+            if let risks = parts.firstIndex(of: .risks) { #expect(words < risks && risks < facts) }
             let decision = FixtureDecision(fixtures, request: request)
             for index in request.capabilitiesToConfirm.sorted() {
                 #expect(decision.readiness != .ready)
                 decision.confirm(index, true, of: request)
+            }
+            if let offer = request.scopes, offer.preselected == nil {
+                #expect(decision.readiness == .noScopePicked)
+                decision.pick(offer.choices[0], of: request)
             }
             #expect(decision.readiness == .ready)
         }

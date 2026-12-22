@@ -132,6 +132,14 @@ public struct PairingView<Scanner: View>: View {
                 Text("One line, 1 to 40 characters.").font(.footnote).foregroundStyle(Tone.caution)
             }
         }
+        if offer.presence == .softwareOnly {
+            Banner(
+                Message(
+                    look: .caution, symbol: "hammer", title: "A test build",
+                    lines: ["Nothing protects its keys: approving asks for no face, finger or passcode."])
+            )
+            .padding(.horizontal, -Metrics.pad)
+        }
         if offer.presence == .passcodeOnly {
             Banner(
                 Message(
@@ -206,12 +214,12 @@ public struct PairingView<Scanner: View>: View {
                 Button { isPasting = true } label: { label("Paste a link") }.buttonStyle(.glassProminent)
             }
         case .offered(let offer):
-            let isPasscode = offer.presence == .passcodeOnly
+            let presence = offer.declaredPresence
             AsyncButton {
-                await pairing.accept(deviceName: deviceName, presence: isPasscode ? .passcode : .biometry)
-            } label: { label(isPasscode ? "Pair with the passcode" : "Pair") }
+                if let presence { await pairing.accept(deviceName: deviceName, presence: presence) }
+            } label: { label(presence == .passcode ? "Pair with the passcode" : "Pair") }
             .buttonStyle(.glassProminent)
-            .disabled(!DeviceName.isAllowed(deviceName) || offer.presence == .unavailable)
+            .disabled(!DeviceName.isAllowed(deviceName) || presence == nil)
             stop("Cancel")
         case .claiming, .keyCheck: stop("Stop")
         case .paired: EmptyView()
@@ -226,6 +234,18 @@ public struct PairingView<Scanner: View>: View {
 
     private func label(_ text: String) -> some View {
         Text(text).fontWeight(.semibold).frame(maxWidth: .infinity)
+    }
+}
+
+extension OfferModel {
+    /// What the claim says this device asks for before it signs. `nil`: it cannot pair.
+    var declaredPresence: DevicePresence? {
+        switch presence {
+        case .biometry: .biometry
+        case .passcodeOnly: .passcode
+        case .softwareOnly: .absent
+        case .unavailable: nil
+        }
     }
 }
 

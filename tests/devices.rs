@@ -8,14 +8,19 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex};
 
 use approval_support::{Phone, TestOwner, World};
-use cylinder::approval::owner::{self, InitOptions, OwnerKey as _, PairEnd, PairOptions};
-use cylinder::approval::store;
+use cylinder::approval::carrier::Carrier as _;
+use cylinder::approval::owner::{
+    self, InitOptions, OffOptions, OwnerKey as _, PairEnd, PairOptions,
+};
+use cylinder::approval::sync::{sync_call, sync_in, sync_out};
+use cylinder::approval::{self, Scope, store};
 use cylinder::approvals_cli;
 use cylinder::clock::{Clock as _, MINUTE};
 use cylinder::device_cli;
-use cylinder::grant::State;
+use cylinder::grant::{self, DecidedBy, State};
 use cylinder_approval::pairing::{Claim, Offer, RejectReason, Secret};
-use cylinder_approval::{Platform, Presence, Roster, Tier, b64_encode};
+use cylinder_approval::soft::ed25519_from_seed;
+use cylinder_approval::{Platform, Presence, Roster, Signer as _, Tier, b64_encode};
 use serde_json::Value;
 
 fn roster(w: &World) -> Roster {
@@ -496,4 +501,155 @@ async fn a_removed_device_is_refused() {
     let report = w.sync().await;
     assert!(report.refused[0].ends_with("device"), "{report:?}");
     assert_eq!(w.grant(&g).state, State::Pending);
+}
+
+const REMOVE: OffOptions = OffOptions {
+    remove_devices: true,
+    without_hub: false,
+};
+
+fn files(w: &World) -> [bool; 2] {
+    [store::KEY_FILE, store::ROSTER_FILE].map(|f| w.app.state_dir.join(f).exists())
+}
+
+#[tokio::test]
+async fn off_needs_the_owner_and_names_paired_devices() {
+    let w = World::new();
+    let before = roster(&w);
+    let asked = w.owner.presence.asked().len();
+    let e = approvals_cli::off(&w.app, &w.owner, &w.hub, OffOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "approval.devices_paired");
+    assert!(e.message.contains("\"phone\""), "{}", e.message);
+    assert_eq!(w.owner.presence.asked().len(), asked, "nobody was asked");
+    let no = TestOwner::declining();
+    let e = approvals_cli::off(&w.app, &no, &w.hub, REMOVE)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "approval.not_confirmed");
+    assert_eq!(
+        no.presence.asked(),
+        ["turn off remote approvals on this box; these devices lose access: \"phone\""]
+    );
+    assert_eq!(roster(&w), before);
+    assert_eq!(files(&w), [true, true]);
+}
+
+#[tokio::test]
+async fn off_removes_the_devices_and_keeps_pending_grants() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    w.sync().await;
+    let late = w.phone.approve(&request, w.clock.now_ms());
+    w.hub.deliver(&request.id, &late);
+    let report = approvals_cli::off(&w.app, &w.owner, &w.hub, REMOVE)
+        .await
+        .unwrap();
+    assert_eq!(files(&w), [false, false]);
+    assert_eq!(report.json["devices"][0], "phone");
+    assert_eq!(report.json["open_requests"], 1);
+    assert!(report.text.contains("cylinder-hub"), "{}", report.text);
+    // The hub has the last roster and does not list the request any longer.
+    assert_eq!(
+        w.hub.with(|s| s.roster.as_ref().unwrap().devices.clone()),
+        []
+    );
+    let told = w.hub.with(|s| s.bodies.clone());
+    assert!(
+        told.iter()
+            .flat_map(|b| &b.resolutions)
+            .any(|r| r.request == request.id),
+        "the hub heard that it was withdrawn"
+    );
+    // The decision that waited there did not count, and the owner decides here.
+    assert_eq!(w.grant(&g).state, State::Pending);
+    assert_eq!(w.audited("approval.off").len(), 1);
+    assert_eq!(w.audited("approval.device.removed").len(), 1);
+    grant::deny(&w.app, &g, DecidedBy::Orchestrator, Some("no")).unwrap();
+    assert_eq!(w.grant(&g).state, State::Denied);
+    // Again: nothing to do, and nobody is asked.
+    let asked = w.owner.presence.asked().len();
+    let again = approvals_cli::off(&w.app, &w.owner, &w.hub, REMOVE)
+        .await
+        .unwrap();
+    assert_eq!(again.json["changed"], false);
+    assert_eq!(w.owner.presence.asked().len(), asked);
+}
+
+#[tokio::test]
+async fn init_after_off_goes_on_from_the_last_version() {
+    let w = World::new();
+    let (old, _) = w.strong().await;
+    let key = roster(&w).boxes[0].key.clone();
+    let last = roster(&w).version + 1;
+    approvals_cli::off(&w.app, &w.owner, &w.hub, REMOVE)
+        .await
+        .unwrap();
+    w.init();
+    let new = roster(&w);
+    assert_eq!(new.version, last + 1);
+    assert_eq!(new.devices, []);
+    assert_ne!(new.boxes[0].key, key, "a new approval key");
+    // The hub kept its folder and takes the new roster, and new requests under the new key. It is
+    // not offered anything the old key signed.
+    let (_, request) = w.strong().await;
+    let report = w.sync().await;
+    assert!(report.reached, "{report:?}");
+    assert_eq!(w.hub.with(|s| s.roster.as_ref().unwrap().version), last + 1);
+    assert_eq!(w.hub.last().requests.len(), 1);
+    assert_eq!(w.request(&request.id).id, request.id);
+    // The grant from before is still decided here.
+    assert_eq!(approval::open_request(&w.app, &old).unwrap(), None);
+    assert_eq!(w.grant(&old).state, State::Pending);
+}
+
+#[tokio::test]
+async fn off_waits_for_the_hub_when_other_boxes_are_on_the_roster() {
+    let w = World::new();
+    w.publish(|r| {
+        let mut other = r.boxes[0].clone();
+        other.name = "devbox".to_owned();
+        other.key = ed25519_from_seed(&[9; 32]).public_key();
+        r.boxes.push(other);
+    });
+    w.hub.with(|s| s.away = true);
+    let e = approvals_cli::off(&w.app, &w.owner, &w.hub, REMOVE)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "approval.hub");
+    assert!(e.message.contains("devbox"), "{}", e.message);
+    // Still on, but without the device; and the same command goes on from there.
+    assert_eq!(files(&w), [true, true]);
+    assert_eq!(roster(&w).devices, []);
+    let forced = OffOptions {
+        without_hub: true,
+        ..REMOVE
+    };
+    let report = approvals_cli::off(&w.app, &w.owner, &w.hub, forced)
+        .await
+        .unwrap();
+    assert_eq!(files(&w), [false, false]);
+    assert!(report.json["hub_error"].is_string());
+    assert!(
+        report.text.contains("can still approve there"),
+        "{}",
+        report.text
+    );
+}
+
+/// The answer to a sync that was on its way when approvals were turned off.
+#[tokio::test]
+async fn a_late_answer_does_not_turn_approvals_on_again() {
+    let w = World::new();
+    let sent = sync_out(&w.app, &Scope::All, None).unwrap().unwrap();
+    let carried = sync_call(&sent.signed, std::time::Duration::from_secs(1)).unwrap();
+    approvals_cli::off(&w.app, &w.owner, &w.hub, REMOVE)
+        .await
+        .unwrap();
+    let answer = w.hub.call(carried).await.unwrap();
+    assert!(String::from_utf8_lossy(&answer).contains("roster"));
+    let e = sync_in(&w.app, &sent.signed, &answer).await.unwrap_err();
+    assert_eq!(e.code, "approval.off");
+    assert_eq!(files(&w), [false, false]);
 }

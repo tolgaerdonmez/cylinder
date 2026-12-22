@@ -273,6 +273,8 @@ fn snapshot(journal: &Journal, grant: &Grant, children: &[String]) -> Value {
         "idle_expires_at": idle_expires_at,
         "max_expires_at": grant.max_expires_at,
         "max_ttl_ms": grant.request.max_ttl_ms,
+        "scope": grant.scope,
+        "command": grant.command,
     })
 }
 
@@ -476,6 +478,8 @@ pub async fn sync_in(app: &App, sent: &Signed, answer: &[u8]) -> CyResult<SyncRe
     let mut trouble = None;
     {
         let _lock = store::lock(app)?;
+        // Approvals may have been turned off meanwhile: then the answer must not bring them back.
+        Me::load(app)?.ok_or_else(off)?;
         if let Some(signed) = &answer.roster {
             report.roster = take_roster(app, &me, signed, &mut report.refused)?;
         }

@@ -75,11 +75,11 @@ List results SHALL include the total count (`count: N of M total` when filtered 
 - **THEN** both print the same grant id and the second says `existing: true`
 
 ### Requirement: Grant outcomes
-A pending or approved grant SHALL be a normal result (exit 0) with `help[]` lines saying what the owner or orchestrator must do: relay the summary and code for `word`, the owner's terminal approval for `strong`, `resume` once approved. A denied or failed grant SHALL be a structured error.
+A pending or approved grant SHALL be a normal result (exit 0) with `help[]` lines saying what the owner or orchestrator must do: an orchestrator's own decision with a reason for `word`, the owner's approval for `strong`, `resume` once approved. A denied or failed grant SHALL be a structured error.
 
 #### Scenario: Pending is a normal result
-- **WHEN** a request needs the owner's word
-- **THEN** it exits 0, prints `state: pending`, the summary and code, and `help[]` lines naming `cy approve <id> --quote` and `cy axi grant resume <id>`
+- **WHEN** a request is `word`
+- **THEN** it exits 0, prints `state: pending`, the summary, and `help[]` lines naming `cy approve <id> --reason` and `cy axi grant resume <id>`
 
 #### Scenario: Denied
 - **WHEN** policy denies the request

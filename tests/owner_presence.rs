@@ -118,8 +118,23 @@ fn no_prompt_means_pending_with_a_presence_hint() {
 }
 
 #[test]
-fn a_quote_is_still_not_enough_for_strong() {
+fn the_owner_decides_a_word_grant_too() {
+    let (env, _) = presence_box();
+    let g = env.grant(&["w2", "--repo", "acme/app", "--repo", "acme/lib"], 3);
+    assert_eq!(g["needs"], "word");
+    let g = g["grant"].as_str().unwrap();
+    let app = env.app().with_presence(Arc::new(Fixed::confirm()));
+    let r = grant::approve::approve_strong(&app, g).unwrap();
+    assert_eq!(r.json["state"], "approved");
+    assert_eq!(r.json["decided_by"], "local-presence");
+    // The first decision counts.
+    let (_, e, _) = env.json(&["approve", g, "--reason", "mine"]);
+    assert_eq!(e["error"]["code"], "approval.not_pending");
+}
+
+#[test]
+fn a_reason_is_not_enough_for_strong() {
     let (env, g) = presence_box();
-    let (status, _, _) = env.json(&["approve", &g, "--quote", "yes"]);
+    let (status, _, _) = env.json(&["approve", &g, "--reason", "yes"]);
     assert_eq!(status, Some(3));
 }

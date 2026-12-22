@@ -23,16 +23,16 @@ async fn orchestrator_defaults() {
         ("github:acme/app#contents=write", Verdict::Auto),
         ("github:acme/app#contents=read", Verdict::Auto),
         ("github:acme/app#pull-requests=write", Verdict::Auto),
-        ("github:acme/app#workflows=write", Verdict::Word),
+        ("github:acme/app#workflows=write", Verdict::Strong),
         ("github:acme/app#administration=write", Verdict::Deny),
         ("github:acme/app#administration=read", Verdict::Deny),
         ("github:acme/app#resume", Verdict::Strong),
         ("secret:acme/app/agent/bedesten#read", Verdict::Auto),
         ("secret:acme/app/agent/sub/key#read", Verdict::Auto),
-        ("secret:acme/app/ops/hetzner#read", Verdict::Word),
-        ("secret:acme/app/ops/agent/x#read", Verdict::Word),
-        ("secret:acme/app/prod/agent/x#read", Verdict::Word),
-        ("secret:agent/app/ops/x#read", Verdict::Word),
+        ("secret:acme/app/ops/hetzner#read", Verdict::Strong),
+        ("secret:acme/app/ops/agent/x#read", Verdict::Strong),
+        ("secret:acme/app/prod/agent/x#read", Verdict::Strong),
+        ("secret:agent/app/ops/x#read", Verdict::Strong),
         ("k8s:prod#view", Verdict::Auto),
         ("k8s:prod#cluster-admin", Verdict::Strong),
         ("deploy:web#run", Verdict::Strong),
@@ -147,7 +147,7 @@ fn strictest_wins_and_lifetime_escalates_through_the_cli() {
     )
     .unwrap();
     let v = env.grant(&["w1", "--profile", "ci", "--repo", "acme/app"], 3);
-    assert_eq!(v["verdict"], "word");
+    assert_eq!(v["verdict"], "strong");
     let v = env.grant(&["w2", "--repo", "acme/app", "--max-ttl", "30d"], 3);
     assert_eq!(v["verdict"], "word");
     assert!(
@@ -174,4 +174,45 @@ fn owner_policy_file_applies_to_grants() {
     .unwrap();
     let v = env.grant(&["w1", "--profile", "ci", "--repo", "acme/app"], 0);
     assert_eq!(v["verdict"], "auto");
+}
+
+#[tokio::test]
+async fn a_rule_for_everyone_never_loosens_what_a_job_asks_for() {
+    let owner = RuleSet::from_toml(
+        "policy.toml",
+        "[[rule]]\ncapability = \"github:*#contents=write\"\nverdict = \"auto\"\n\
+         [[rule]]\ncapability = \"github:*#issues=read\"\nverdict = \"strong\"\n\
+         [[rule]]\ncapability = \"github:acme/docs#contents=write\"\nverdict = \"word\"\n\
+         requester = \"job\"\n",
+    )
+    .unwrap();
+    for (role, capability, expected) in [
+        (
+            Requester::Orchestrator,
+            "github:acme/app#contents=write",
+            Verdict::Auto,
+        ),
+        (
+            Requester::Job,
+            "github:acme/app#contents=write",
+            Verdict::Strong,
+        ),
+        // It still tightens, and a rule that names jobs still counts.
+        (
+            Requester::Job,
+            "github:acme/app#issues=read",
+            Verdict::Strong,
+        ),
+        (
+            Requester::Job,
+            "github:acme/docs#contents=write",
+            Verdict::Word,
+        ),
+    ] {
+        assert_eq!(
+            verdict(role, &owner, capability).await,
+            expected,
+            "{capability}"
+        );
+    }
 }

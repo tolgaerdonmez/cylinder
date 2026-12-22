@@ -1,10 +1,11 @@
-//! Approvals (P-8, P-9): `word` by a relayed quote that contains the request's code, `strong` by
-//! an owner factor: the owner's presence at a macOS prompt (Touch ID or the account password) on
-//! a Mac whose Keychain root holds the owner key, else the owner's passphrase read from
-//! `/dev/tty`.
+//! Approvals (P-8, P-9). `word` is the orchestrator's level: it approves in its own name, with a
+//! reason that is recorded and shown. `strong` is the owner's, and needs an owner
+//! factor: the owner's presence at a macOS prompt (Touch ID or the account password) on a Mac
+//! whose Keychain root holds the owner key, else the owner's passphrase read from `/dev/tty`. The
+//! factor decides a `word` request too; the first decision wins.
 //!
-//! Against a compromised orchestrator `word` is equivalent to `auto`: whoever relays the quote
-//! could invent it. The code only binds a quote to one request.
+//! No reason ever approves `strong`, and nothing claims that the owner agreed when he did not:
+//! what an orchestrator approves is recorded as decided by `orchestrator`.
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, Write as _};
@@ -13,7 +14,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{
-    DecidedBy, State, audit_decision, clean_note, decide_pending, get, not_pending, object, result,
+    DecidedBy, Scope, State, audit_decision, clean_note, decide_pending, get, not_pending, object,
+    reason_missing, result, scope,
 };
 use crate::app::App;
 use crate::kernel::{Approval, FactorRecord, Kernel, Requester, Verdict};
@@ -28,8 +30,8 @@ pub const PRESENCE_FACTOR: &str = "macos-presence";
 
 /// What the approver brings.
 pub enum Evidence {
-    /// The owner's relayed words.
-    Quote(String),
+    /// Why an orchestrator approves it in its own name.
+    Reason(String),
     /// A verified owner factor.
     Factor(FactorRecord),
 }
@@ -149,16 +151,38 @@ pub fn owner_factor(app: &App, reason: &str) -> CyResult<OwnerAnswer> {
             Err(PresenceError::Unavailable(why)) => Ok(OwnerAnswer::NoPresence(why)),
         };
     }
-    match read_tty_passphrase("cylinder owner passphrase: ")? {
+    match read_tty_passphrase(&format!("{reason}\ncylinder owner passphrase: "))? {
         Some(passphrase) => passphrase_factor(app, &passphrase).map(OwnerAnswer::Factor),
         None => Ok(OwnerAnswer::NoTerminal),
     }
 }
 
+/// What an approval with `scope` covers, to follow the grant's id.
+#[must_use]
+pub fn covers(scope: Option<Scope>) -> &'static str {
+    match scope {
+        Some(Scope::Once) => " for one run",
+        Some(Scope::Job) => " until the job ends",
+        None => "",
+    }
+}
+
 /// What the prompt for a decision about a grant says: cylinder's summary, then the requester's
 /// words, marked as such.
-fn decision_reason(verb: &str, g: &super::Grant) -> String {
-    let mut reason = format!("{verb} grant {}: {}", g.id, reason_text(&g.summary, 300));
+fn decision_reason(verb: &str, g: &super::Grant, scope: Option<Scope>) -> String {
+    let mut reason = format!(
+        "{verb} grant {}{}: {}",
+        g.id,
+        covers(scope),
+        reason_text(&g.summary, 300)
+    );
+    if let Some(command) = &g.command {
+        let _ = write!(
+            reason,
+            "; requester names the command: {}",
+            reason_text(&scope::shell(command), 200)
+        );
+    }
     if let Some(explanation) = &g.explanation {
         let _ = write!(reason, "; {explanation}");
     }
@@ -167,7 +191,12 @@ fn decision_reason(verb: &str, g: &super::Grant) -> String {
 
 /// The owner key and the open request of `g`, when this machine can sign a decision about it: its
 /// Keychain root holds the owner key and the grant has a request. The owner is asked first.
-fn signed_here(app: &App, g: &super::Grant, verb: &str) -> CyResult<Option<SignHere>> {
+fn signed_here(
+    app: &App,
+    g: &super::Grant,
+    verb: &str,
+    scope: Option<Scope>,
+) -> CyResult<Option<SignHere>> {
     if g.state != State::Pending || !uses_presence(app)? {
         return Ok(None);
     }
@@ -177,7 +206,7 @@ fn signed_here(app: &App, g: &super::Grant, verb: &str) -> CyResult<Option<SignH
     // Read the key first: no prompt for something that cannot be signed.
     let key = crate::secrets::root::owner_signing_key(&app.state_dir)
         .map_err(crate::boxes::secret_error)?;
-    match app.presence.confirm(&decision_reason(verb, g)) {
+    match app.presence.confirm(&decision_reason(verb, g, scope)) {
         Ok(()) => Ok(Some(SignHere::Yes(Box::new(key), request))),
         Err(PresenceError::Declined(why)) => Err(CyError::new(
             "approval.not_confirmed",
@@ -195,12 +224,13 @@ enum SignHere {
 }
 
 /// `cy deny <id>`: on a machine that holds the owner key, a decision signed after the owner
-/// confirmed it; elsewhere, or where no prompt can be shown, the orchestrator's denial.
+/// confirmed it; elsewhere, or where no prompt can be shown, the orchestrator's denial with `note`
+/// as its reason.
 ///
 /// # Errors
 ///
-/// `approval.job` when a job denies, a grant that is not pending, a note that is too long, or the
-/// owner declined the prompt.
+/// `approval.job` when a job denies, `approval.reason_missing`, a grant that is not pending, a
+/// note that is too long, or the owner declined the prompt.
 pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot deny grants"));
@@ -208,14 +238,15 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
     super::sweep(app)?;
     let note = clean_note(note)?;
     let g = get(&*app.journal()?, id)?;
-    let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny")? else {
-        return super::deny(app, id, DecidedBy::Quote, note.as_deref());
+    let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny", None)? else {
+        return super::deny(app, id, DecidedBy::Orchestrator, note.as_deref());
     };
     crate::approval::owner::decide(
         app,
         &key,
         &request,
         cylinder_approval::Verb::Deny,
+        None,
         note.as_deref(),
     )?;
     let mut report = result(app, &get(&*app.journal()?, id)?);
@@ -223,16 +254,57 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
     Ok(report)
 }
 
-/// `cy approve <id>` without a quote. On a machine that holds the owner key, a grant with an
-/// approval request (`word` or `strong`) is approved by a decision signed after the owner
-/// confirmed it. Else a pending `strong` grant is approved with an owner factor. It stays pending
+/// `cy approve <id>` without a reason: the owner decides. On a machine that holds the owner key,
+/// a grant with an approval request (`word` or `strong`) is approved by a decision signed after the owner
+/// confirmed it. Else a pending grant is approved with an owner factor. It stays pending
 /// (exit 3) when nobody can confirm here.
 ///
 /// # Errors
 ///
-/// A `word` grant without a request, a grant that is not pending, a job approving, a wrong
-/// passphrase, or the owner declined the prompt.
+/// A grant that is not pending, a job approving, a wrong passphrase, or the owner declined the prompt.
 pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
+    approve_here(app, id, None)
+}
+
+/// Asks at the owner's terminal for how long a job gets what it asks for; one run without a
+/// terminal.
+///
+/// # Errors
+///
+/// A terminal error after the terminal was opened.
+pub fn ask_scope(g: &super::Grant) -> CyResult<Scope> {
+    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
+        return Ok(Scope::Once);
+    }
+    let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return Ok(Scope::Once);
+    };
+    let mut writer = &tty;
+    let _ = write!(
+        writer,
+        "{}\napprove for one run, or until the job ends? [once/job, default once] ",
+        decision_reason("approve", g, None)
+    );
+    let _ = writer.flush();
+    let mut line = String::new();
+    std::io::BufReader::new(&tty)
+        .read_line(&mut line)
+        .map_err(CyError::internal)?;
+    // Anything but the wide answer is the narrow one.
+    Ok(scope::parse(line.trim()))
+}
+
+/// [`approve_strong`] with the scope the owner picked for a job's request. Without one the owner
+/// is asked at the terminal; without a terminal it is `once`.
+///
+/// # Errors
+///
+/// As [`approve_strong`], and `approval.constraints` for a scope on another grant.
+pub fn approve_here(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
@@ -250,18 +322,33 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
         pending(
             "no presence prompt",
             format!(
-                "grant {id} stays pending: a `{needs}` approval needs the owner at this Mac to \
-                 confirm with Touch ID or the account password ({why})"
+                "grant {id} stays pending: without a reason, a `{needs}` approval needs the owner at \
+                 this Mac to confirm with Touch ID or the account password ({why}){}",
+                or_orchestrator(id, needs)
             ),
         )
     };
-    match signed_here(app, &g, "approve")? {
+    scope::chosen(&g, scope)?;
+    let mut scope = scope;
+    let signs = g.state == State::Pending
+        && uses_presence(app)?
+        && crate::approval::open_request(app, id)?.is_some();
+    let approvable = g.state == State::Pending;
+    if g.request.parent.is_some() && scope.is_none() {
+        scope = Some(if signs || approvable {
+            ask_scope(&g)?
+        } else {
+            Scope::Once
+        });
+    }
+    match signed_here(app, &g, "approve", scope)? {
         Some(SignHere::Yes(key, request)) => {
             crate::approval::owner::decide(
                 app,
                 &key,
                 &request,
                 cylinder_approval::Verb::Approve,
+                scope,
                 None,
             )?;
             return Ok(result(app, &get(&*app.journal()?, id)?));
@@ -269,45 +356,74 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
         Some(SignHere::NoPresence(why)) => return Ok(no_presence(&why)),
         None => {}
     }
-    if g.verdict != Verdict::Strong {
-        return Err(CyError::new(
-            "approval.quote_missing",
-            format!("grant `{id}` needs the owner's word: pass --quote with their answer"),
-        ));
-    }
     if g.state != State::Pending {
         return Err(not_pending(&g));
     }
-    match owner_factor(app, &decision_reason("approve", &g))? {
-        OwnerAnswer::Factor(factor) => approve(app, id, &Evidence::Factor(factor)),
-        OwnerAnswer::NoTerminal => Ok(pending(
-            "no terminal",
-            format!("grant {id} stays pending: a `strong` approval needs the owner at a terminal"),
-        )),
+    match owner_factor(app, &decision_reason("approve", &g, scope))? {
+        OwnerAnswer::Factor(factor) => approve_with(app, id, &Evidence::Factor(factor), scope),
+        OwnerAnswer::NoTerminal => Ok(pending("no terminal", no_terminal(id, needs))),
         OwnerAnswer::NoPresence(why) => Ok(no_presence(&why)),
     }
+}
+
+/// What to add to a pending report when an orchestrator may decide too.
+fn or_orchestrator(id: &str, needs: Verdict) -> String {
+    if needs == Verdict::Word {
+        format!("; an orchestrator approves it with `cy approve {id} --reason \"<why>\"`")
+    } else {
+        String::new()
+    }
+}
+
+/// The text of a grant that stays pending because no terminal can ask the owner.
+#[must_use]
+pub fn no_terminal(id: &str, needs: Verdict) -> String {
+    format!(
+        "grant {id} stays pending: {} needs the owner at a terminal{}",
+        if needs == Verdict::Word {
+            "without a reason, a `word` approval"
+        } else {
+            "a `strong` approval"
+        },
+        or_orchestrator(id, needs)
+    )
 }
 
 /// Approves a pending grant with `evidence`.
 ///
 /// # Errors
 ///
-/// A job approving, a grant that is not pending, an expired request, a quote without the code,
-/// or missing or wrong evidence for the verdict.
+/// A job approving, a grant that is not pending, an expired request, an empty or too long
+/// reason, or missing or wrong evidence for the verdict.
 pub fn approve(app: &App, id: &str, evidence: &Evidence) -> CyResult<Report> {
+    approve_with(app, id, evidence, None)
+}
+
+/// [`approve`] with the scope the approver picked; none is `once` for a job's request.
+///
+/// # Errors
+///
+/// As [`approve`], and `approval.constraints` for a scope on a grant that is no job's request.
+pub fn approve_with(
+    app: &App,
+    id: &str,
+    evidence: &Evidence,
+    scope: Option<Scope>,
+) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
     match evidence {
-        Evidence::Quote(quote) => commit(
+        Evidence::Reason(reason) => commit(
             app,
             id,
-            Some(quote),
+            Some(reason),
             Applied {
                 factor: String::new(),
-                decided_by: DecidedBy::Quote,
+                decided_by: DecidedBy::Orchestrator,
                 device: None,
                 max_ttl_ms: None,
+                scope,
                 note: None,
                 audit: Value::Null,
             },
@@ -324,6 +440,7 @@ pub fn approve(app: &App, id: &str, evidence: &Evidence) -> CyResult<Report> {
                 },
                 device: None,
                 max_ttl_ms: None,
+                scope,
                 note: None,
                 audit: Value::Null,
             },
@@ -342,7 +459,9 @@ pub struct Applied {
     pub device: Option<String>,
     /// Shortens the grant's maximum lifetime.
     pub max_ttl_ms: Option<i64>,
-    /// The owner's note to the requester; one line of at most 200 characters.
+    /// What the approval covers; none is `once` for a job's request.
+    pub scope: Option<Scope>,
+    /// The owner's note to the requester, one line of at most 200 characters.
     pub note: Option<String>,
     /// More fields for the audit record (an object), such as the signed decision.
     pub audit: Value,
@@ -353,96 +472,97 @@ pub struct Applied {
 ///
 /// # Errors
 ///
-/// A grant that is not pending, an expired request, or a lifetime that is not shorter.
+/// A grant that is not pending, an expired request, a lifetime that is not shorter, or a scope on
+/// a grant that is not a job's request.
 pub fn apply_factor(app: &App, id: &str, applied: Applied) -> CyResult<Report> {
     commit(app, id, None, applied)
 }
 
-/// The one approve transaction: checks `quote` (else the factor in `applied`) against the grant
+/// The one approve transaction: checks `reason` (else the factor in `applied`) against the grant
 /// as it is now and moves it to `approved`.
-fn commit(app: &App, id: &str, quote: Option<&str>, applied: Applied) -> CyResult<Report> {
+fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResult<Report> {
     let Applied {
         factor,
         decided_by,
         device,
         max_ttl_ms,
+        scope,
         note,
         audit,
     } = applied;
-    let factor = quote.is_none().then_some(factor);
-    let note = clean_note(note.as_deref())?;
+    let factor = reason.is_none().then_some(factor);
+    let note = clean_note(reason.or(note.as_deref()))?;
     let approved_ttl = app.config.approved_ttl()?;
-    let grant =
-        decide_pending(app, id, |tx, grant, now| {
-            let approval = Approval {
-                factor: factor.clone().map(|factor| FactorRecord {
-                    factor,
-                    verified_at: now,
-                }),
-                quote: quote.map(str::to_owned),
-            };
-            if let Err(e) = Kernel::check_approval(grant.verdict, &approval) {
-                return Ok(Err(
-                    CyError::new("approval.insufficient", e.to_string()).exit(EXIT_PENDING)
-                ));
+    let once_ttl = app.config.once_ttl()?;
+    let grant = decide_pending(app, id, |tx, grant, now| {
+        let approval = Approval {
+            factor: factor.clone().map(|factor| FactorRecord {
+                factor,
+                verified_at: now,
+            }),
+            reason: reason.and(note.clone()),
+        };
+        if reason.is_some() && note.is_none() {
+            return Ok(Err(reason_missing("approve", id)));
+        }
+        if let Err(e) = Kernel::check_approval(grant.verdict, &approval) {
+            return Ok(Err(CyError::new("approval.insufficient", e.to_string())
+                .exit(EXIT_PENDING)
+                .hint(format!(
+                    "only the owner approves this: on a paired device, or with `cy approve {id}`"
+                ))));
+        }
+        let mut request = grant.request.clone();
+        if let Some(max) = max_ttl_ms {
+            if max <= 0 || max > request.max_ttl_ms {
+                return Ok(Err(CyError::new(
+                    "approval.constraints",
+                    format!("an approval can only shorten the lifetime of grant `{id}`"),
+                )));
             }
-            if let Some(quote) = quote {
-                let code = grant.code.as_deref().unwrap_or_default();
-                if code.is_empty() || !quote.to_ascii_uppercase().contains(code) {
-                    return Ok(Err(CyError::new(
-                    "approval.code_missing",
-                    format!(
-                        "the quote does not contain this request's code; grant `{id}` stays pending"
-                    ),
-                )
-                .hint("relay the summary and the code to the owner and quote their answer")));
-                }
-            }
-            let mut request = grant.request.clone();
-            if let Some(max) = max_ttl_ms {
-                if max <= 0 || max > request.max_ttl_ms {
-                    return Ok(Err(CyError::new(
-                        "approval.constraints",
-                        format!("an approval can only shorten the lifetime of grant `{id}`"),
-                    )));
-                }
-                request.max_ttl_ms = max;
-            }
-            let request = match serde_json::to_string(&request) {
-                Ok(text) => text,
-                Err(e) => return Ok(Err(CyError::internal(e))),
-            };
-            tx.conn().execute(
-                "UPDATE grants SET state = 'approved', quote = ?1, factor = ?2, decided_at = ?3,
-                               decided_by = ?4, device = ?5, note = ?6, request = ?7,
-                               approved_until = ?8
+            request.max_ttl_ms = max;
+        }
+        let scope = match scope::chosen(grant, scope) {
+            Ok(scope) => scope,
+            Err(e) => return Ok(Err(e)),
+        };
+        if scope == Some(Scope::Once) {
+            request.max_ttl_ms = request.max_ttl_ms.min(once_ttl);
+        }
+        let request = match serde_json::to_string(&request) {
+            Ok(text) => text,
+            Err(e) => return Ok(Err(CyError::internal(e))),
+        };
+        tx.conn().execute(
+            "UPDATE grants SET state = 'approved', factor = ?1, decided_at = ?2,
+                               decided_by = ?3, device = ?4, note = ?5, request = ?6,
+                               approved_until = ?7, scope = ?8
              WHERE id = ?9",
-                params![
-                    quote,
-                    factor,
-                    now,
-                    decided_by.as_str(),
-                    device,
-                    note,
-                    request,
-                    now + approved_ttl,
-                    id
-                ],
-            )?;
-            let mut data = object(audit);
-            data["subject"] = json!(grant.subject);
-            data["profile"] = json!(grant.profile);
-            data["requester"] = json!(grant.requester);
-            data["verdict"] = json!(grant.verdict);
-            data["summary"] = json!(grant.summary);
-            data["code"] = json!(grant.code);
-            data["quote"] = json!(quote);
-            data["factor"] = json!(factor);
-            data["device"] = json!(device);
-            data["note"] = json!(note);
-            data["max_ttl_ms"] = json!(max_ttl_ms);
-            audit_decision(tx, "grant.approved", id, decided_by, data)?;
-            Ok(Ok(()))
-        })?;
+            params![
+                factor,
+                now,
+                decided_by.as_str(),
+                device,
+                note,
+                request,
+                now + approved_ttl,
+                scope.map(Scope::as_str),
+                id
+            ],
+        )?;
+        let mut data = object(audit);
+        data["subject"] = json!(grant.subject);
+        data["profile"] = json!(grant.profile);
+        data["requester"] = json!(grant.requester);
+        data["verdict"] = json!(grant.verdict);
+        data["summary"] = json!(grant.summary);
+        data["factor"] = json!(factor);
+        data["device"] = json!(device);
+        data[if reason.is_some() { "reason" } else { "note" }] = json!(note);
+        data["max_ttl_ms"] = json!(max_ttl_ms);
+        data["scope"] = json!(scope);
+        audit_decision(tx, "grant.approved", id, decided_by, data)?;
+        Ok(Ok(()))
+    })?;
     Ok(result(app, &grant))
 }

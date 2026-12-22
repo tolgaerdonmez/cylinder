@@ -4,13 +4,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::keys::{is_blank, is_hex, is_id, is_plain_line};
-use crate::{Body, Domain, Refusal};
+use crate::{Body, Domain, Refusal, Scope};
 
 /// What approving needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
-    /// The owner's word.
+    /// An orchestrator or the owner decides.
     Word,
     /// An owner factor.
     Strong,
@@ -87,6 +87,68 @@ pub struct Subject {
     pub idle_ttl_ms: i64,
     /// The maximum lifetime; a decision may shorten it.
     pub max_ttl_ms: i64,
+    /// The program and arguments a job says it needs the access for: the agent's words, see
+    /// [`validate_command`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    /// The names of the scopes a decision may pick, only on a request from a job; see
+    /// [`Subject::offers`]. Names of a later version are kept and mean nothing here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
+    /// The longest life of the grant with [`Scope::Once`]. Present with `scopes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once_ttl_ms: Option<i64>,
+}
+
+/// The most entries of [`Subject::command`], the program included.
+pub const MAX_COMMAND_ARGS: usize = 32;
+/// The most characters of [`Subject::command`] in total, in Unicode scalar values.
+pub const MAX_COMMAND_CHARS: usize = 2000;
+
+/// Checks a command a job names. It is refused as it is, never shortened or cleaned.
+///
+/// # Errors
+/// [`Refusal::Malformed`] when it names no program, has too many arguments or characters, or an
+/// argument is not plain text on one line.
+pub fn validate_command(command: &[String]) -> Result<(), Refusal> {
+    let problem = if command.first().is_none_or(|program| is_blank(program)) {
+        "names no program".to_owned()
+    } else if command.len() > MAX_COMMAND_ARGS {
+        format!("has more than {MAX_COMMAND_ARGS} arguments")
+    } else if command.iter().map(|a| a.chars().count()).sum::<usize>() > MAX_COMMAND_CHARS {
+        format!("is longer than {MAX_COMMAND_CHARS} characters")
+    } else if !command.iter().all(|a| is_plain_line(a)) {
+        "has a line break or another character that is not plain text".to_owned()
+    } else {
+        return Ok(());
+    };
+    Err(Refusal::Malformed(format!("`command` {problem}")))
+}
+
+impl Subject {
+    /// Whether a decision may pick `scope`.
+    #[must_use]
+    pub fn offers(&self, scope: Scope) -> bool {
+        self.scopes
+            .iter()
+            .flatten()
+            .any(|name| name == scope.as_str())
+    }
+
+    fn validate(&self, from_job: bool) -> Result<(), Refusal> {
+        if let Some(command) = &self.command {
+            validate_command(command)?;
+        }
+        if self.scopes.is_some() != self.once_ttl_ms.is_some() {
+            Err(Refusal::malformed("`scopes` and `once_ttl_ms` go together"))
+        } else if self.once_ttl_ms.is_some_and(|ttl| ttl <= 0) {
+            Err(Refusal::malformed("`once_ttl_ms` is not positive"))
+        } else if self.scopes.is_some() && !from_job {
+            Err(Refusal::malformed("`scopes` without a `parent_grant`"))
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// What policy says about one capability.
@@ -95,7 +157,7 @@ pub struct Subject {
 pub enum Verdict {
     /// Granted without asking.
     Auto,
-    /// Needs the owner's word.
+    /// An orchestrator or the owner approves it.
     Word,
     /// Needs an owner factor.
     Strong,
@@ -267,6 +329,8 @@ impl Body for Request {
 
     fn validate(&self) -> Result<(), Refusal> {
         self.prompt.explanation.validate()?;
+        self.subject
+            .validate(self.requester.parent_grant.is_some())?;
         if !is_id("ar_", &self.id) {
             Err(Refusal::malformed("`id` is not a request id"))
         } else if self.box_name.is_empty() {
@@ -284,5 +348,41 @@ impl Body for Request {
         } else {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn command_limits() {
+        let words = |n: usize, text: &str| vec![text.to_owned(); n];
+        validate_command(&words(MAX_COMMAND_ARGS, "a")).unwrap();
+        validate_command(&["é".repeat(MAX_COMMAND_CHARS)]).unwrap();
+        validate_command(&["printf".into(), String::new()]).unwrap();
+        for bad in [
+            vec![],
+            vec!["\u{200b}".into(), "x".into()],
+            words(MAX_COMMAND_ARGS + 1, "a"),
+            words(2, &"x".repeat(MAX_COMMAND_CHARS / 2 + 1)),
+            vec!["git".into(), "a\nb".into()],
+            vec!["git".into(), "a\u{202e}b".into()],
+        ] {
+            assert_eq!(validate_command(&bad).unwrap_err().code(), "malformed");
+        }
+    }
+
+    #[test]
+    fn a_scope_of_a_later_version_is_not_offered() {
+        let subject: Subject = serde_json::from_value(json!({
+            "grant": "g_1", "profile": null, "repos": [], "mode": "user",
+            "idle_ttl_ms": 1, "max_ttl_ms": 1,
+            "scopes": ["once", "week"], "once_ttl_ms": 5,
+        }))
+        .unwrap();
+        assert!(subject.offers(Scope::Once) && !subject.offers(Scope::Job));
     }
 }

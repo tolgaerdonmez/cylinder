@@ -113,7 +113,8 @@ struct FactLine: View {
     var isOverview = false
 
     private var text: String {
-        guard let grant = content.grant, !isOverview else { return Wording.facts(content) }
+        // How long a job's request lasts depends on the pick, which is further down.
+        guard let grant = content.grant, !isOverview, request.scopes == nil else { return Wording.facts(content) }
         return Wording.facts(content) + " · up to \(Wording.span(.milliseconds(grant.maxTtlMs)))"
     }
 
@@ -186,27 +187,33 @@ struct CapabilityRow: View {
     }
 }
 
+/// Over cylinder's facts, whichever comes first.
+struct CheckedHead: View {
+    let request: RequestModel
+    let content: RequestContent
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label("cylinder checked", systemImage: "cylinder.split.1x2.fill")
+                .font(.subheadline.weight(.semibold))
+            Spacer()
+            if request.isDangerous { Chip("strong", .filledDanger) } else { Chip(tier: content.tier) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
 struct CapabilitiesSection: View {
     let request: RequestModel
     let content: RequestContent
     /// `nil`: only to read.
     let decision: (any DecisionProviding)?
-    var showsHead = true
 
     private var toConfirm: Set<Int> { decision == nil ? [] : request.capabilitiesToConfirm }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.gap) {
-            if showsHead {
-                HStack(alignment: .firstTextBaseline) {
-                    Label("cylinder checked", systemImage: "cylinder.split.1x2.fill")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if request.isDangerous { Chip("strong", .filledDanger) } else { Chip(tier: content.tier) }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-            }
             Text(toConfirm.isEmpty ? "Approving allows this agent to:" : "Tick each thing you allow this agent to do:")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -288,29 +295,22 @@ struct TermsSection: View {
     let grant: GrantSubject
     @Binding var lifetime: Duration?
     let isEditable: Bool
-    /// `nil`: the request offers no choice.
-    var choice: ScopeChoice?
-    /// What is picked, when there is a choice.
-    var scope: Binding<ScopeChoice.Scope> = .constant(.once)
+    /// What is picked for a job's request. `nil` when nothing is, or when nobody here knows it.
+    var scope: GrantScope?
+    var pick: (GrantScope) -> Void = { _ in }
 
     /// One run has its own end.
-    var offersShorterTime: Bool {
-        isEditable && !request.shorterLifetimes.isEmpty && (choice == nil || scope.wrappedValue == .job)
-    }
-    private var time: String {
-        guard let choice else { return Wording.lifetime(grant, shortenedTo: lifetime) }
-        return switch scope.wrappedValue {
-        case .once: "Ends when it exits, after \(Wording.span(choice.onceAtMost)) at most"
-        case .job: "Ends with the job, after \(Wording.span(lifetime ?? choice.jobAtMost)) at most"
-        }
+    var shorterTimes: [Duration] { isEditable ? request.lifetimes(for: scope) : [] }
+    var time: String {
+        guard let offer = request.scopes else { return Wording.lifetime(grant, shortenedTo: lifetime) }
+        return Wording.lifetime(offer, scope, shortenedTo: lifetime)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let choice {
-                ScopeSection(choice: choice, scope: scope, isEditable: isEditable)
-                    // One run has its own end: a time picked before must not go along unseen.
-                    .onChange(of: scope.wrappedValue) { lifetime = nil }
+            if let offer = request.scopes, let content = request.verifiedContent {
+                ScopeSection(
+                    request: request, offer: offer, content: content, scope: scope, pick: isEditable ? pick : nil)
             }
             TermRow(symbol: "clock") {
                 VStack(alignment: .leading, spacing: 2) {
@@ -321,11 +321,11 @@ struct TermsSection: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
             } control: {
-                if offersShorterTime {
+                if !shorterTimes.isEmpty {
                     Menu {
                         Picker("Give it for", selection: $lifetime) {
                             Text("The full time").tag(Duration?.none)
-                            ForEach(request.shorterLifetimes, id: \.self) { time in
+                            ForEach(shorterTimes, id: \.self) { time in
                                 Text(verbatim: "At most \(Wording.span(time))").tag(Duration?.some(time))
                             }
                         }

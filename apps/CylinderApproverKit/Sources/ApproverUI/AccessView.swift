@@ -23,9 +23,11 @@ public struct AccessView: View {
                         Text("No agent holds any access.").foregroundStyle(.secondary)
                             .padding(.horizontal, Metrics.pad).padding(.vertical, 24)
                     }
-                    section("Strong", grants.grants.filter { $0.tier == .strong })
                     // A tier this app does not know is shown with those that were asked for.
-                    section("Your word", grants.grants.filter { $0.tier != .strong && $0.tier != .auto })
+                    let asked = grants.grants.filter { $0.tier != .auto }
+                    section("You approved", asked.filter { $0.giver == .owner })
+                    section("Your orchestrator approved", asked.filter { $0.giver == .orchestrator })
+                    section("Approved otherwise", asked.filter { $0.giver == .other })
                     automatic
                 }
                 .dimmed(grants.state.isStale)
@@ -40,9 +42,10 @@ public struct AccessView: View {
     @ViewBuilder private func section(_ title: String, _ grants: [GrantModel]) -> some View {
         if !grants.isEmpty {
             SectionHead(title, trailing: "\(grants.count)").padding(.top, 16).padding(.bottom, 4)
-            ForEach(grants) { grant in
+            ForEach(GrantModel.underTheirParents(GrantModel.strongFirst(grants)), id: \.grant.id) { grant, isUnder in
                 Button { navigation.push(.grant(grant.id), in: .access) } label: {
-                    GrantRow(grant: grant, showsChevron: true)
+                    GrantRow(grant: grant, reach: grant.reach(among: session.grants.grants), showsChevron: true)
+                        .padding(.leading, isUnder ? 28 : 0)
                         .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
                 }
                 .buttonStyle(.row)
@@ -74,6 +77,8 @@ extension ApproverNavigation {
 
 struct GrantRow: View {
     let grant: GrantModel
+    /// For a grant a running job got: what it was approved for.
+    var reach: Text?
     var showsChevron = false
 
     private var who: Text {
@@ -100,6 +105,7 @@ struct GrantRow: View {
                         Text(verbatim: "and \(Wording.count(grant.capabilities.count - 1, "more thing"))")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
+                    if let reach { reach.font(.footnote.weight(.medium)) }
                     Live { now in
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(who)\(Text(verbatim: approvedAt(now)))").font(.footnote).foregroundStyle(.secondary)
@@ -252,6 +258,7 @@ struct GrantView: View {
                     Divider()
                     AgentLetter(explanation: reason.explanation, signature: reason.signature)
                 }
+                if let command = grant.command { AgentCommandView(command: command) }
                 Divider()
             }
             .padding(Metrics.pad)
@@ -303,8 +310,54 @@ struct GrantView: View {
         FactRow("Last used", grant.lastUsedAt.map { Wording.ago($0, now: now) } ?? "Not yet")
         if let idle = grant.idleExpiresAt { FactRow("Ends if not used", Wording.moment(idle, now: now)) }
         if let end = grant.maxExpiresAt { FactRow("Ends at the latest", Wording.moment(end, now: now)) }
+        if let reach = grant.reach(among: session.grants.grants) {
+            FlexRow(spacing: 12) {
+                Text("Approved for").foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                reach
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Metrics.pad).padding(.vertical, 8)
+            .accessibilityElement(children: .combine)
+        }
+        if let parent = grant.parent { FactRow("Made from", parent.id, monospaced: true) }
         if !grant.children.isEmpty { FactRow("Grants made from it", "\(session.grants.endingWith(reference).count)") }
         FactRow("Mode", grant.mode)
         FactRow("Grant", grant.id.id, monospaced: true)
+    }
+}
+
+extension GrantModel {
+    static func strongFirst(_ grants: [GrantModel]) -> [GrantModel] {
+        grants.filter { $0.tier == .strong } + grants.filter { $0.tier != .strong }
+    }
+
+    /// Each grant right after the one it was made from, where that is in the list too.
+    static func underTheirParents(_ grants: [GrantModel]) -> [(grant: GrantModel, isUnder: Bool)] {
+        let ids = Set(grants.map(\.id))
+        // A parent that names itself, or two that name each other, must not make a grant vanish.
+        var shown: Set<GrantRef> = []
+        var rows: [(grant: GrantModel, isUnder: Bool)] = []
+        func add(_ grant: GrantModel, isUnder: Bool) {
+            guard shown.insert(grant.id).inserted else { return }
+            rows.append((grant, isUnder))
+            for child in grants where child.parent == grant.id { add(child, isUnder: true) }
+        }
+        for grant in grants where grant.parent.map({ !ids.contains($0) }) ?? true { add(grant, isUnder: false) }
+        for grant in grants { add(grant, isUnder: false) }
+        return rows
+    }
+
+    /// `One run`, or whose job it extends. `nil` for any other grant.
+    func reach(among grants: [GrantModel]) -> Text? {
+        switch scope {
+        case .once?: return Text("One run")
+        case .job?:
+            let parent = grants.first { $0.id == self.parent }
+            if let job = parent?.claimedJob, !job.description.isEmpty { return Text("Extends \(Text.agent(job))") }
+            return Text(verbatim: self.parent.map { "Extends \($0.id)" } ?? "Until the job ends")
+        case let other?: return Text(verbatim: other.rawValue)
+        case nil: return nil
+        }
     }
 }
