@@ -510,6 +510,38 @@ fn request_passes_the_command() {
 }
 
 #[test]
+fn a_partial_grant_names_what_was_refused() {
+    let env = axi_box();
+    let wide = [
+        &["grant", "w1", "--repo", "acme/app", "--repo", "acme/lib"][..],
+        &support::EXPLAINED,
+    ]
+    .concat();
+    let out = ok(&axi(&env, &wide), 0);
+    assert!(out.contains("--only <capability>"), "{out}");
+    let g = field(&out, "id").unwrap();
+    assert!(!out.contains("refused["), "{out}");
+    let code = "github:acme/app#contents=write";
+    env.json(&["approve", &g, "--only", code, "--reason", "only the code"]);
+    let out = ok(&axi(&env, &["grant", &g, "--wait"]), 0);
+    assert_eq!(field(&out, "mode").as_deref(), Some("app-bot"), "{out}");
+    for part in [
+        "capabilities[2]",
+        "refused[6]",
+        "github:acme/lib#contents=write",
+        "only the code",
+        "cy run --grant",
+        "ask again with a better reason: cy grant w1",
+    ] {
+        assert!(out.contains(part), "{part}: {out}");
+    }
+    // The same request again is this grant, not a new question to whoever approves.
+    let out = ok(&axi(&env, &wide), 0);
+    assert_eq!(field(&out, "existing").as_deref(), Some("true"), "{out}");
+    assert_eq!(field(&out, "id"), Some(g));
+}
+
+#[test]
 fn a_request_shows_who_denied_it_and_why() {
     let env = axi_box();
     let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));

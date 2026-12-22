@@ -31,6 +31,7 @@ use super::store::{self, Me};
 use super::{PLUGIN, apply, refusal_error, sync};
 use crate::app::App;
 use crate::fsutil;
+use crate::grant::Choice;
 use crate::kernel::prompt::quoted;
 use crate::output::{CyError, CyResult, EXIT_USAGE};
 use crate::presence::{self, PresenceError};
@@ -1024,7 +1025,7 @@ pub fn decide(
     key: &SigningKey,
     request: &str,
     verb: Verb,
-    scope: Option<Scope>,
+    choice: &Choice,
     note: Option<&str>,
 ) -> CyResult<()> {
     let me = Me::load(app)?.ok_or_else(off)?;
@@ -1035,7 +1036,9 @@ pub fn decide(
         .ok_or_else(|| CyError::new("approval.no_request", "this box has no such request"))?;
     let stored = row.open(&me.public()).map_err(refusal_error)?;
     // A request from before there were scopes offers none; without one it is for one run too.
-    let scope = scope.filter(|s| *s != Scope::Once || stored.subject.offers(*s));
+    let scope = choice
+        .scope
+        .filter(|s| *s != Scope::Once || stored.subject.offers(*s));
     let decision = Decision {
         v: cylinder_approval::VERSION,
         request: stored.id.clone(),
@@ -1044,9 +1047,10 @@ pub fn decide(
         decision: verb,
         device: OWNER_DEVICE.to_owned(),
         decided_at: app.clock.now_ms(),
-        constraints: scope.map(|scope| Constraints {
+        constraints: (scope.is_some() || choice.only.is_some()).then(|| Constraints {
             max_ttl_ms: None,
-            scope: Some(scope),
+            scope,
+            capabilities: choice.only.clone(),
         }),
         note: note.map(clean).filter(|n| !n.is_empty()),
     };

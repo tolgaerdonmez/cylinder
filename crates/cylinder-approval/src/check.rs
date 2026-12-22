@@ -208,6 +208,9 @@ pub fn check_decision(
     if decision.scope().is_some_and(|s| !request.subject.offers(s)) {
         return Err(Refusal::Constraints);
     }
+    if decision.capabilities().is_some_and(|c| !request.takes(c)) {
+        return Err(Refusal::Constraints);
+    }
 
     let by = device.map_or(SignedBy::OwnerKey, |(d, key)| SignedBy::Device {
         id: d.id.clone(),
@@ -362,6 +365,7 @@ mod tests {
                 command: None,
                 scopes: None,
                 once_ttl_ms: None,
+                partial: None,
             },
             prompt: Prompt {
                 severity: Severity::High,
@@ -518,7 +522,7 @@ mod tests {
             let mut body = w.decision(&id(1), Verb::Approve);
             body.constraints = Some(Constraints {
                 max_ttl_ms,
-                scope: None,
+                ..Constraints::default()
             });
             w.check(&body, &soft(2))
         };
@@ -553,8 +557,8 @@ mod tests {
             };
             let mut body = w.decision(&id(1), Verb::Approve);
             body.constraints = Some(Constraints {
-                max_ttl_ms: None,
                 scope,
+                ..Constraints::default()
             });
             w.check(&body, &soft(2)).map(|a| a.decision.scope())
         };

@@ -90,12 +90,26 @@ cy approve g_… --scope job                      # or `once`; without the flag 
 What a rule gives a job at once (`auto`) is also for one run. An orchestrator picks the scope of a `word` request the same way, next to `--reason`.
 **The command is recorded, not checked.** [SECURITY.md](../SECURITY.md#a-grant-for-one-run) says what `once` does and does not limit.
 
+You can also allow only a part of what a grant asks for, on a device or at the box. What you leave out is refused:
+
+```sh
+cy approve g_… --only github:acme/app#contents=write                       # you
+cy approve g_… --only github:acme/app#contents=write --reason "…"          # an orchestrator, for `word`
+```
+
+- `--only` can be repeated and takes a capability exactly as the request shows it. `metadata=read` of a repository comes along by itself, because GitHub adds it to every token. Without `--only` everything is allowed.
+- The grant then holds only the allowed part: tokens, repositories, secret files and variables. The agent sees what was refused, with your note, and how to ask again with a better reason.
+- **When you leave out GitHub access, the grant is issued in `app-bot` mode**, also when it asked for `user` mode: GitHub cannot narrow your user token. Pushes and pull requests of that job then come from the box's App. If the App cannot give what is left, the grant fails; your user token is never used instead.
+- A choice is offered only when there are two things to pick from and the App is installed on every repository of the request with every permission it asks for. Otherwise approve or deny the whole.
+- What was refused to a running job is not given to that job by a rule later; it is asked again. A new grant from an orchestrator follows your rules as always, so change the rule if you never want it.
+- Part of a `strong` request is still `strong`. An orchestrator that needs only the harmless part can request that alone.
+
 Requests do not wait forever. A pending grant that is not approved within `[grants] pending_ttl` and an approved grant that is not issued within `[grants] approved_ttl` (both one hour by default) become `expired`; the next `cy` command that is not on a hot path marks them.
 
 Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim, and the job's environment holds no GitHub token (`GH_TOKEN` and `GITHUB_TOKEN` are removed). That keeps the token out of the environment, not out of the job's reach: the job can ask the helper for it.
 In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
 
-In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation; the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
+In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation (not in a grant that was approved in part: there each repository gets a token of its own); the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
 
 Policy tiers: `auto` grants at once; `word` is the orchestrator's level: it approves or denies in its own name, with a short reason that is stored and shown (`cy approve g_… --reason "…"` or `cy deny g_… --reason "…"`, then `cy grant resume g_…`), and the owner may decide first; `strong` is only the owner's and needs an owner factor: on a Mac whose owner key is in the Keychain, Touch ID or the account password at the macOS prompt `cy approve g_…` shows; elsewhere the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).

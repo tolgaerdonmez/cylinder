@@ -1,13 +1,15 @@
 //! The per-grant token cache shared by the credential helper and the `gh` shim (L-3, L-10).
 //!
 //! `state/tokens/<grant>/<owner>.json` holds the token a grant uses for one owner and when it
-//! expires. Readers never lock: entries are replaced by atomic rename. A process that finds fewer
+//! expires. A grant that was approved in part may allow different things on its repositories, which
+//! one token cannot: it has one per repository, in `<owner>@<repo>.json`. Readers never lock: entries are replaced by atomic rename. A process that finds fewer
 //! than ten minutes left takes `<owner>.lock`, re-reads (another process may have minted while it
 //! waited) and only then mints, so at most one mint per grant and owner is in flight.
 //!
 //! A mint is the only step that writes the database: it slides the grant's lifetime and audits
 //! the mint (token type, never the value). The cached path only reads.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use cylinder_core::{Cause, Journal};
@@ -17,9 +19,10 @@ use serde_json::json;
 use crate::app::App;
 use crate::clock::HOUR;
 use crate::fsutil::{self, ProtectedError};
-use crate::github::{Mode, REMINT_MARGIN, permissions};
-use crate::grant::{self, Grant};
+use crate::github::{Mode, REMINT_MARGIN, common, of_account, permissions};
+use crate::grant::{self, Grant, partial};
 use crate::host::Host;
+use crate::kernel::Capability;
 use crate::output::{CyError, CyResult};
 use crate::redact::Secret;
 
@@ -63,12 +66,24 @@ fn valid_owner(owner: &str) -> CyResult<()> {
     }
 }
 
-fn paths(app: &App, grant: &str, owner: &str) -> (PathBuf, PathBuf) {
+/// The name of `repo` when a token of `grant` is for that repository alone.
+fn single<'a>(grant: &Grant, owner: &str, repo: Option<&'a str>) -> Option<&'a str> {
+    let (account, name) = repo
+        .filter(|_| partial::per_repository(grant))?
+        .split_once('/')?;
+    (account.eq_ignore_ascii_case(owner) && grant.request.covers(repo?)).then_some(name)
+}
+
+/// The cache entry and lock for `owner`, or for its repository `single`. A repository name that
+/// is covered was checked when the grant was requested and holds no `/`.
+fn paths(app: &App, grant: &str, owner: &str, single: Option<&str>) -> (PathBuf, PathBuf) {
     let dir = app.token_dir(grant);
-    let owner = owner.to_ascii_lowercase();
+    let name = single
+        .map_or_else(|| owner.to_owned(), |repo| format!("{owner}@{repo}"))
+        .to_ascii_lowercase();
     (
-        dir.join(format!("{owner}.json")),
-        dir.join(format!("{owner}.lock")),
+        dir.join(format!("{name}.json")),
+        dir.join(format!("{name}.lock")),
     )
 }
 
@@ -92,28 +107,37 @@ fn fresh(entry: &Entry, now: i64) -> bool {
 /// A refused cache file.
 pub fn cached(app: &App, grant: &str, owner: &str) -> CyResult<Option<Entry>> {
     valid_owner(owner)?;
-    let (path, _) = paths(app, grant, owner);
+    let (path, _) = paths(app, grant, owner, None);
     Ok(read(&path)?.filter(|e| fresh(e, app.clock.now_ms())))
 }
 
 /// The token for `grant` and `owner`: the cached one, or a newly minted one (under the lock).
-/// The caller has checked that the grant is live and covers the repository.
+/// `repo` is the repository the call is for, if it names one. The caller has checked that the
+/// grant is live and covers it.
 ///
 /// # Errors
 ///
-/// `grant.once.not_running`, a mint error, or a refused cache file.
-pub async fn token(app: &App, journal: &Journal, grant: &Grant, owner: &str) -> CyResult<Entry> {
+/// `grant.once.not_running`, `cache.no_permission`, a mint error, or a refused cache file.
+pub async fn token(
+    app: &App,
+    journal: &Journal,
+    grant: &Grant,
+    owner: &str,
+    repo: Option<&str>,
+) -> CyResult<Entry> {
     // Before the cache: a `once` grant has no token outside its run, wherever it is asked for.
     grant::scope::may_mint(app, grant)?;
-    if let Some(entry) = cached(app, &grant.id, owner)? {
+    valid_owner(owner)?;
+    let single = single(grant, owner, repo);
+    let (path, lock_path) = paths(app, &grant.id, owner, single);
+    if let Some(entry) = read(&path)?.filter(|e| fresh(e, app.clock.now_ms())) {
         return Ok(entry);
     }
-    let (path, lock_path) = paths(app, &grant.id, owner);
     let _lock = fsutil::lock(&lock_path).map_err(CyError::internal)?;
     if let Some(entry) = read(&path)?.filter(|e| fresh(e, app.clock.now_ms())) {
         return Ok(entry);
     }
-    let entry = mint(app, grant, owner).await?;
+    let entry = mint(app, journal, grant, owner, single).await?;
     fsutil::write_atomic(
         &path,
         &serde_json::to_vec(&entry).map_err(CyError::internal)?,
@@ -129,6 +153,7 @@ pub async fn token(app: &App, journal: &Journal, grant: &Grant, owner: &str) -> 
             &grant.id,
             &json!({
                 "owner": owner,
+                "repo": single,
                 "token_type": entry.kind,
                 "expires_at": entry.expires_at,
                 "grant_expires_at": expires,
@@ -139,7 +164,52 @@ pub async fn token(app: &App, journal: &Journal, grant: &Grant, owner: &str) -> 
     Ok(entry)
 }
 
-async fn mint(app: &App, grant: &Grant, owner: &str) -> CyResult<Entry> {
+/// What a token is minted for: the repositories (none is the whole installation) and permissions.
+type Reach = (Option<Vec<String>>, BTreeMap<String, String>);
+
+/// What a token of a grant that was approved in part may do: `capabilities` are the account's.
+/// For one repository, what is allowed there; else the organization's own access, which reaches no
+/// single repository's, or what all repositories have in common.
+fn allowed_part(
+    grant: &Grant,
+    owner: &str,
+    single: Option<&str>,
+    repos: &[String],
+    capabilities: &[Capability],
+) -> CyResult<Reach> {
+    let on = |resource: &str| -> BTreeMap<String, String> {
+        let there: Vec<_> = capabilities
+            .iter()
+            .filter(|c| c.resource().eq_ignore_ascii_case(resource))
+            .cloned()
+            .collect();
+        permissions(&there)
+    };
+    let (repos, allowed) = match single {
+        Some(name) => (Some(vec![name.to_owned()]), on(&format!("{owner}/{name}"))),
+        None if !on(owner).is_empty() => (None, on(owner)),
+        None => {
+            let mut each = repos.iter().map(|name| on(&format!("{owner}/{name}")));
+            let first = each.next().unwrap_or_default();
+            let common = each.fold(first, |all, next| common(&all, &next));
+            (Some(repos.to_vec()), common)
+        }
+    };
+    // GitHub takes "no permissions" for "all of them".
+    if allowed.is_empty() {
+        let what = single.map_or_else(|| owner.to_owned(), |name| format!("{owner}/{name}"));
+        return Err(partial::no_token(grant, &what));
+    }
+    Ok((repos, allowed))
+}
+
+async fn mint(
+    app: &App,
+    journal: &Journal,
+    grant: &Grant,
+    owner: &str,
+    single: Option<&str>,
+) -> CyResult<Entry> {
     let host = Host::start(app).await?;
     let github = host.github()?;
     let cause = Cause::new("github-app");
@@ -179,18 +249,16 @@ async fn mint(app: &App, grant: &Grant, owner: &str) -> CyResult<Entry> {
                     o.eq_ignore_ascii_case(owner).then(|| name.to_owned())
                 })
                 .collect();
-            let capabilities: Vec<_> = grant
-                .request
-                .parsed()
-                .into_iter()
-                .filter(|c| c.provider() == "github" && c.account().eq_ignore_ascii_case(owner))
-                .collect();
-            let organization = capabilities.iter().any(|c| !c.resource().contains('/'));
-            let repos = (!organization).then_some(repos.as_slice());
-            let perms = permissions(&capabilities);
+            let capabilities = of_account(&partial::of_token(journal, grant)?, owner);
+            let (repos, perms) = if partial::per_repository(grant) {
+                allowed_part(grant, owner, single, &repos, &capabilities)?
+            } else {
+                let organization = capabilities.iter().any(|c| !c.resource().contains('/'));
+                ((!organization).then_some(repos), permissions(&capabilities))
+            };
             let fiber = grant.fiber_id.clone().unwrap_or_default();
             let (token, expires_at) = github
-                .mint_installation(&cause, &fiber, &installation, repos, &perms)
+                .mint_installation(&cause, &fiber, &installation, repos.as_deref(), &perms)
                 .await?;
             Entry {
                 token,

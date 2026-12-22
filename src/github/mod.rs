@@ -119,6 +119,56 @@ pub struct Installation {
     pub account: String,
     /// The numeric account id.
     pub account_id: u64,
+    /// What the App may do there, as GitHub said when it was looked up; not stored.
+    #[serde(skip)]
+    pub permissions: BTreeMap<String, String>,
+}
+
+impl Installation {
+    fn read(body: &Value) -> Self {
+        Self {
+            id: body["id"].as_u64().unwrap_or_default(),
+            account: body["account"]["login"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            account_id: body["account"]["id"].as_u64().unwrap_or_default(),
+            permissions: body["permissions"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, level)| Some((name.clone(), level.as_str()?.to_owned())))
+                .collect(),
+        }
+    }
+
+    /// Checks that a token with `needed` can be minted here: GitHub refuses the whole token when
+    /// the App lacks one permission of it.
+    ///
+    /// # Errors
+    ///
+    /// `github.permission_missing`.
+    pub fn allows(&self, needed: &BTreeMap<String, String>) -> CyResult<()> {
+        // Every App may read metadata, whatever the answer lists.
+        let missing = needed.iter().find(|(name, level)| {
+            !(name.as_str() == "metadata" && level.as_str() == "read")
+                && self
+                    .permissions
+                    .get(*name)
+                    .is_none_or(|have| rank(level).is_none() || rank(have) < rank(level))
+        });
+        match missing {
+            None => Ok(()),
+            Some((name, level)) => Err(CyError::new(
+                "github.permission_missing",
+                format!(
+                    "this box's App has no `{name}: {level}` on `{}`",
+                    self.account
+                ),
+            )
+            .hint("give the App that permission on GitHub and accept it for the account")),
+        }
+    }
 }
 
 /// The journaled revocation of one installation token.
@@ -364,14 +414,7 @@ impl GithubService {
             .hint("add the repository to the App's installation (selected repositories)"));
         }
         let resp = resp.check("github.installation", "looking up the installation")?;
-        let installation = Installation {
-            id: resp.body["id"].as_u64().unwrap_or_default(),
-            account: resp.body["account"]["login"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            account_id: resp.body["account"]["id"].as_u64().unwrap_or_default(),
-        };
+        let installation = Installation::read(&resp.body);
         self.allowlisted(&installation)?;
         Ok(installation)
     }
@@ -408,16 +451,51 @@ impl GithubService {
             "github.installation",
             "looking up the organization installation",
         )?;
-        let installation = Installation {
-            id: resp.body["id"].as_u64().unwrap_or_default(),
-            account: resp.body["account"]["login"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            account_id: resp.body["account"]["id"].as_u64().unwrap_or_default(),
-        };
+        let installation = Installation::read(&resp.body);
         self.allowlisted(&installation)?;
         Ok(installation)
+    }
+
+    /// Checks that this box's App can mint tokens for all of `capabilities` on `repos`, so that a
+    /// request offers to be approved in part only when the result could be issued.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot, or `github.timeout` when GitHub did not say so in time.
+    pub async fn can_mint(
+        &self,
+        repos: &[String],
+        capabilities: &[crate::kernel::Capability],
+    ) -> CyResult<()> {
+        let check = async {
+            let mut accounts: Vec<String> = Vec::new();
+            for repo in repos {
+                let (owner, name) = repo.split_once('/').unwrap_or_default();
+                let of_repo = of_account(capabilities, owner);
+                self.installation_for(owner, name)
+                    .await?
+                    .allows(&permissions(&of_repo))?;
+                accounts.push(owner.to_ascii_lowercase());
+            }
+            for c in capabilities.iter().filter(|c| c.provider() == "github") {
+                let owner = c.account().to_ascii_lowercase();
+                if !accounts.contains(&owner) {
+                    self.installation_for_org(&owner)
+                        .await?
+                        .allows(&permissions(&of_account(capabilities, &owner)))?;
+                    accounts.push(owner);
+                }
+            }
+            Ok(())
+        };
+        tokio::time::timeout(CAN_MINT_WAIT, check)
+            .await
+            .unwrap_or_else(|_| {
+                Err(CyError::new(
+                    "github.timeout",
+                    "GitHub did not answer in time",
+                ))
+            })
     }
 
     /// The user access token, refreshed first when fewer than [`REMINT_MARGIN`] remain. The
@@ -625,6 +703,52 @@ impl GithubService {
     }
 }
 
+/// How long a new request waits for GitHub to say what the App may do.
+const CAN_MINT_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The GitHub capabilities among `capabilities` that name `account` or a repository of it.
+#[must_use]
+pub fn of_account(
+    capabilities: &[crate::kernel::Capability],
+    account: &str,
+) -> Vec<crate::kernel::Capability> {
+    capabilities
+        .iter()
+        .filter(|c| c.provider() == "github" && c.account().eq_ignore_ascii_case(account))
+        .cloned()
+        .collect()
+}
+
+/// How far a permission level reaches; `None`, below all others, for one cylinder does not know.
+fn rank(level: &str) -> Option<u8> {
+    match level {
+        "read" => Some(1),
+        "write" => Some(2),
+        "admin" => Some(3),
+        _ => None,
+    }
+}
+
+/// What `a` and `b` have in common: the permissions both name, each at the lower level. A level
+/// cylinder does not know is nothing in common.
+#[must_use]
+pub fn common(
+    a: &BTreeMap<String, String>,
+    b: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    a.iter()
+        .filter_map(|(name, one)| {
+            let other = b.get(name)?;
+            let lower = if rank(one)? <= rank(other)? {
+                one
+            } else {
+                other
+            };
+            Some((name.clone(), lower.clone()))
+        })
+        .collect()
+}
+
 /// The GitHub permissions a grant's capabilities name (`contents=write` → `contents: write`).
 #[must_use]
 pub fn permissions(capabilities: &[crate::kernel::Capability]) -> BTreeMap<String, String> {
@@ -632,9 +756,7 @@ pub fn permissions(capabilities: &[crate::kernel::Capability]) -> BTreeMap<Strin
     for c in capabilities.iter().filter(|c| c.provider() == "github") {
         if let Some((name, level)) = c.access().split_once('=') {
             let name = name.replace('-', "_");
-            let stronger = out
-                .get(&name)
-                .is_none_or(|l| l == "read" && level != "read");
+            let stronger = out.get(&name).is_none_or(|l| rank(l) < rank(level));
             if stronger {
                 out.insert(name, level.to_owned());
             }
@@ -683,4 +805,67 @@ pub async fn attribute_pr(
     .await?
     .check("github.pr", "adding the agent label")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn levels(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, level)| ((*name).to_owned(), (*level).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn common_permissions_are_the_lower_ones_in_both_orders() {
+        for (one, other, lower) in [
+            ("write", "admin", Some("write")),
+            ("read", "admin", Some("read")),
+            ("read", "write", Some("read")),
+            ("admin", "admin", Some("admin")),
+            ("write", "maintain", None),
+            ("maintain", "maintain", None),
+        ] {
+            let (a, b) = (
+                levels(&[("contents", one), ("issues", "write")]),
+                levels(&[("contents", other), ("checks", "read")]),
+            );
+            let expected = lower.map_or_else(BTreeMap::new, |l| levels(&[("contents", l)]));
+            assert_eq!(common(&a, &b), expected, "{one} {other}");
+            assert_eq!(common(&b, &a), expected, "{other} {one}");
+        }
+    }
+
+    #[test]
+    fn a_repository_gets_its_highest_level_in_both_orders() {
+        for (low, high) in [("read", "write"), ("write", "admin"), ("read", "admin")] {
+            for order in [[low, high], [high, low]] {
+                let capabilities = order.map(|level| {
+                    let name = format!("github:acme/app#contents={level}");
+                    crate::kernel::Capability::parse(&name).unwrap()
+                });
+                assert_eq!(permissions(&capabilities), levels(&[("contents", high)]));
+            }
+        }
+    }
+
+    #[test]
+    fn an_app_allows_only_levels_it_is_known_to_reach() {
+        let allows = |have: &str, needed: &str| {
+            let installation = Installation {
+                id: 1,
+                account: "acme".to_owned(),
+                account_id: 1,
+                permissions: levels(&[("contents", have)]),
+            };
+            installation
+                .allows(&levels(&[("contents", needed)]))
+                .is_ok()
+        };
+        assert!(allows("write", "read") && allows("admin", "write") && allows("read", "read"));
+        assert!(!allows("read", "write") && !allows("write", "admin"));
+        assert!(!allows("maintain", "read") && !allows("admin", "maintain"));
+    }
 }
