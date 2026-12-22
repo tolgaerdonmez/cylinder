@@ -26,8 +26,9 @@ pub enum Tiers {
 /// `cy device …`.
 #[derive(Debug, Subcommand)]
 pub enum DeviceCommand {
-    /// Pair an iPhone or Mac as an approver: shows a one-time link and QR code, then six words to
-    /// compare with the device before the owner confirms. Decline a prompt you did not start.
+    /// Pair an iPhone or Mac as an approver: shows a one-time link and QR code, then asks the owner
+    /// for the six words on the device. It asks up to three times, and some of the words are wrong
+    /// on purpose: confirm only the ones the device shows. Cancel prompts you did not start.
     Pair {
         /// The device's name; default the one it gives itself.
         #[arg(long)]
@@ -157,15 +158,16 @@ fn show_text(step: &Step) {
             device_id,
             name,
             platform,
-            words,
             replaces,
             ..
         } => {
             output::outln(&format!(
-                "\n{name} ({}, {device_id}) wants to become an approver.\n\n  {}\n\ncompare these \
-                 six words with the ones on the device. Confirm only if they are the same.",
+                "\n{name} ({}, {device_id}) wants to become an approver.\n\nIt shows six words now. \
+                 cy asks for them, and some of the words it offers are wrong on purpose, so that you \
+                 look at the device. Strange words are therefore no sign of an attack: say no to \
+                 them and cy goes on. Say yes only to the words on the device's own screen, never to \
+                 words from this terminal or a chat.",
                 platform.as_str(),
-                words.join(" ")
             ));
             if let Some(old) = replaces {
                 output::outln(&format!("it replaces the device {old}"));

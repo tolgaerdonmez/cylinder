@@ -14,6 +14,7 @@
 
 pub mod apply;
 pub mod carrier;
+pub mod compare;
 pub mod enable;
 pub mod owner;
 pub mod request;

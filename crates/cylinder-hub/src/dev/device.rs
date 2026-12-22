@@ -307,8 +307,19 @@ impl DevDevice {
         verify_request(&signed, &roster).map_err(text)
     }
 
-    async fn newest(&self, id: Option<String>) -> DevResult<String> {
+    /// The request `id`, else the newest pending one.
+    ///
+    /// # Errors
+    ///
+    /// The id of a grant, or nothing is pending.
+    pub async fn newest(&self, id: Option<String>) -> DevResult<String> {
         if let Some(id) = id {
+            if id.starts_with("g_") {
+                return Err(format!(
+                    "`{id}` is a grant; name its request (`ar_…`): `requests` lists them, and \
+                     without an id the newest pending one is taken"
+                ));
+            }
             return Ok(id);
         }
         let list = self.get("/v1/requests").await?;
@@ -555,7 +566,10 @@ pub async fn run(dir: &Path, command: Command) -> DevResult<()> {
         let presence = serde_json::from_value(json!(presence)).map_err(text)?;
         let (mut device, offer, words) =
             DevDevice::claim(dir, &link, &name, platform, presence).await?;
-        say(&format!("compare with the Mac: {}", words.join(" ")));
+        say(&format!(
+            "the Mac asks for these words: {}",
+            words.join(" ")
+        ));
         let roster = device.confirmed(&offer).await?;
         say(&format!(
             "paired as {} (roster {})",

@@ -1014,7 +1014,12 @@ mod keychain {
     use std::process::Command;
     use std::sync::Arc;
 
-    use cylinder::presence::{Fixed, PresenceError};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use cylinder::approval::compare::{Answer, Question};
+    use cylinder::approval::owner::{LocalOwner, OwnerKey as _};
+    use cylinder::presence::{Fixed, Presence, PresenceError};
 
     use super::*;
 
@@ -1048,6 +1053,76 @@ mod keychain {
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         (out.status.success(), text)
+    }
+
+    /// An owner who confirms only one set of words, and how long each prompt could wait.
+    struct Looks(&'static str, Mutex<Vec<Duration>>);
+
+    impl Presence for Looks {
+        fn confirm(&self, reason: &str) -> Result<(), PresenceError> {
+            if reason.contains(self.0) {
+                Ok(())
+            } else {
+                Err(PresenceError::Declined("other words".to_owned()))
+            }
+        }
+
+        fn confirm_within(&self, reason: &str, timeout: Duration) -> Result<(), PresenceError> {
+            self.1.lock().unwrap().push(timeout);
+            self.confirm(reason)
+        }
+    }
+
+    /// The words of a new device with the real owner key in a Keychain root.
+    #[test]
+    fn the_prompts_ask_for_the_words() {
+        const WORDS: [&str; 6] = ["cushion", "fury", "foam", "depth", "pair", "traffic"];
+        if std::env::var_os("CYLINDER_SKIP_MACOS_SECURITY_TESTS").is_some() {
+            return;
+        }
+        let w = World::plain();
+        let keychain = Keychain::new(&std::fs::canonicalize(w.env.dir.path()).unwrap());
+        cylinder::secrets::root::init(&w.env.state, Some(keychain.0.clone().into())).unwrap();
+        let question = |left: i64| {
+            let ends_at = approval_support::T + left;
+            Question::new("add it".to_owned(), String::new(), WORDS, ends_at)
+        };
+        let ask = |presence: Arc<dyn Presence>, left: i64| {
+            let app = w.env.app_with(w.clock.clone()).with_presence(presence);
+            LocalOwner::new(&app, None).compare(&question(left))
+        };
+
+        let looks = Arc::new(Looks(
+            "cushion fury foam depth pair traffic",
+            Mutex::default(),
+        ));
+        assert!(matches!(
+            ask(looks.clone(), 10 * MINUTE),
+            Ok(Answer::Right(_))
+        ));
+        let waits = looks.1.lock().unwrap().clone();
+        assert!(waits.len() == 2 || waits.len() == 3);
+        assert!(waits.iter().all(|w| *w == Duration::from_mins(3)));
+        // No longer than the offer, and not at all after it.
+        looks.1.lock().unwrap().clear();
+        assert!(matches!(ask(looks.clone(), 5000), Ok(Answer::Right(_))));
+        assert_eq!(looks.1.lock().unwrap()[0], Duration::from_secs(5));
+        looks.1.lock().unwrap().clear();
+        assert!(matches!(ask(looks.clone(), 0), Ok(Answer::None)));
+        assert_eq!(looks.1.lock().unwrap().len(), 0);
+
+        let at_once = Arc::new(Fixed::confirm());
+        assert!(matches!(
+            ask(at_once.clone(), 10 * MINUTE),
+            Ok(Answer::Wrong)
+        ));
+        assert_eq!(at_once.asked().len(), 1);
+        // Where no prompt can be shown it is an error, not three noes.
+        let none = Arc::new(Fixed::new(Err(PresenceError::Unavailable("x".to_owned()))));
+        let Err(e) = ask(none.clone(), 10 * MINUTE) else {
+            panic!("nobody was asked")
+        };
+        assert_eq!((e.code, none.asked().len()), ("approval.no_presence", 1));
     }
 
     #[tokio::test]

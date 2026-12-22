@@ -37,6 +37,12 @@ pub const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"deploy:web#ru
 pub struct TestOwner {
     pub key: SigningKey,
     pub presence: Fixed,
+    /// The words on the screen of the device that is being paired.
+    pub screen: Arc<Mutex<Option<String>>>,
+    /// Whether they look there and confirm only those, or confirm everything.
+    pub looks: bool,
+    /// How long they take for one prompt.
+    pub takes: Option<(Arc<ManualClock>, i64)>,
 }
 
 impl TestOwner {
@@ -44,6 +50,17 @@ impl TestOwner {
         Self {
             key: ed25519_from_seed(&[100; 32]),
             presence: Fixed::confirm(),
+            screen: Arc::default(),
+            looks: true,
+            takes: None,
+        }
+    }
+
+    /// Confirms every prompt at once.
+    pub fn blind() -> Self {
+        Self {
+            looks: false,
+            ..Self::new()
         }
     }
 
@@ -64,6 +81,16 @@ impl OwnerKey for TestOwner {
         self.presence
             .confirm(reason)
             .map_err(|e| CyError::new("approval.not_confirmed", e.to_string()))?;
+        if let Some((clock, ms)) = &self.takes {
+            clock.advance(*ms);
+        }
+        if let Some(words) = self.screen.lock().unwrap().as_ref()
+            && self.looks
+            && reason.starts_with("add an approver device")
+            && !reason.contains(&format!(" with the words: {words}"))
+        {
+            return Err(CyError::new("approval.not_confirmed", "other words"));
+        }
         Ok(self.key.clone())
     }
 }

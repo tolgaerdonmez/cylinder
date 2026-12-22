@@ -398,7 +398,7 @@ pub struct Migrated {
     pub owner_signing: bool,
     /// The cdhash the item trusts.
     pub trusted_cdhash: String,
-    /// Whether the identity is new (no plain file existed).
+    /// Whether the identity is new: there was neither a plain file nor an item that holds one.
     pub new_identity: bool,
     /// The plain identity file removed, if any.
     pub removed: Option<String>,
@@ -456,12 +456,11 @@ pub fn migrate(
     }
     let file = state_dir.join(identity::IDENTITY_FILE);
     let plain = read_private(&file)?;
-    let (identity, new_identity) = match &plain {
-        Some(text) => (
-            Identity::parse(text).map_err(|e| Error::Failed(format!("{}: {e}", file.display())))?,
-            false,
-        ),
-        None => (Identity::generate(), true),
+    let identity = match &plain {
+        Some(text) => {
+            Identity::parse(text).map_err(|e| Error::Failed(format!("{}: {e}", file.display())))?
+        }
+        None => Identity::generate(),
     };
     let root = Root {
         identity,
@@ -471,16 +470,18 @@ pub fn migrate(
         serials: BTreeMap::new(),
         location: place.clone(),
     };
-    let written = match platform::read(&place, &place.account, interactive())? {
+    let (written, kept) = match platform::read(&place, &place.account, interactive())? {
         Read::Missing => {
             platform::create(&place, &place.account, &root.encode()?)?;
-            root
+            (root, false)
         }
-        Read::Found(bytes) => {
-            keep_existing(&bytes, &place, root, plain.is_some(), marked.is_some())?
-        }
+        Read::Found(bytes) => (
+            keep_existing(&bytes, &place, root, plain.is_some(), marked.is_some())?,
+            true,
+        ),
         Read::Denied(why) => return Err(untrusted(&why)),
     };
+    let new_identity = plain.is_none() && !kept;
     let expected = written.identity.recipient().to_owned();
     let holds_owner = written.owner_signing.is_some();
     write_marker(state_dir, &place.holding_owner(holds_owner))?;

@@ -144,7 +144,8 @@ impl Flow {
                 .unwrap();
         let claimed = next().await;
         assert_eq!(claimed["step"], "claimed");
-        assert_eq!(claimed["words"], json!(words));
+        assert_eq!(claimed["words"], json!([]), "they are on the device only");
+        assert_eq!(words.len(), 6);
         assert_eq!(claimed["device_id"], device.id().as_str());
         let confirmed = next().await;
         assert_eq!(confirmed["step"], "confirmed", "{confirmed}");
