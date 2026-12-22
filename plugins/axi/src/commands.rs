@@ -1,4 +1,4 @@
-//! The home view, `grants`, `grant`, `whoami`, `doctor` and `secrets`.
+//! The home view, `grants`, `grant`, `request`, `whoami`, `doctor` and `secrets`.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +23,9 @@ const FIELDS: [&str; 7] = [
 const DEFAULT_FIELDS: [&str; 4] = ["id", "state", "subject", "expires_in"];
 const DEFAULT_LIMIT: i64 = 20;
 const SUMMARY_LIMIT: usize = 300;
+/// How long one `--wait` waits. `cy` gives a plugin command 30 seconds, and issuing an approved
+/// grant takes a few of them.
+const WAIT: &str = "15s";
 const REQUEST_HINT: &str =
     "Run `cy axi grant <subject> --profile github-worker --repo <owner/name>`";
 
@@ -46,6 +49,14 @@ fn id_of(g: &Node) -> String {
     Node::text(g.get("grant"))
 }
 
+/// How to wait for the owner's answer to the grant `id`.
+fn wait_help(id: &str) -> String {
+    format!(
+        "Run `cy axi grant {id} --wait` to wait {WAIT} for the owner's answer (again if it is still \
+         pending), or `cy grant wait {id} --timeout 10m` to wait longer"
+    )
+}
+
 /// The `help[]` lines for a grant in its state; `job` when a job (not the orchestrator) asks.
 fn grant_help(g: &Node, job: bool) -> Vec<String> {
     let id = id_of(g);
@@ -53,21 +64,22 @@ fn grant_help(g: &Node, job: bool) -> Vec<String> {
     let code = Node::text(g.get("code"));
     match (g.str("state"), g.str("needs")) {
         (Some("pending"), Some("word")) if job => vec![
+            wait_help(&id),
             format!("Tell your orchestrator: grant {id} needs the owner's word (code {code})"),
-            format!("Run `cy axi grant view {id}` to see whether it was approved"),
         ],
         (Some("pending"), Some("word")) => vec![
             format!("Relay the summary and code {code} to the owner and wait for their reply"),
             format!(
                 "Run `cy approve {id} --quote \"<their words>\"`, then `cy axi grant resume {id}`"
             ),
+            wait_help(&id),
         ],
         (Some("pending"), _) => vec![
+            wait_help(&id),
             format!(
-                "The owner approves at a terminal with `cy approve {id}`; wait, or tell your \
-                 orchestrator"
+                "The owner approves at a terminal with `cy approve {id}` or on a paired device; if \
+                 nobody answers, tell your orchestrator"
             ),
-            format!("Then run `cy axi grant resume {id}`"),
         ],
         (Some("approved"), _) => vec![format!("Run `cy axi grant resume {id}` to issue it")],
         (Some("active"), _) => vec![
@@ -95,6 +107,7 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
         "needs",
         "code",
         "pending_until",
+        "note",
         "expires_in",
         "expires_at",
         "max_expires_at",
@@ -141,6 +154,18 @@ fn outcome(g: &Node, existing: Option<bool>) -> Result<Node> {
                 .str("error")
                 .filter(|e| !e.is_empty())
                 .map(|e| format!(": {e}"));
+            if reason.is_none() {
+                let note = g.str("note").map(|n| format!("; owner says: {n}"));
+                return Err(AxiError::new(
+                    format!("the owner denied grant {id}{}", note.unwrap_or_default()),
+                    "denied",
+                )
+                .help(vec![
+                    "Do not ask for the same access again; go on without it, or say in your \
+                     result what you could not do"
+                        .to_owned(),
+                ]));
+            }
             return Err(AxiError::new(
                 format!("grant {id} is denied{}", reason.unwrap_or_default()),
                 "denied",
@@ -186,8 +211,52 @@ fn sorted_repos(g: &Node) -> Vec<String> {
     repos
 }
 
+/// `cy axi request`: a job asks for a grant of its own. What a job may ask for, and how often,
+/// is for `cy` to decide; its refusals are passed on.
+pub fn request(ctx: &Ctx, args: &[String]) -> Result<Node> {
+    let flags = [
+        Flag::value("--profile"),
+        Flag::repeated("--repo"),
+        Flag::value("--what"),
+        Flag::value("--why"),
+    ];
+    let (opts, _) = parse("request", args, &flags, (0, Some(0)))?;
+    let needed = |flag: &str| {
+        opts.one(flag)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| usage("request", format!("cy axi request needs {flag}")))
+    };
+    let (profile, what, why) = (needed("--profile")?, needed("--what")?, needed("--why")?);
+    let Some(parent) = ctx.env.get("CYLINDER_GRANT").filter(|g| !g.is_empty()) else {
+        return Err(AxiError::new(
+            "cy axi request asks for more access from inside a grant, and this is not in one",
+            "request.no_grant",
+        )
+        .help(vec![format!("{REQUEST_HINT} to request a grant for a job")]));
+    };
+    let cy = ctx.cy()?;
+    // The new grant is for the same job.
+    let subject = Node::text(grant_show(cy, parent)?.get("subject"));
+    let mut call = vec!["grant", subject.as_str(), "--profile", profile];
+    for repo in opts.all("--repo") {
+        call.extend(["--repo", repo.as_str()]);
+    }
+    call.extend(["--what", what, "--why", why]);
+    let (_, g) = cy.run(&call)?;
+    outcome(&g, None)
+}
+
 pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
     let cy = ctx.cy();
+    if args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--wait")
+    {
+        let (_, pos) = parse("grant", args, &[Flag::switch("--wait")], (1, Some(1)))?;
+        let (_, g) = cy?.run(&["grant", "wait", &pos[0], "--timeout", WAIT])?;
+        return outcome(&g, None);
+    }
     match args.first().map(String::as_str) {
         Some("view" | "show") => {
             let (opts, pos) = parse(
@@ -846,6 +915,8 @@ mod tests {
             ("code", "K7".into()),
         ]);
         assert!(grant_help(&g, false)[0].starts_with("Relay the summary and code K7"));
-        assert!(grant_help(&g, true)[0].starts_with("Tell your orchestrator: grant g_1"));
+        let job = grant_help(&g, true);
+        assert!(job[0].starts_with("Run `cy axi grant g_1 --wait`"));
+        assert!(job[1].starts_with("Tell your orchestrator: grant g_1"));
     }
 }

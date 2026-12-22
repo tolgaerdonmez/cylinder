@@ -432,6 +432,84 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
     );
 }
 
+/// What a job sends for more access.
+const ASK: [&str; 9] = [
+    "request",
+    "--profile",
+    "github-reader",
+    "--repo",
+    "acme/lib",
+    "--what",
+    "Read the parser",
+    "--why",
+    "The bug is in its error path",
+];
+
+#[test]
+fn request_prints_how_to_wait() {
+    let env = axi_box();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let job = env.workspace_env(&parent);
+    let out = ok(&axi_with(&env, &ASK, &job), 0);
+    assert_eq!(field(&out, "state").as_deref(), Some("pending"), "{out}");
+    assert_eq!(field(&out, "needs").as_deref(), Some("word"), "{out}");
+    assert_eq!(field(&out, "subject").as_deref(), Some("w1"), "{out}");
+    assert_eq!(field(&out, "requester").as_deref(), Some("job"), "{out}");
+    assert!(field(&out, "pending_until").is_some(), "{out}");
+    let child = field(&out, "id").unwrap();
+    assert_ne!(child, parent);
+    assert!(
+        out.contains(&format!("Run `cy axi grant {child} --wait`")),
+        "{out}"
+    );
+    let shown = env.json(&["grant", "show", &child]).1;
+    assert_eq!(shown["explanation"]["what"], "Read the parser");
+    // Approved while nobody waits: the next wait issues it.
+    let code = field(&out, "code").unwrap();
+    env.json(&["approve", &child, "--quote", &format!("yes {code}")]);
+    let out = ok(&axi_with(&env, &["grant", &child, "--wait"], &job), 0);
+    assert_eq!(field(&out, "state").as_deref(), Some("active"), "{out}");
+}
+
+#[test]
+fn a_request_shows_the_owners_no() {
+    let env = axi_box();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let job = env.workspace_env(&parent);
+    let child = field(&ok(&axi_with(&env, &ASK, &job), 0), "id").unwrap();
+    let (status, _, o) = env.json(&["deny", &child, "--note", "read the docs instead"]);
+    assert_eq!(status, Some(0), "{}", show(&o));
+    let out = ok(&axi_with(&env, &["grant", &child, "--wait"], &job), 1);
+    assert!(out.contains("\ncode: denied\n"), "{out}");
+    assert!(out.contains("owner says: read the docs instead"), "{out}");
+}
+
+#[test]
+fn a_request_needs_a_grant_and_an_explanation() {
+    let env = axi_box();
+    let out = ok(&axi(&env, &ASK), 1);
+    assert!(out.contains("\ncode: request.no_grant\n"), "{out}");
+    assert!(out.contains("cy axi grant <subject>"), "{out}");
+    let out = ok(&axi(&env, &ASK[..7]), 2);
+    assert!(out.contains("cy axi request needs --why"), "{out}");
+    assert!(out.contains("\ncode: VALIDATION_ERROR\n"), "{out}");
+}
+
+/// Longer than one plugin call may take is never tried: a pending answer comes back in time.
+#[test]
+fn a_wait_without_an_answer_stays_pending() {
+    let env = axi_box();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let job = env.workspace_env(&parent);
+    let child = field(&ok(&axi_with(&env, &ASK, &job), 0), "id").unwrap();
+    let out = ok(&axi_with(&env, &["grant", &child, "--wait"], &job), 0);
+    assert_eq!(field(&out, "state").as_deref(), Some("pending"), "{out}");
+    assert!(
+        out.contains(&format!("cy grant wait {child} --timeout 10m")),
+        "{out}"
+    );
+}
+
 #[test]
 fn an_unexplained_request_says_what_to_add() {
     let env = axi_box();
@@ -576,16 +654,18 @@ fn help_is_concise_per_command() {
     let env = axi_box();
     let out = ok(&axi(&env, &["--help"]), 0);
     assert!(
-        out.starts_with("usage: cy axi [command] [args] [flags]\ncommands[7]:\n"),
+        out.starts_with("usage: cy axi [command] [args] [flags]\ncommands[8]:\n"),
         "{out}"
     );
-    for command in ["grants", "grant", "whoami", "secrets", "doctor", "setup"] {
+    for command in [
+        "grants", "grant", "request", "whoami", "secrets", "doctor", "setup",
+    ] {
         let out = ok(&axi(&env, &[command, "--help"]), 0);
         assert!(
             out.starts_with(&format!("usage: cy axi {command}")),
             "{out}"
         );
-        assert!(out.lines().count() <= 16, "{command}: {out}");
+        assert!(out.lines().count() <= 18, "{command}: {out}");
     }
     let out = ok(&axi(&env, &["grant", "view", "--help"]), 0);
     assert!(out.starts_with("usage: cy axi grant"), "{out}");
