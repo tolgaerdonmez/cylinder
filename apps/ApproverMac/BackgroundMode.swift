@@ -30,6 +30,8 @@ final class QuietPanel: NSObject, Panel {
         window.show(
             WindowView(session: app.session, navigation: app.navigation, admin: app.admin),
             NSSize(width: 940, height: 660))
+        // Beside the settings: a click is refused where another window of the app lies on top.
+        window.setFrameOrigin(NSPoint(x: 600, y: 60))
         settings.show(MacSettings(app: app), NSSize(width: 520, height: 672))
     }
 
