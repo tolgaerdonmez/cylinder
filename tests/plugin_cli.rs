@@ -579,3 +579,32 @@ fn a_plugin_nothing_would_call_is_refused() {
     assert_eq!(b.run(&up).status.code(), Some(1));
     assert_eq!(b.owner(), before);
 }
+
+/// TOML has two ways to write a table, and both can be changed.
+#[test]
+fn a_plugin_entry_may_be_an_inline_table() {
+    use cylinder::plugins::trust::OwnerConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cylinder.toml");
+    let entry = "{ hash = \"sha256:00\", manifest = \"sha256:00\", version = \"1\", source = \"x\", \
+                 enabled = true }";
+    for text in [
+        format!("[plugins]\ngreeter = {entry}\n"),
+        format!("plugins = {{ greeter = {entry} }}\n"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let mut config = OwnerConfig::load(dir.path()).unwrap();
+        assert!(config.pin("greeter").unwrap().enabled);
+        config.set_enabled("greeter", false);
+        let mut pin = config.pin("greeter").unwrap();
+        assert!(!pin.enabled);
+        "other".clone_into(&mut pin.name);
+        config.set_pin(&pin);
+        config.remove("greeter");
+        assert_eq!(config.pins().into_keys().collect::<Vec<_>>(), ["other"]);
+    }
+    for text in ["plugins = 5\n", "[plugins]\ngreeter = 5\n"] {
+        std::fs::write(&file, text).unwrap();
+        assert!(OwnerConfig::load(dir.path()).is_err(), "{text}");
+    }
+}

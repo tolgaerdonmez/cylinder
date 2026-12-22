@@ -743,11 +743,12 @@ fn view_is_unchanged_with_roles_declared() {
         assert_eq!(config["contexts"][0]["context"]["namespace"], "cylinder");
         assert_no_tokens(&[&out, &err]);
     }
-    assert!(
-        !audit_actions(&home)
-            .iter()
-            .any(|(a, _)| a == "k8s.role.mint")
-    );
+    let minted: Vec<_> = audit_actions(&home)
+        .into_iter()
+        .filter(|(a, _)| ["k8s.view.mint", "k8s.role.mint"].contains(&a.as_str()))
+        .collect();
+    let view = ("k8s.view.mint".to_owned(), "acme-data".to_owned());
+    assert_eq!(minted, [view.clone(), view]);
 }
 
 /// Rules without a requester, as an owner writes them: whoever is not in a grant gets every

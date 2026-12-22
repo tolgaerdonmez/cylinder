@@ -1915,10 +1915,7 @@ async fn end_one(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyRes
     let cause = Cause::new(KERNEL);
     match grant.state {
         State::Ended | State::Expired | State::Denied | State::Failed => {
-            return Ok(Report::ok(
-                json!({ "grant": id, "state": grant.state, "ended": false }),
-                format!("grant {id} is already {}", grant.state.as_str()),
-            ));
+            return Ok(already_over(&grant));
         }
         State::Pending | State::Approved => {
             let withdrawn = journal.store().write(|tx| {
@@ -1960,6 +1957,13 @@ async fn end_one(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyRes
     finish_end(app, &journal, &grant, &report, ending)
 }
 
+fn already_over(grant: &Grant) -> Report {
+    Report::ok(
+        json!({ "grant": grant.id, "state": grant.state, "ended": false }),
+        format!("grant {} is already {}", grant.id, grant.state.as_str()),
+    )
+}
+
 fn finish_end(
     app: &App,
     journal: &Journal,
@@ -1983,18 +1987,25 @@ fn finish_end(
         .hint("run `cy doctor`; `cy gc` retries"));
     }
     let pushed = pushes(journal, &grant.id)?;
-    journal.store().write(|tx| {
-        tx.conn().execute(
+    let changed = journal.store().write(|tx| {
+        let n = tx.conn().execute(
             "UPDATE grants SET state = 'ended', ended_at = ?1 WHERE id = ?2 AND state = 'active'",
             params![app.clock.now_ms(), grant.id],
         )?;
-        tx.audit(
-            &Cause::new(KERNEL),
-            "grant.ended",
-            &grant.id,
-            &ending.audit(json!({ "pushed": pushed, "disposed": report.disposed })),
-        )
+        if n == 1 {
+            tx.audit(
+                &Cause::new(KERNEL),
+                "grant.ended",
+                &grant.id,
+                &ending.audit(json!({ "pushed": pushed, "disposed": report.disposed })),
+            )?;
+        }
+        Ok(n == 1)
     })?;
+    if !changed {
+        // Another process finished it first, and recorded how.
+        return Ok(already_over(&get(journal, &grant.id)?));
+    }
     Ok(Report::ok(
         json!({ "grant": grant.id, "state": "ended", "ended": true, "pushed": pushed, "disposed": report.disposed }),
         format!(
@@ -2067,13 +2078,19 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
             None => true,
         };
         if gone {
-            journal.store().write(|tx| {
-                tx.conn().execute(
+            let changed = journal.store().write(|tx| {
+                let n = tx.conn().execute(
                     "UPDATE grants SET state = 'expired', ended_at = ?1 WHERE id = ?2 AND state = 'active'",
                     params![app.clock.now_ms(), grant.id],
                 )?;
-                tx.audit(&Cause::new(KERNEL), "grant.expired", &grant.id, &json!({}))
+                if n == 1 {
+                    tx.audit(&Cause::new(KERNEL), "grant.expired", &grant.id, &json!({}))?;
+                }
+                Ok(n == 1)
             })?;
+            if !changed {
+                continue; // Ended by another process, which recorded it.
+            }
             out.expired.push(grant.id.clone());
         }
     }

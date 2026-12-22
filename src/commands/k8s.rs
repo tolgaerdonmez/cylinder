@@ -233,7 +233,7 @@ async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) ->
                     .kernel(requester_from_env().0)
                     .decide(&host.ctx(), &cluster.view_capability())
                     .await;
-                view(&*kube, cluster, &decision, duration_secs, &out)
+                view(app, &*kube, cluster, &decision, duration_secs, &out)
             }
             Some(name) => {
                 let declared = kube.roles();
@@ -323,6 +323,7 @@ fn role_kubeconfig(
 }
 
 fn view(
+    app: &App,
     kube: &dyn k8s::Kube,
     cluster: &Cluster,
     decision: &Decision,
@@ -335,6 +336,14 @@ fn view(
     let minted = kube
         .mint_view(cluster, duration_secs, out)
         .map_err(k8s_error)?;
+    app.journal()?.store().write(|tx| {
+        tx.audit(
+            &Cause::new(K8S),
+            "k8s.view.mint",
+            &minted.cluster,
+            &json!({ "namespace": minted.namespace, "expires": minted.expires }),
+        )
+    })?;
     let text = format!(
         "wrote {} (cluster {}, namespace {}, expires {})",
         minted.path.display(),
