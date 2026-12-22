@@ -8,10 +8,10 @@ use cylinder_approval::sync::{
     ResolutionState, SyncAnswer, SyncBody, Wait,
 };
 use cylinder_approval::{
-    CommandContext, DecisionContext, Explanation, JsonText, Kind, Observed, ObservedVia, Prompt,
-    PublicKey, Refusal, Request, Requester, Role, Roster, Severity, Signed, SignedBy, Signer,
-    Subject, Tier, Verb, Verified, accept_roster, b64_decode, check_command, check_decision,
-    digest,
+    CommandContext, Decision, DecisionContext, Explanation, JsonText, Kind, OWNER_DEVICE, Observed,
+    ObservedVia, Prompt, PublicKey, Refusal, Request, Requester, Role, Roster, Severity, Signed,
+    SignedBy, Signer, Subject, Tier, Verb, Verified, accept_roster, b64_decode, check_command,
+    check_decision, digest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -105,6 +105,30 @@ impl World {
         self.boxes
             .get_mut(name)
             .ok_or_else(|| format!("no box `{name}` here"))
+    }
+
+    /// What `cy approve` and `cy deny` sign on the owner's Mac.
+    pub(super) fn owner_decision(&self, name: &str, id: &str, state: &str) -> DevResult<Signed> {
+        let held = self.boxes.get(name).ok_or("no such box here")?;
+        let asked = held.requests.get(id).ok_or("no such request")?;
+        let request = asked.open(&key(&held.key)?.public_key())?;
+        let body = Decision {
+            v: 1,
+            request: request.id.clone(),
+            request_digest: request.digest(),
+            box_name: name.to_owned(),
+            decision: if state == "denied" {
+                Verb::Deny
+            } else {
+                Verb::Approve
+            },
+            device: OWNER_DEVICE.to_owned(),
+            decided_at: now(),
+            constraints: None,
+            note: None,
+        };
+        let signed = Signed::seal(&body, &*key(&self.owner)?).map_err(text)?;
+        Ok(signed.signed().clone())
     }
 
     /// Signs the next roster after `change`.
@@ -302,6 +326,7 @@ impl BoxState {
                 at,
                 device,
             }),
+            signed: None,
         });
         self.record(at, "approval.refused", &grant, &more);
     }
@@ -345,6 +370,7 @@ impl BoxState {
                 at,
                 note: None,
                 refusal: None,
+                signed: None,
             });
         }
         Ok(())
@@ -682,6 +708,21 @@ pub(super) fn take(
     let state = world.state(name)?;
     let own = key(&state.key)?.public_key();
 
+    for refused in &answer.refused {
+        lines.push(format!(
+            "{name}: the hub did not take {:?}: {}",
+            refused.request, refused.message
+        ));
+        // Without a time to try again the same request would only be refused again.
+        if refused.retry_after_ms.is_none()
+            && let Some(asked) = refused
+                .request
+                .as_ref()
+                .and_then(|id| state.requests.get_mut(id))
+        {
+            asked.sent = true;
+        }
+    }
     for id in &answer.acked.requests {
         if let Some(asked) = state.requests.get_mut(id) {
             asked.sent = true;
@@ -793,6 +834,7 @@ pub(super) fn apply(
         at,
         note: decision.note.clone(),
         refusal: None,
+        signed: None,
     });
     let by = json!(by).as_str().unwrap_or_default().to_owned();
     let mut more = json!({ "request": id, "note": decision.note, "decision": signed });
