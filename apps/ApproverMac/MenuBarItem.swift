@@ -166,16 +166,7 @@ private struct ItemLabel: View {
             .fixedSize()
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { setWidth($0 + 14) }
             // The button hides what is in it from VoiceOver.
-            .onChange(of: app.session.menuBar, initial: true) { button.setAccessibilityLabel(spoken) }
-    }
-}
-
-extension ItemLabel {
-    private var spoken: String {
-        let state = app.session.menuBar
-        if state.pending == 0 { return "Cylinder Approver, nothing waits" }
-        let requests = state.pending == 1 ? "1 request waiting" : "\(state.pending) requests waiting"
-        return "Cylinder Approver, \(requests)" + (state.hasDangerous ? ", with a strong one" : "")
+            .onChange(of: app.session.menuBar, initial: true) { button.setAccessibilityLabel(MenuBarLabel.spoken(app.session.menuBar)) }
     }
 }
 
