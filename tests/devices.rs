@@ -566,7 +566,7 @@ async fn off_removes_the_devices_and_keeps_pending_grants() {
     assert_eq!(w.grant(&g).state, State::Pending);
     assert_eq!(w.audited("approval.off").len(), 1);
     assert_eq!(w.audited("approval.device.removed").len(), 1);
-    grant::deny(&w.app, &g, DecidedBy::Quote, None).unwrap();
+    grant::deny(&w.app, &g, DecidedBy::Orchestrator, Some("no")).unwrap();
     assert_eq!(w.grant(&g).state, State::Denied);
     // Again: nothing to do, and nobody is asked.
     let asked = w.owner.presence.asked().len();

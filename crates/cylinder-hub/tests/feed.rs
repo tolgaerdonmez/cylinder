@@ -39,7 +39,7 @@ async fn a_gap_is_flagged() {
     assert_eq!(items(&feed).len(), 2);
 }
 
-/// An `auto` grant, a `word` grant by quote and a `strong` one by the phone.
+/// An `auto` grant, a `word` grant from before 1.9 and a `strong` one by the phone.
 async fn three(world: &World) {
     let mut log = Log::default();
     let at = world.now();
@@ -99,6 +99,24 @@ async fn events_name_who_decided() {
     assert_eq!(items(&all)[2]["decided_by"], "policy");
     let one = world.get("/v1/activity?level=routine&job=two").await;
     assert_eq!(items(&one).len(), 1);
+}
+
+#[tokio::test]
+async fn an_orchestrators_decisions_are_notable() {
+    let world = World::new().await;
+    let mut log = Log::default();
+    let at = world.now();
+    let data = json!({ "verdict": "word", "decided_by": "orchestrator", "reason": "release" });
+    let records = ["grant.approved", "grant.denied"].map(|a| log.add(at, a, "g_1", &data));
+    world
+        .sync("devbox", |b| b.audit.records = records.to_vec())
+        .await;
+    let feed = world.get("/v1/activity?box=devbox").await;
+    for item in &items(&feed)[..2] {
+        assert_eq!(item["level"], "notable");
+        assert_eq!(item["decided_by"], "orchestrator");
+        assert_eq!(item["detail"], "release");
+    }
 }
 
 #[tokio::test]
@@ -181,7 +199,7 @@ async fn stats_per_day_and_box() {
         log.add(at - 3 * DAY, "grant.approved", "g_0", &by("auto", "policy")),
         log.add(at, "grant.approved", "g_1", &by("auto", "policy")),
         log.add(at, "grant.pending", "g_2", &by("word", "")),
-        log.add(at, "grant.approved", "g_2", &by("word", "quote")),
+        log.add(at, "grant.approved", "g_2", &by("word", "orchestrator")),
         log.add(at, "grant.approved", "g_3", &by("strong", "device")),
         log.add(at, "grant.denied", "g_4", &by("strong", "device")),
         log.add(at, "grant.ended", "g_3", &by("strong", "device")),

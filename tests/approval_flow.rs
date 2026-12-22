@@ -230,9 +230,7 @@ async fn wait_notices_a_local_approval_without_a_hub() {
         .spawn()
         .unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let code = text(&flow.cy(&["grant", "show", &grant]).await.1, "code");
-    let quote = format!("yes {code}");
-    let approved = flow.cy(&["approve", &grant, "--quote", &quote]).await;
+    let approved = flow.cy(&["approve", &grant, "--reason", "fine"]).await;
     assert_eq!(approved.0, Some(3), "{}", show(&approved.2));
     let (code, v, out) = parsed(waiting.wait_with_output().await.unwrap());
     assert_eq!(code, Some(0), "{}", show(&out));

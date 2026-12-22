@@ -1,6 +1,6 @@
-# Approval contract 1.9 (proposal)
+# Approval contract 1.9: additions
 
-Status: **proposed, not frozen** (2026-12-22). It is a list of additions to `contract.md` 1.8 in the change `remote-approval`. That file stays as it is until the owner agrees; task 5.2 of this change then applies the text below to it and to `docs/approval-contract.md`.
+Status: **applied** (2026-12-22). The owner agreed; `contract.md` in the change `remote-approval` and `docs/approval-contract.md` are at 1.9 and hold this text. This file is the list of what was added to 1.8.
 
 Nothing in 1.8 is removed or renamed. An app built against 1.8 keeps working: it shows no choice, sends no scope, and the box takes the narrow one.
 
@@ -61,18 +61,24 @@ In `user` mode (`subject.mode`) a token is not revoked when a grant ends and rea
 
 New files: `request-grant-job.json` (a job's request with `command`, `scopes`, `once_ttl_ms`), `decision-approve-scope.json` (one decision per scope for that request). `negative.json` gains `scope-not-offered` and `scope-unknown`.
 
-### If the owner picks option 1 for the relayed word (design D6)
+### An orchestrator decides `word` requests itself
 
-- 5.3, `decided_by`: `quote` can only come from a box without a roster.
-- 5.3, activity levels: the line about a `word` grant approved by a relayed quote applies to such boxes only.
-- Rule 4 stays: `approve` is signed with the decide key for both tiers.
+`word` is the level an orchestrator may approve in its own name; `strong` is only the owner's. Nothing about signing changes: a device still decides both tiers as in 4.2, and rule 4 stays.
+
+- 4.1, `tier`: `word` means that an orchestrator or the owner may decide, `strong` that only the owner may.
+- **A `word` request may be decided by an orchestrator at any moment**, also while it is on the screen. The app learns it like any other resolution: an event, or `409 already_decided`. The first decision counts.
+- 5.3, `resolution.decided_by`, grants and activity: new value `orchestrator`. `quote` appears only in records from before 1.9.
+- With `decided_by: "orchestrator"`, `resolution.note` is the orchestrator's reason (one line, at most 200 characters). It is not the owner's note: label it as the orchestrator's. `device` and `signed` are `null`.
+- Activity: `detail` of such an event carries the reason. Its level is `notable`, for an approval and for a denial; "any denial by a person" under `attention` means a denial by the owner.
+- An app that does not know the value treats it as an open value and shows it as it is.
+- A hub from before 1.9 refuses a sync that carries the value. Update the hub before the boxes, or together with them.
 
 ## Change list entry
 
-- 2026-12-22, 1.9 (proposed): the owner picks the scope of what a job asks for. Additions only.
+- 2026-12-22, 1.9: the owner picks the scope of what a job asks for. Additions only.
   - Request: `subject.command`, `subject.scopes`, `subject.once_ttl_ms` (4.1).
   - Decision: `constraints.scope`; no scope on a request that offers scopes means `once` (4.2).
   - Rules 11 and 12 (section 2).
   - `features.scope` in `GET /v1/info`; `scope` and `command` on grants (5.3).
   - Vectors `request-grant-job.json` and `decision-approve-scope.json`; two negative cases (section 7).
-  - With option 1 of the relayed word: `decided_by: quote` only from boxes without a roster (5.3).
+  - `decided_by: orchestrator` with its reason in `note`; an orchestrator may decide a `word` request at any moment; `quote` only in older records (4.1, 5.3).

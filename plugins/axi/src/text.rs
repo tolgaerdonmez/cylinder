@@ -20,7 +20,7 @@ const COMMANDS: [(&str, &str); 8] = [
     ),
     (
         "request",
-        "ask for more access from inside a grant, then wait for the owner's answer",
+        "ask for more access from inside a grant, then wait for the answer",
     ),
     ("whoami", "this box, its GitHub App and the caller's role"),
     (
@@ -65,9 +65,9 @@ subcommands[3]:
   view <id>, resume <id>, end <id>
 flags{request}:
   --profile <name> (default github-worker), --repo <owner/name> (repeatable), --harness <name>, --max-ttl <duration>, --mode <user|app-bot>, --what <text> (what you will do with the access, at most 160 characters), --why <text> (why the task needs it, at most 400 characters)
-  --what and --why are required when the owner must approve (`word` or `strong`): write them in plain words for a person who has not followed your work
+  --what and --why are required when the grant needs an approval (`word`: an orchestrator, `strong`: the owner): write them in plain words for a person who has not followed your work
 flags{wait}:
-  --wait (up to 15 seconds for the owner's answer; issues an approved grant, and a pending one is a normal result: run it again)
+  --wait (up to 15 seconds for an answer; issues an approved grant, and a pending one is a normal result: run it again)
 flags{view}:
   --full (the complete summary)
 examples:
@@ -77,13 +77,18 @@ examples:
   cy axi grant end <id>
 ";
 
-const REQUEST: &str = "usage: cy axi request --profile <name> --what <text> --why <text> [--repo <owner/name>]
+const REQUEST: &str = "usage: cy axi request --profile <name> --what <text> --why <text> [--repo <owner/name>] [-- <command>]
 Ask for more access from inside a grant: a grant of its own for the same job, decided by the owner's rules.
 flags[4]:
   --profile <name> (required, such as github-reader), --repo <owner/name> (repeatable), --what <text> (required: what you will do with the access, at most 160 characters), --why <text> (required: why the task needs it, at most 400 characters)
   Write --what and --why in plain words for a person who has not followed your work
+  -- <command>: name it when one command needs the access, such as a push; leave it out when you need the access for the rest of the job
+scopes[2]{chosen by whoever approves}:
+  once (the default): one `cy run --grant <id>`, which starts the command you named; tokens only while it runs, at most an hour
+  job: until your job ends; git and gh in your own workspace then reach it, nothing else to do
 examples:
   cy axi request --profile github-reader --repo owner/lib --what \"Read the parser\" --why \"The bug is in its error path\"
+  cy axi request --profile github-worker --repo owner/lib --what \"Push the fix\" --why \"The app needs it\" -- git push origin fix
   cy axi grant <id> --wait
 ";
 
@@ -139,7 +144,7 @@ pub fn skill_text() -> String {
         "Work with cylinder (`cy`) through `cy axi` - grants, approvals, secret names and health \
          on this box. Use whenever a task needs GitHub or other credentials through cylinder: \
          requesting, checking or ending a grant, asking for more access from inside one, waiting \
-         on an owner approval, or listing a project's secrets.",
+         on an approval, or listing a project's secrets.",
     )
     .unwrap_or_default();
     let mut lines = vec![
@@ -177,9 +182,37 @@ pub fn skill_text() -> String {
     }
     lines.push(String::new());
     lines.push(
-        "A grant the owner must approve needs `--what` (what you will do with the access) and \
+        "A grant that needs an approval needs `--what` (what you will do with the access) and \
          `--why` (why the task needs it), in plain words; without both it is refused."
             .to_owned(),
+    );
+    lines.push(String::new());
+    lines.push("## Who approves".to_owned());
+    lines.push(String::new());
+    lines.extend(
+        [
+            "- `word`: the orchestrator decides, in its own name: `cy approve <id> --reason \
+             \"<why>\"` or `cy deny <id> --reason \"<why>\"`. The reason is stored and shown as the \
+             orchestrator's. Give your own reason, and never present it as the owner's yes.",
+            "- `strong`: only the owner decides, on a paired device or with `cy approve <id>` at \
+             the box. No reason approves it; do not run `cy approve` for the owner.",
+            "- A job approves and denies nothing.",
+        ]
+        .map(str::to_owned),
+    );
+    lines.push(String::new());
+    lines.push("## More access from inside a grant".to_owned());
+    lines.push(String::new());
+    lines.extend(
+        [
+            "- Name the command (`cy axi request ... -- <command>`) when one command needs the \
+             access, such as a push. Leave it out when you need the access again and again.",
+            "- Whoever approves picks how far it goes. `once`, the default: one `cy run --grant \
+             <id>`, which starts the command you named; tokens only while it runs, for an hour at \
+             most. `job`: until your job ends, through the workspace you already have.",
+            "- `scope` and `help[]` of the approved grant say which one you got and what to run.",
+        ]
+        .map(str::to_owned),
     );
     lines.push(String::new());
     lines.push(

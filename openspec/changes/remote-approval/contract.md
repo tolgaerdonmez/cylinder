@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.8, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.9, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -36,6 +36,8 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 8. Show a box whose roster entry has `"enforced": false` as advisory (see section 8).
 9. Show `requester.observed` (written by the box) apart from `requester.job` and `requester.harness` (claimed by the agent).
 10. Take the hub address only from the pairing link or from an owner-signed roster. Do not assume that whatever answers on `127.0.0.1:7717` is the hub: rules 1 to 3 are what make a false hub harmless.
+11. **Offer a scope only when the signed request has `subject.scopes`**, and only the values listed there. Preselect `once`. Send the pick as `constraints.scope`. Without `subject.scopes`, send no scope: the box would refuse the decision.
+12. `subject.command` comes from the agent. Show it as the agent's text (rule 6), in a monospaced face, whole. Where the box is enforced, say next to it that cylinder limits the grant to one run and does not check which command runs.
 
 ## 3. Keys and encodings
 
@@ -117,7 +119,8 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 }
 ```
 
-- `tier`: `word` or `strong`: what approving needs. (`auto` and `deny` never produce a request.)
+- `tier`: `word` or `strong`: what approving needs. `word` is the level an orchestrator may decide in its own name; the owner may decide it too. `strong` is only the owner's. (`auto` and `deny` never produce a request.)
+- **A `word` request may be decided by an orchestrator at any moment**, also while it is on the screen. The app learns it like any other resolution: an event, or `409 already_decided`. The first decision counts.
 - `kind`: `grant` in milestone 1. Reserved names: `policy.accept`, `k8s.role`, `ssh-keys.register`, `plugin.install`, and `config.change` (a change to the owner's policy or config, always `strong`; its `subject` will carry `files[]`, each with `name`, `old_hash`, `new_hash` and `diff`, a unified diff as text, which the app shows as a diff). Each kind defines its own `subject`; everything else is common. An app that does not know a kind follows rule 7.
 - `requester.role`: `orchestrator` or `job`. `parent_grant` is set (else `null`) when a job asks for more than it has.
 - `requester.observed`: what the **box** saw of the caller, or `null` when it could observe nothing it trusts (a Mac today). `uid` and `user` are the calling user. `via` says how the box settled the role: `lease` (the caller presented its grant's lease), `orchestrator` (the caller is a listed orchestrator user), `env` (the caller only claimed it; advisory). More fields may be added (for example `program`).
@@ -130,6 +133,32 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 - **`prompt.explanation` is always present.** `what` (at most 160 characters) says what the agent wants to do; `why` (at most 400) says why it needs this access. Each is one line of plain text: line breaks and control characters become spaces. A grant that needs the owner is refused without both (`grant.explanation_missing`), so a request never reaches a device unexplained.
 - **Always on the decision screen:** box and requester; tier; the explanation, marked as the agent's; each capability with text, verdict, access and labels; risk lines; lifetime and mode; time left. The order is the app's choice within rule 6. One tap further: raw JSON, digest, box key fingerprint. A terminal prompt keeps the explanation last.
 
+**A request from a running job** (`requester.parent_grant` is set) may carry three more fields in `subject`:
+
+```json
+"subject": {
+  "grant": "g_91ab", "profile": "github-worker", "repos": ["acme/lib"], "mode": "user",
+  "idle_ttl_ms": 86400000, "max_ttl_ms": 18000000,
+  "command": ["git", "push", "origin", "fix-empty-input"],
+  "scopes": ["once", "job"],
+  "once_ttl_ms": 3600000
+}
+```
+
+- `command`: the program and arguments the job says it needs the access for, or absent. At most 32 arguments and 2000 characters in total; every argument follows the plain text rule of section 3. The box refuses a command that breaks this; it never rewrites one.
+- `scopes`: the scopes the box accepts for this request. Present only when `requester.parent_grant` is set. Version 1 knows `once` and `job`; ignore a value you do not know.
+- `once_ttl_ms`: the longest life of the grant when it is approved with `once`. Present with `scopes`.
+- `subject.max_ttl_ms` of a request from a job is already cut to what is left of the parent, so it is the time "until the job ends" at most.
+
+What the scopes mean, in the words an app may use:
+
+| `scope` | Label | Means |
+|---|---|---|
+| `once` | Only this run | One `cy run`. Tokens only while it runs. Ends when it exits, after `once_ttl_ms` at the latest. With a `command`, `cy run` starts that command. The box checks "one run" and the end; it records the command and does not check it. |
+| `job` | Until the job ends | A grant of its own under the job's grant, ended with it. The job uses it through its own workspace. The job's first grant does not change. |
+
+In `user` mode (`subject.mode`) a token is not revoked when a grant ends and reaches further than the grant's repositories; in `app-bot` mode it is revoked and restricted. An app may say so next to the mode.
+
 ### 4.2 Decision (made by a device)
 
 ```json
@@ -141,14 +170,16 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
   "decision": "approve",
   "device": "dv_3f9c21aa07be4d10",
   "decided_at": 1797175400000,
-  "constraints": { "max_ttl_ms": 3600000 },
+  "constraints": { "max_ttl_ms": 3600000, "scope": "once" },
   "note": "ok for today"
 }
 ```
 
 - `request_digest = "sha256:" + lowercase hex(SHA-256(request body bytes))`, over the decoded `body_b64` bytes, no domain prefix.
 - `decision`: `approve` or `deny`.
-- `constraints` (optional, `approve` only): `max_ttl_ms` shortens the grant's maximum lifetime; at least 300000, at most the request's `subject.max_ttl_ms`. No other constraint exists in version 1.
+- `constraints` (optional, `approve` only). Version 1 has two constraints, both optional:
+  - `max_ttl_ms` shortens the grant's maximum lifetime; at least 300000, at most the request's `subject.max_ttl_ms`.
+  - `scope`: `once` or `job` (4.1). The box accepts it only when the request's `subject.scopes` lists it; otherwise the decision is refused (`constraints`) and the request stays pending. No `scope` on a request that offers scopes counts as `once`. With `once`, the grant's maximum lifetime is the smaller of `subject.once_ttl_ms` and `max_ttl_ms`.
 - `note` (optional): at most 200 characters, one line. The requesting agent sees it as `owner says: …`, so the owner can answer "use the reader profile".
 - A box refuses a decision that has a field or constraint it does not know.
 
@@ -282,11 +313,12 @@ List paging is the same everywhere: results are newest first by `seq` (a number 
 { "protocols": ["cylinder-hub/1"], "approval": ["cylinder-approval/1"],
   "hub_id": "hub_2c7e91d0", "owner_key_fingerprint": "9b1d44c07a2e51f3",
   "time_ms": 1797175400000,
-  "features": { "events": true, "push": false },
+  "features": { "events": true, "push": false, "scope": true },
   "limits": { "max_body_bytes": 65536, "max_wait_s": 300, "max_page": 200, "max_skew_ms": 600000 } }
 ```
 
 `owner_key_fingerprint` is `null` before the hub has its first roster.
+A hub without `features.scope` is older than 1.9 and refuses a decision with a scope as `invalid`.
 
 #### Pairing
 
@@ -375,10 +407,11 @@ The row above with `signed`, plus:
   "last_refusal": null }
 ```
 
-- `decided_by`: `device`; `owner-key` (`cy approve` or `cy deny` on the Mac, Touch ID, signed with the owner key); `local-presence` and `local-passphrase` (the older local paths: a prompt or a passphrase checked by the box itself, no signature); `quote` (the orchestrator relayed the owner's word); `requester` (withdrawn); `system` (expired).
+- `decided_by`: `device`; `owner-key` (`cy approve` or `cy deny` on the Mac, Touch ID, signed with the owner key); `local-presence` and `local-passphrase` (the older local paths: a prompt or a passphrase checked by the box itself, no signature); `orchestrator` (an orchestrator decided a `word` request in its own name); `quote` (the orchestrator relayed the owner's word: only in records from before 1.9); `requester` (withdrawn); `system` (expired).
 - `resolution.signed` is the stored signed decision (for `decided_by` `device` and `owner-key`): enough to verify the entry on the device. For `owner-key` the box hands it in; the hub keeps it only if it opens under the pinned owner key and names this request and its digest, else `resolution.signed` is `null`.
+- With `decided_by: "orchestrator"`, `resolution.note` is the orchestrator's reason (one line, at most 200 characters). It is not the owner's note: label it as the orchestrator's. `device` and `signed` are `null`. An app that does not know the value treats it as an open value and shows it as it is.
 - `resolution.decision` is `null` for `expired` and `withdrawn`: nobody decided.
-- `last_refusal`: `{ "code", "message", "at", "device" }` when a box refused a submitted decision; the request is then `pending` again or shows what the box says happened.
+- `last_refusal`: `{ "code", "message", "at", "device" }` when a box refused a submitted decision; the request is then `pending` again or shows what the box says happened. `code` is `constraints` when a box refused a scope.
 
 #### `POST /v1/requests/{id}/decision`
 
@@ -414,7 +447,8 @@ Posting the same signed decision again returns the same `200` (safe to retry). T
   "next_before": 10100 }
 ```
 
-- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by a person; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by a relayed quote; a job got more without the owner being asked; policy denied a request; a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
+- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by the owner; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by an orchestrator, or before 1.9 by a relayed quote; any denial by an orchestrator; a job got more without the owner being asked; policy denied a request; a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
+- The `title` of `grant.approved` names the scope of what a job asked for ("for one run", "until fix-123 ends"); `detail` does not repeat it. `detail` of an orchestrator's decision carries its reason.
 - `decided_by` on events: the values of 5.3 `resolution`, plus `policy` (granted or denied by policy alone, that is `auto` and `deny`).
 - Default `level=notable`: `attention` and `notable` events one by one, `routine` only as one rollup per box per hour. `level=routine` lists every event (use `box`, `from`, `to` to open one rollup). `level=attention` lists only those.
 - `box`, `job`, `profile`, `decided_by` and `action` are the stable grouping keys.
@@ -436,6 +470,7 @@ Counts of grants decided that day (hub's local date), per box.
     "title": "github-worker on acme/lib", "explanation": { "what": "…", "why": "…" }, "summary": "grant for `fix-123` on box `devbox` (user mode): …",
     "job": "fix-123", "profile": "github-worker", "repos": ["acme/lib"], "mode": "user", "harness": "claude-code",
     "requester": "job", "parent_grant": "g_7c1e", "children": [],
+    "scope": "once", "command": ["git", "push", "origin", "fix-empty-input"],
     "decided_by": "device", "device": "dv_3f9c21aa07be4d10",
     "capabilities": [ { "capability": "github:acme/lib#contents=write", "verdict": "strong", "labels": [],
                         "access": "write", "severity": "high", "text": "Change code in acme/lib" } ],
@@ -450,8 +485,9 @@ Counts of grants decided that day (hub's local date), per box.
 - `explanation`: the same object as in a request (4.1), or `null`: an automatic grant may carry one but does not have to.
 - `state`: `pending`, `approved`, `active`, `ended`, `expired`, `denied`, `failed`.
 - `tier` is `auto`, `word` or `strong`; a grant that policy denied has `deny`.
+- `scope`: `once`, `job` or `null`, and `command`: the array or `null` (4.1). `children` lists a grant's extensions and its grants for one run.
 - `max_ttl_ms`: the maximum lifetime the grant was made with, or `null` when the box did not say.
-- Every field above is always there. `explanation`, `job`, `profile`, `harness`, `parent_grant`, `decided_by`, `device`, `issued_at`, `last_used_at`, `idle_expires_at`, `max_expires_at` and `max_ttl_ms` may be `null`.
+- Every field above is always there. `explanation`, `job`, `profile`, `harness`, `parent_grant`, `scope`, `command`, `decided_by`, `device`, `issued_at`, `last_used_at`, `idle_expires_at`, `max_expires_at` and `max_ttl_ms` may be `null`.
 - `ending: true`: a `grant.end` command waits for its box. `reported_at`: when the box last told the hub about this grant.
 
 #### `POST /v1/commands` and `GET /v1/commands/{id}`
@@ -543,7 +579,7 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
 
 ## 7. Test vectors, software keys, reference server
 
-- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `decision-approve.json`, `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
+- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `request-grant-job.json` (a job's request with `command`, `scopes` and `once_ttl_ms`), `decision-approve.json`, `decision-approve-scope.json` (one decision per scope for that request), `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`, a scope that was not offered, an unknown scope). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
 - Software keys: every operation works with a plain P-256 key. `presence` is what the device declares; the hub cannot check it.
 - Reference server: `cy-hub serve --dev --dir <empty folder>` runs the real hub with no cylinder state. `cy-hub dev box …` plays a box (creates signed requests, reports grants and activity, applies decisions) and `cy-hub dev device …` plays a device with software keys. Use it instead of a fake once it exists; until then build the fake from this file.
 
@@ -612,6 +648,7 @@ Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed 
 - A sync body may have `"scope": "requests"`, for a body that a job carries. The answer then holds the roster, only decisions for requests this body names (`requests`, `resolutions`, `wait`), and no commands. Without `scope` the answer holds everything that waits for the box. Any other value is refused.
 - Decisions and commands are handed out in every sync until the box reports what became of them. A box that gets one it has handled already reports its result again.
 - A resolution carries `signed`, the signed decision, when `decided_by` is `owner-key`; otherwise the field is left out.
+- A hub from before 1.9 refuses a sync that carries `decided_by: "orchestrator"`. Update the hub before the boxes, or together with them.
 - `limits.max_body_bytes` holds for client calls and for each request a box hands in. A sync body may have 8 MiB.
 
 The full description is in the OpenSpec change `remote-approval` (`design.md`, spec `approval-hub`).
@@ -663,3 +700,11 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - A bad grant snapshot is refused by name and does not replace a good one (appendix); which grant fields may be `null`, and `max_ttl_ms` (5.3).
   - `owner_key_fingerprint` is `null` before the first roster; a new database starts `seq` at the current time, so old numbers get a `reset` (5.3).
 - 2026-12-22, 1.8: a sync body may carry `scope: "requests"`, which keeps other requests' decisions and all commands out of an answer that a job carries (appendix).
+- 2026-12-22, 1.9: the owner picks the scope of what a job asks for, and an orchestrator decides `word` requests in its own name. Additions only.
+  - Request: `subject.command`, `subject.scopes`, `subject.once_ttl_ms` (4.1).
+  - Decision: `constraints.scope`; no scope on a request that offers scopes means `once` (4.2).
+  - Rules 11 and 12 (section 2).
+  - `features.scope` in `GET /v1/info`; `scope` and `command` on grants (5.3).
+  - Vectors `request-grant-job.json` and `decision-approve-scope.json`; two negative cases (section 7).
+  - `decided_by: orchestrator` with its reason in `note`; an orchestrator may decide a `word` request at any moment; `quote` only in older records (4.1, 5.3).
+  - Update order: the hub before the boxes, or together with them (appendix).

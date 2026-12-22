@@ -375,7 +375,7 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
     );
     assert!(reader.starts_with("existing: false\n"), "{reader}");
     assert_ne!(field(&reader, "id"), Some(gid.clone()));
-    // The owner's word: a normal result with the code and what to do.
+    // `word`: a normal result with what to do.
     let out = ok(
         &axi(
             &env,
@@ -397,11 +397,10 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
     assert_eq!(field(&out, "state").as_deref(), Some("pending"));
     assert_eq!(field(&out, "needs").as_deref(), Some("word"));
     let pending = field(&out, "id").unwrap();
-    let code = field(&out, "code").unwrap();
     assert!(field(&out, "summary").is_some(), "{out}");
     assert!(
         out.contains(&format!(
-            "Run `cy approve {pending} --quote \\\"<their words>\\\"`, then `cy axi grant resume {pending}`"
+            "Run `cy approve {pending} --reason \\\"<why>\\\"`, then `cy axi grant resume {pending}`"
         )),
         "{out}"
     );
@@ -413,8 +412,8 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
         0,
     );
     assert!(again.starts_with("existing: true\n"), "{again}");
-    // Approved by the orchestrator relaying the owner's words, then resumed through cy axi.
-    let (status, _, o) = env.json(&["approve", &pending, "--quote", &format!("ok {code}")]);
+    // Approved by the orchestrator in its own name, then resumed through cy axi.
+    let (status, _, o) = env.json(&["approve", &pending, "--reason", "fine"]);
     assert_eq!(status, Some(3), "{}", show(&o));
     let out = ok(&axi(&env, &["grant", "view", &pending]), 0);
     assert_eq!(field(&out, "state").as_deref(), Some("approved"));
@@ -465,14 +464,53 @@ fn request_prints_how_to_wait() {
     let shown = env.json(&["grant", "show", &child]).1;
     assert_eq!(shown["explanation"]["what"], "Read the parser");
     // Approved while nobody waits: the next wait issues it.
-    let code = field(&out, "code").unwrap();
-    env.json(&["approve", &child, "--quote", &format!("yes {code}")]);
+    env.json(&["approve", &child, "--reason", "it needs the parser"]);
     let out = ok(&axi_with(&env, &["grant", &child, "--wait"], &job), 0);
     assert_eq!(field(&out, "state").as_deref(), Some("active"), "{out}");
 }
 
 #[test]
-fn a_request_shows_the_owners_no() {
+fn request_passes_the_command() {
+    let env = axi_box();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let job = env.workspace_env(&parent);
+    // Its flags are its own, also those `cy axi` knows.
+    let command = ["sh", "-c", "exit 0", "--help", "--repo", "--", "x"];
+    let ask = |command: &[&str]| {
+        let mut call = ASK.to_vec();
+        call.push("--");
+        call.extend(command);
+        ok(&axi_with(&env, &call, &job), 0)
+    };
+    let child = field(&ask(&command), "id").unwrap();
+    let shown = env.json(&["grant", "show", &child]).1;
+    assert_eq!(shown["command"], serde_json::json!(command));
+    // The orchestrator is told that it decides, and for how long.
+    let out = ok(&axi(&env, &["grant", "view", &child]), 0);
+    assert!(out.contains("You decide this one"), "{out}");
+    assert!(out.contains("--scope job"), "{out}");
+    // The job is told how to use what it got.
+    env.json(&["approve", &child, "--reason", "one push"]);
+    let out = ok(&axi_with(&env, &["grant", &child, "--wait"], &job), 0);
+    assert_eq!(field(&out, "scope").as_deref(), Some("once"), "{out}");
+    assert!(
+        out.contains(&format!("for one run: `cy run --grant {child}`")),
+        "{out}"
+    );
+    let child = field(&ask(&["git", "push"]), "id").unwrap();
+    env.json(&["approve", &child, "--reason", "all day", "--scope", "job"]);
+    let out = ok(&axi_with(&env, &["grant", &child, "--wait"], &job), 0);
+    assert_eq!(field(&out, "scope").as_deref(), Some("job"), "{out}");
+    assert!(out.contains("until the job ends"), "{out}");
+    // cy refuses a command it would have to change.
+    let mut call = ASK.to_vec();
+    call.extend(["--", "sh", "a\nb"]);
+    let out = ok(&axi_with(&env, &call, &job), 2);
+    assert!(out.contains("\ncode: grant.command_invalid\n"), "{out}");
+}
+
+#[test]
+fn a_request_shows_who_denied_it_and_why() {
     let env = axi_box();
     let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
     let job = env.workspace_env(&parent);
@@ -481,7 +519,10 @@ fn a_request_shows_the_owners_no() {
     assert_eq!(status, Some(0), "{}", show(&o));
     let out = ok(&axi_with(&env, &["grant", &child, "--wait"], &job), 1);
     assert!(out.contains("\ncode: denied\n"), "{out}");
-    assert!(out.contains("owner says: read the docs instead"), "{out}");
+    assert!(
+        out.contains("orchestrator says: read the docs instead"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -568,7 +609,7 @@ fn strong_requests_never_prompt() {
     assert_eq!(field(&out, "state").as_deref(), Some("pending"));
     assert_eq!(field(&out, "needs").as_deref(), Some("strong"));
     assert!(
-        out.contains("The owner approves at a terminal with `cy approve g_"),
+        out.contains("Only the owner approves this: on a paired device or with `cy approve g_"),
         "{out}"
     );
 }

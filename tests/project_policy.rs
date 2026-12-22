@@ -365,7 +365,7 @@ fn factor() -> Approval {
             factor: "test-factor".to_owned(),
             verified_at: 1,
         }),
-        quote: None,
+        reason: None,
     }
 }
 

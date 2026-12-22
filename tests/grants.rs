@@ -61,39 +61,89 @@ fn denied_request_exits_4_and_issues_nothing() {
 }
 
 #[test]
-fn word_grant_approved_by_another_process_then_resumed() {
+fn an_orchestrator_approves_a_word_grant_in_its_own_name() {
     let env = Env::new();
     let pending = env.grant(&["w1", "--repo", "acme/app", "--repo", "acme/lib"], 3);
     assert_eq!(pending["state"], "pending");
     assert_eq!(pending["needs"], "word");
+    assert!(pending.get("code").is_none(), "{pending}");
     let gid = id(&pending);
-    let code = pending["code"].as_str().unwrap().to_owned();
-    // A quote without the code leaves it pending.
-    let (status, refused, _) = env.json(&["approve", &gid, "--quote", "yes go ahead"]);
-    assert_eq!(status, Some(1));
-    assert_eq!(refused["error"]["code"], "approval.code_missing");
+    let shown = env.cy().args(["grant", "show", &gid]).output().unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    assert!(
+        shown.contains(&format!("cy approve {gid} --reason")),
+        "{shown}"
+    );
+    // Without a word of its own it approves nothing.
+    let long = "x".repeat(201);
+    for (reason, error) in [
+        (" \u{200b} ", "approval.reason_missing"),
+        (long.as_str(), "approval.note_too_long"),
+    ] {
+        let (status, refused, _) = env.json(&["approve", &gid, "--reason", reason]);
+        assert_eq!(status, Some(2));
+        assert_eq!(refused["error"]["code"], error);
+    }
+    // Without a reason the owner is asked, and there is no terminal here.
+    let (status, waiting, out) = env.json(&["approve", &gid]);
+    assert_eq!(status, Some(3), "{}", show(&out));
+    assert_eq!(waiting["needs"], "word");
     assert_eq!(env.json(&["grant", "show", &gid]).1["state"], "pending");
-    // With the code (any case), approved by a second process; audit has summary, code, quote.
-    let quote = format!("evet {} tamam", code.to_lowercase());
-    let (status, approved, out) = env.json(&["approve", &gid, "--quote", &quote]);
+    // Approved by a second process; the record says who and why, and claims no owner.
+    let reason = "both belong to\nthe release";
+    let (status, approved, out) = env.json(&["approve", &gid, "--reason", reason]);
     assert_eq!(status, Some(3), "{}", show(&out));
     assert_eq!(approved["state"], "approved");
-    let rec = env
-        .audit()
-        .into_iter()
-        .find(|r| r["action"] == "grant.approved" && r["subject"] == gid.as_str())
-        .unwrap();
-    assert_eq!(rec["data"]["code"], code.as_str());
-    assert_eq!(rec["data"]["quote"], quote.as_str());
+    assert_eq!(approved["decided_by"], "orchestrator");
+    assert_eq!(approved["note"], "both belong to the release");
+    let audit = records(&env, "grant.approved", &gid);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0]["decided_by"], "orchestrator");
+    assert_eq!(audit[0]["reason"], "both belong to the release");
+    assert!(audit[0]["factor"].is_null() && audit[0].get("quote").is_none());
     assert!(
-        rec["data"]["summary"]
+        audit[0]["summary"]
             .as_str()
             .unwrap()
             .contains("writes to 2 repositories")
     );
+    let shown = env.cy().args(["grant", "show", &gid]).output().unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    assert!(
+        shown.contains("orchestrator says: \"both belong to the release\""),
+        "{shown}"
+    );
+    assert!(!shown.contains("owner says"), "{shown}");
     let (status, resumed, out) = env.json(&["grant", "resume", &gid]);
     assert_eq!(status, Some(0), "{}", show(&out));
     assert_eq!(resumed["state"], "active");
+}
+
+#[test]
+fn quote_is_recorded_as_the_orchestrators() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let (_, v, out) = env.json(&["approve", &g, "--quote", "yes K7QX2M"]);
+    assert_eq!(v["state"], "approved", "{}", show(&out));
+    assert_eq!(v["decided_by"], "orchestrator");
+    let audit = records(&env, "grant.approved", &g);
+    assert_eq!(audit[0]["reason"], "yes K7QX2M");
+}
+
+#[test]
+fn an_orchestrator_denies_in_its_own_name() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let (status, e, _) = env.json(&["deny", &g]);
+    assert_eq!(status, Some(2));
+    assert_eq!(e["error"]["code"], "approval.reason_missing");
+    let (status, v, out) = env.json(&["deny", &g, "--reason", "one is enough"]);
+    assert_eq!(status, Some(0), "{}", show(&out));
+    assert_eq!(v["state"], "denied");
+    assert_eq!(v["decided_by"], "orchestrator");
+    let audit = records(&env, "grant.denied", &g);
+    assert_eq!(audit[0]["by"], "orchestrator");
+    assert_eq!(audit[0]["reason"], "one is enough");
 }
 
 #[test]
@@ -119,9 +169,9 @@ fn expired_pending_request_cannot_be_approved() {
         ))
         .unwrap();
     let g = report.json["grant"].as_str().unwrap().to_owned();
-    let code = report.json["code"].as_str().unwrap().to_owned();
     clock.advance(HOUR + 1);
-    let e = grant::approve::approve(&app, &g, &grant::approve::Evidence::Quote(code)).unwrap_err();
+    let reason = grant::approve::Evidence::Reason("fine".into());
+    let e = grant::approve::approve(&app, &g, &reason).unwrap_err();
     assert_eq!(e.code, "approval.expired");
     let journal = app.journal().unwrap();
     assert_eq!(grant::get(&journal, &g).unwrap().state, State::Expired);
@@ -143,9 +193,13 @@ fn strong_request_stays_pending_without_a_terminal_and_checks_the_passphrase() {
     let (status, p, _) = env.json(&["approve", &g]);
     assert_eq!(status, Some(3));
     assert_eq!(p["state"], "pending");
-    // A quote is not enough for strong.
-    let (status, _, _) = env.json(&["approve", &g, "--quote", "yes"]);
-    assert_eq!(status, Some(3));
+    // No reason is enough for strong.
+    for flag in ["--reason", "--quote"] {
+        let (status, e, _) = env.json(&["approve", &g, flag, "the owner said yes"]);
+        assert_eq!(status, Some(3));
+        assert_eq!(e["error"]["code"], "approval.insufficient");
+        assert_eq!(env.json(&["grant", "show", &g]).1["state"], "pending");
+    }
     let app = env.app();
     app.rootstore()
         .set_passphrase(&Secret::new("correct horse battery"))
@@ -411,8 +465,8 @@ fn job_requests_use_the_job_table() {
             "--json",
             "approve",
             v["grant"].as_str().unwrap(),
-            "--quote",
-            v["code"].as_str().unwrap(),
+            "--reason",
+            "I need it",
         ])
         .output()
         .unwrap();
@@ -478,7 +532,7 @@ fn an_overdue_pending_grant_is_expired_by_list() {
     assert_eq!(expired.len(), 1, "{expired:?}");
     assert_eq!(expired[0]["pending"], true);
     assert_eq!(expired[0]["decided_by"], "system");
-    let (code, v, _) = env.json(&["approve", &g, "--quote", "yes"]);
+    let (code, v, _) = env.json(&["approve", &g, "--reason", "yes"]);
     assert_eq!(code, Some(1));
     assert_eq!(v["error"]["code"], "approval.expired");
 }
@@ -498,7 +552,7 @@ fn an_unused_approval_expires() {
     let env = Env::new();
     let v = env.grant(&WIDE, 3);
     let g = id(&v);
-    env.json(&["approve", &g, "--quote", v["code"].as_str().unwrap()]);
+    env.json(&["approve", &g, "--reason", "fine"]);
     let app = later(&env, 2 * HOUR);
     let e = runtime().block_on(grant::resume(&app, &g)).unwrap_err();
     assert_eq!(e.code, "grant.expired");
@@ -711,10 +765,10 @@ fn deny_moves_to_denied() {
     assert_eq!(denied["note"], "not today");
     let audit = records(&env, "grant.denied", &g);
     assert_eq!(audit.len(), 1);
-    assert_eq!(audit[0]["note"], "not today");
-    assert_eq!(audit[0]["by"], "quote");
+    assert_eq!(audit[0]["reason"], "not today");
+    assert_eq!(audit[0]["by"], "orchestrator");
     // Decided once.
-    let (_, e, _) = env.json(&["approve", &g, "--quote", v["code"].as_str().unwrap()]);
+    let (_, e, _) = env.json(&["approve", &g, "--reason", "fine"]);
     assert_eq!(e["error"]["code"], "approval.not_pending");
     let e = grant::approve::apply_factor(&env.app(), &g, device(None)).unwrap_err();
     assert_eq!(e.code, "approval.not_pending");
@@ -724,7 +778,7 @@ fn deny_moves_to_denied() {
     );
     let text = env.cy().args(["grant", "show", &g]).output().unwrap();
     assert!(
-        String::from_utf8_lossy(&text.stdout).contains("owner says: \"not today\""),
+        String::from_utf8_lossy(&text.stdout).contains("orchestrator says: \"not today\""),
         "{}",
         show(&text)
     );
@@ -780,7 +834,8 @@ fn wait_shows_the_owners_note() {
     let out = env.cy().args(["grant", "wait", &g]).output().unwrap();
     assert_eq!(out.status.code(), Some(4), "{}", show(&out));
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("owner says: \"use the reader profile\""),
+        String::from_utf8_lossy(&out.stdout)
+            .contains("orchestrator says: \"use the reader profile\""),
         "{}",
         show(&out)
     );
@@ -1267,9 +1322,8 @@ fn cy_approve_takes_the_scope() {
     let parent = worker(&env);
     let (_, v) = ask_as_job(&env, &parent, "more", "github-reader");
     let g = id(&v);
-    // `word`, relayed: the flag of the command line.
-    let quote = format!("ok {}", v["code"].as_str().unwrap());
-    let (_, r, out) = env.json(&["approve", &g, "--quote", &quote, "--scope", "job"]);
+    // `word`, by an orchestrator: the flag of the command line.
+    let (_, r, out) = env.json(&["approve", &g, "--reason", "fine", "--scope", "job"]);
     assert_eq!(r["state"], "approved", "{}", show(&out));
     assert_eq!(r["scope"], "job");
     assert_eq!(records(&env, "grant.approved", &g)[0]["scope"], "job");
@@ -1295,8 +1349,7 @@ fn cy_approve_without_a_terminal_takes_once() {
     let parent = worker(&env);
     let (_, v) = ask_as_job(&env, &parent, "more", "github-reader");
     let g = id(&v);
-    let quote = format!("ok {}", v["code"].as_str().unwrap());
-    let (_, r, _) = env.json(&["approve", &g, "--quote", &quote]);
+    let (_, r, _) = env.json(&["approve", &g, "--reason", "fine"]);
     assert_eq!(r["state"], "approved");
     assert_eq!(r["scope"], "once");
     assert_eq!(records(&env, "grant.approved", &g)[0]["scope"], "once");

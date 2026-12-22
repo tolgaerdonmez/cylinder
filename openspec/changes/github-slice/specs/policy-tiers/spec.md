@@ -2,19 +2,19 @@
 
 ## Purpose
 
-Decides how each requested capability may be granted - unattended, after the owner's word in chat, after an owner factor, or never - from built-in defaults per requester role and the owner's own rules.
+Decides how each requested capability may be granted - unattended, by an orchestrator in its own name, by the owner, or never - from built-in defaults per requester role and the owner's own rules.
 
 ## ADDED Requirements
 
 ### Requirement: Four verdicts
-Every capability SHALL get exactly one verdict: `auto` (granted, nobody asked), `word` (granted after the owner's relayed quote), `strong` (granted after an owner factor the orchestrator cannot produce) or `deny`. A grant's verdict SHALL be the strictest of its capabilities' verdicts and its grant-level rules.
+Every capability SHALL get exactly one verdict: `auto` (granted, nobody asked), `word` (granted by an orchestrator in its own name, with a recorded reason), `strong` (granted after an owner factor the orchestrator cannot produce) or `deny`. A grant's verdict SHALL be the strictest of its capabilities' verdicts and its grant-level rules.
 
 #### Scenario: Strictest wins
 - **WHEN** a grant requests one `auto` and one `word` capability
 - **THEN** the grant's verdict is `word`
 
 ### Requirement: Orchestrator default table
-cylinder SHALL ship orchestrator defaults: `auto` for reads, content, pull-request and issue writes, `k8s` view and agent secrets; `word` for workflow edits and other secret paths; `strong` for deployment credentials, cluster-admin, Hetzner writes, deletes, money, plugin installs, policy acceptance and `github` resume; `deny` for GitHub administration. Unmatched capabilities SHALL be `strong`.
+cylinder SHALL ship orchestrator defaults: `auto` for reads, content, pull-request and issue writes, `k8s` view and agent secrets; `strong` for workflow edits, other secret paths, deployment credentials, cluster-admin, Hetzner writes, deletes, money, plugin installs, policy acceptance and `github` resume; `deny` for GitHub administration. Unmatched capabilities SHALL be `strong`.
 
 #### Scenario: Unmatched capability
 - **WHEN** a capability matches no rule
@@ -22,7 +22,7 @@ cylinder SHALL ship orchestrator defaults: `auto` for reads, content, pull-reque
 
 #### Scenario: Orchestrator defaults
 - **WHEN** the orchestrator requests `contents=write` on one repository, `workflows=write`, and `administration=write`
-- **THEN** the verdicts are `auto`, `word` and `deny`
+- **THEN** the verdicts are `auto`, `strong` and `deny`
 
 ### Requirement: Job default table
 Requests made with a job's lease SHALL use the job table: reads `word`, writes `strong`, administration `deny`.
@@ -49,16 +49,16 @@ Rules in the owner's `policy.toml` SHALL replace the built-in rule for the capab
 - **WHEN** the owner's policy sets `github:*#workflows=write` to `auto`
 - **THEN** an orchestrator's workflow request is `auto`
 
-### Requirement: Code-bound word approvals
-A `word` request SHALL return `pending` with a cylinder-generated summary of the canonical capabilities and a short code. It SHALL be approved only by a relayed quote that contains that code; the audit record SHALL store the summary, the code and the quote. Against a compromised orchestrator `word` is equivalent to `auto`, and the documentation SHALL say so.
+### Requirement: Word approvals are the orchestrator's own
+A `word` request SHALL return `pending` with a cylinder-generated summary of the canonical capabilities. An orchestrator SHALL approve it only with a reason, recorded with the summary as its own decision (`owner-word` in the change `grant-scope`). Against a compromised orchestrator `word` is equivalent to `auto`, and the documentation SHALL say so.
 
-#### Scenario: Quote without the code
-- **WHEN** `cy approve <id> --quote "yes"` is run for a pending `word` grant whose code is not in the quote
+#### Scenario: An empty reason
+- **WHEN** `cy approve <id> --reason ""` is run for a pending `word` grant
 - **THEN** the grant stays pending and the command fails
 
-#### Scenario: Quote with the code
-- **WHEN** the quote contains the code
-- **THEN** the grant is approved and the audit record has the summary, code and quote
+#### Scenario: A reason
+- **WHEN** an orchestrator gives a reason
+- **THEN** the grant is approved and the audit record has the summary, the reason and `decided_by: orchestrator`
 
 ### Requirement: Passphrase strong factor
 A `strong` approval SHALL read the owner's passphrase from `/dev/tty` with echo off and verify it against an argon2 hash in the root store. Without a terminal the request SHALL stay pending. A wrong passphrase SHALL be refused. A hash file that is not a regular file owned by the current user with mode `0600` or stricter SHALL be refused. On macOS the documentation SHALL say the hash is forgeable by any same-user process.

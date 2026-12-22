@@ -72,8 +72,8 @@ pub enum Command {
         request: Option<String>,
         /// `approved`, `denied` or `withdrawn`
         state: String,
-        /// `quote`, `local-presence`, `local-passphrase` or `owner-key`
-        #[arg(long, default_value = "quote")]
+        /// `orchestrator`, `local-presence`, `local-passphrase` or `owner-key`
+        #[arg(long, default_value = "orchestrator")]
         by: String,
     },
     /// Remove a device from the roster
