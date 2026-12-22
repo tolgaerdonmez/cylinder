@@ -357,7 +357,8 @@ extension CoreTests {
             await until("it ran out") { flow.phase == .expired }
             await flow.approve(shown, ApprovalOptions())
             #expect(rig.prompts.reasons.isEmpty)
-            #expect(rig.session.pending.requests.isEmpty)
+            // The list has a timer of its own.
+            await until("it left the list") { rig.session.pending.requests.isEmpty }
         }
 
         @Test func expiredUnderThePrompt() async throws {
