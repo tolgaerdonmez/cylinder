@@ -56,6 +56,11 @@ The activity and grant views SHALL state that their content is reported by the h
 ### Requirement: Active grants are grouped by how they were approved
 The grants view SHALL list `strong` grants, then `word` grants, each with cylinder's plain words for what it allows, job, box, who approved it and when it ends, and on its own page every capability, idle and hard expiry and the agent's explanation when there is one; and SHALL fold `auto` grants into one line per profile that opens to the list.
 
+#### Scenario: Thirty-one read-only grants
+- **WHEN** 31 automatic grants of one profile are active
+- **THEN** they appear as one line with the count
+
+### Requirement: A grant's page says why the access exists
 The explanation SHALL be shown as the agent's words. It SHALL come from the signed request when that is among the earlier requests, was approved, names this grant on this box and verifies; otherwise from the hub's list, and then the page SHALL say once that nobody has checked it.
 
 #### Scenario: The signed request is at hand
@@ -65,10 +70,6 @@ The explanation SHALL be shown as the agent's words. It SHALL come from the sign
 #### Scenario: Only the hub's report
 - **WHEN** no such request is at hand
 - **THEN** the explanation from the hub's list is shown as the agent's words, with the note that nobody has checked it
-
-#### Scenario: Thirty-one read-only grants
-- **WHEN** 31 automatic grants of one profile are active
-- **THEN** they appear as one line with the count
 
 ### Requirement: The owner can end a grant
 Ending a grant SHALL ask for confirmation naming the grant and the number of grants made from it, SHALL sign a `grant.end` command with the auth key, and SHALL show the command's state: ended, already ended, waiting for the box with the time it last checked in, refused with the reason, or expired.
