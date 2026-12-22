@@ -5,7 +5,8 @@ mod support;
 use std::sync::Arc;
 
 use cylinder::clock::{DAY, HOUR, MINUTE, ManualClock};
-use cylinder::grant::{self, NewGrant, State};
+use cylinder::grant::wait::{NoSync, Syncer, wait};
+use cylinder::grant::{self, DecidedBy, NewGrant, State};
 use cylinder::redact::Secret;
 use support::{Env, show};
 
@@ -109,6 +110,8 @@ fn expired_pending_request_cannot_be_approved() {
                 subject: "w1".into(),
                 profile: "github-worker".into(),
                 repos: vec!["acme/app".into(), "acme/lib".into()],
+                what: Some("Change both".into()),
+                why: Some("They belong together".into()),
                 ..NewGrant::default()
             },
         ))
@@ -391,6 +394,7 @@ fn job_requests_use_the_job_table() {
             "--repo",
             "acme/lib",
         ])
+        .args(support::EXPLAINED)
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(3), "{}", show(&out));
@@ -411,4 +415,447 @@ fn job_requests_use_the_job_table() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
+}
+
+/// Two repositories: `word`.
+const WIDE: [&str; 5] = ["w1", "--repo", "acme/app", "--repo", "acme/lib"];
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn records(env: &Env, action: &str, grant: &str) -> Vec<serde_json::Value> {
+    env.audit()
+        .into_iter()
+        .filter(|r| r["action"] == action && r["subject"] == grant)
+        .map(|r| r["data"].clone())
+        .collect()
+}
+
+fn later(env: &Env, ms: i64) -> cylinder::app::App {
+    let now = jiff::Timestamp::now().as_millisecond();
+    env.app_with(Arc::new(ManualClock::at(now + ms)))
+}
+
+fn device(max_ttl_ms: Option<i64>) -> grant::approve::Applied {
+    grant::approve::Applied {
+        factor: "approver-device".into(),
+        decided_by: DecidedBy::Device,
+        device: Some("dv_1".into()),
+        max_ttl_ms,
+        note: Some("ok for today".into()),
+        audit: serde_json::json!({ "decision": { "sig": "abc" }, "verdict": "forged" }),
+    }
+}
+
+#[test]
+fn an_overdue_pending_grant_is_expired_by_list() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    // Three weeks ago, as an older `cy` left it.
+    let journal = cylinder::state::open_with(&env.state, &env.ws).unwrap();
+    journal
+        .store()
+        .write(|tx| {
+            tx.conn().execute(
+                "UPDATE grants SET pending_until = pending_until - ?1",
+                [21 * DAY],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    for _ in 0..2 {
+        let (_, v, _) = env.json(&["grant", "list"]);
+        assert_eq!(v["grants"][0]["state"], "expired");
+    }
+    let expired = records(&env, "grant.expired", &g);
+    assert_eq!(expired.len(), 1, "{expired:?}");
+    assert_eq!(expired[0]["pending"], true);
+    assert_eq!(expired[0]["decided_by"], "system");
+    let (code, v, _) = env.json(&["approve", &g, "--quote", "yes"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(v["error"]["code"], "approval.expired");
+}
+
+#[test]
+fn a_report_never_shows_an_overdue_grant_as_pending() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let app = later(&env, HOUR + 1);
+    let stale = grant::get(&app.journal().unwrap(), &g).unwrap();
+    assert_eq!(stale.state, State::Pending);
+    assert_eq!(grant::result(&app, &stale).json["state"], "expired");
+}
+
+#[test]
+fn an_unused_approval_expires() {
+    let env = Env::new();
+    let v = env.grant(&WIDE, 3);
+    let g = id(&v);
+    env.json(&["approve", &g, "--quote", v["code"].as_str().unwrap()]);
+    let app = later(&env, 2 * HOUR);
+    let e = runtime().block_on(grant::resume(&app, &g)).unwrap_err();
+    assert_eq!(e.code, "grant.expired");
+    assert!(e.message.contains("not issued in time"), "{}", e.message);
+    assert_eq!(env.json(&["grant", "show", &g]).1["state"], "expired");
+    assert_eq!(records(&env, "grant.expired", &g)[0]["pending"], false);
+    assert!(!env.ws.join(&g).exists());
+}
+
+#[test]
+fn an_older_database_gains_the_new_columns() {
+    let env = Env::new();
+    let g = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let db = env.state.join("cylinder.db");
+    let columns = [
+        "explanation",
+        "prompt",
+        "note",
+        "decided_by",
+        "device",
+        "approved_until",
+    ];
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    for column in columns {
+        conn.execute_batch(&format!("ALTER TABLE grants DROP COLUMN {column}"))
+            .unwrap();
+    }
+    drop(conn);
+    let (code, v, out) = env.json(&["grant", "show", &g]);
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert_eq!(v["state"], "active");
+    env.grant(&WIDE, 3);
+}
+
+#[test]
+fn an_explanation_is_stored_and_shown_last() {
+    let env = Env::new();
+    let args = [
+        "grant",
+        "w1",
+        "--repo",
+        "acme/app",
+        "--repo",
+        "acme/lib",
+        "--what",
+        "Push the parser fix",
+        "--why",
+        "The release\nbuild fails",
+    ];
+    let (code, v, out) = env.json(&args);
+    assert_eq!(code, Some(3), "{}", show(&out));
+    let g = id(&v);
+    let said = serde_json::json!({
+        "what": "Push the parser fix", "why": "The release build fails",
+    });
+    assert_eq!(v["explanation"], said);
+    assert_eq!(v["prompt"]["explanation"], said);
+    assert_eq!(v["prompt"]["severity"], "elevated");
+    assert!(
+        v["prompt"]["risk"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["text"] == "escalated: writes to 2 repositories")
+    );
+    assert_eq!(records(&env, "grant.pending", &g)[0]["explanation"], said);
+    let app = env.app();
+    let grant = grant::get(&app.journal().unwrap(), &g).unwrap();
+    let stored = grant::stored_prompt(&grant).unwrap();
+    assert_eq!(stored.explanation.what, "Push the parser fix");
+    let text = env.cy().args(["grant", "show", &g]).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&text.stdout).lines().last(),
+        Some("requester says: \"Push the parser fix\" - why: \"The release build fails\"")
+    );
+}
+
+#[test]
+fn an_unexplained_request_is_refused() {
+    let env = Env::new();
+    let mut args = vec!["grant"];
+    args.extend(WIDE);
+    args.extend([
+        "--max-ttl",
+        "2d",
+        "--what",
+        "Fix it's name",
+        "--why",
+        " \n ",
+    ]);
+    let (code, v, _) = env.json(&args);
+    assert_eq!(code, Some(2));
+    assert_eq!(v["error"]["code"], "grant.explanation_missing");
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(message.contains("`--why` is missing"), "{message}");
+    let hint = v["error"]["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("--what:") && hint.contains("--why:"),
+        "{hint}"
+    );
+    // The example is the same call, completed: running it works.
+    let example = hint.split("own words): cy ").nth(1).unwrap();
+    assert!(
+        example.starts_with(
+            "grant w1 --profile github-worker --repo acme/app --repo acme/lib --max-ttl 2d \
+             --what 'Fix it'\\''s name' --why '"
+        ),
+        "{example}"
+    );
+    let out = env
+        .cmd("sh")
+        .env("CYLINDER_STATE_DIR", &env.state)
+        .env("CYLINDER_CONFIG_DIR", &env.config)
+        .args([
+            "-c",
+            &format!(
+                "'{}' {example}",
+                assert_cmd::cargo::cargo_bin("cy").display()
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", show(&out));
+    // Only that one was stored.
+    let (_, v, _) = env.json(&["grant", "list"]);
+    assert_eq!(v["grants"].as_array().unwrap().len(), 1);
+    // Too long is refused, not cut.
+    let long = "x".repeat(161);
+    let mut args = vec!["grant"];
+    args.extend(WIDE);
+    args.extend(["--what", &long, "--why", "y"]);
+    let (code, v, _) = env.json(&args);
+    assert_eq!(code, Some(2));
+    assert_eq!(v["error"]["code"], "grant.explanation_too_long");
+}
+
+#[test]
+fn unseen_characters_never_reach_a_stored_request() {
+    let env = Env::new();
+    let ask = |what: &str, why: &str, harness: &str| {
+        let mut args = vec!["grant"];
+        args.extend(WIDE);
+        args.extend(["--what", what, "--why", why, "--harness", harness]);
+        let (code, v, _) = env.json(&args);
+        (code, v)
+    };
+    // Characters that change the writing direction are dropped, and only then is it measured.
+    let long = format!("\u{202e}{}\u{2069}", "é".repeat(160));
+    let (code, v) = ask(&long, "It\u{202e} fails\u{061c}\u{200f}", "claude");
+    assert_eq!(code, Some(3), "{v}");
+    assert_eq!(v["explanation"]["what"], "é".repeat(160));
+    assert_eq!(v["explanation"]["why"], "It fails");
+    assert_eq!(v["prompt"]["explanation"], v["explanation"]);
+    // Text nobody can see is no explanation.
+    for blank in ["\u{200b}", "\u{200b} \u{feff}\u{2060}", "\u{202e}"] {
+        let (code, e) = ask("Fix it", blank, "claude");
+        assert_eq!(code, Some(2), "{e}");
+        assert_eq!(e["error"]["code"], "grant.explanation_missing");
+    }
+    // The harness is a plain name.
+    let (code, e) = ask("Fix it", "It fails", "clau\u{202e}de");
+    assert_eq!(code, Some(2), "{e}");
+    assert_eq!(e["error"]["code"], "grant.bad_harness");
+    // The owner's note goes through the same cleaning.
+    let (code, denied, _) = env.json(&["deny", &id(&v), "--note", "not\u{202e} today"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(denied["note"], "not today");
+}
+
+#[test]
+fn an_auto_grant_needs_no_explanation() {
+    let env = Env::new();
+    let v = env.grant(&["w1", "--repo", "acme/app"], 0);
+    assert_eq!(v["state"], "active");
+    assert!(v["explanation"].is_null());
+    assert!(v["prompt"].is_null());
+    let mut args = vec!["w2", "--repo", "acme/app"];
+    args.extend(support::EXPLAINED);
+    let v = env.grant(&args, 0);
+    assert_eq!(v["explanation"]["what"], "Change the parser");
+}
+
+#[test]
+fn a_pending_result_names_the_wait_command() {
+    let env = Env::new();
+    std::fs::write(
+        env.config.join("policy.toml"),
+        "[[rule]]\ncapability = \"github:*#contents=write\"\nverdict = \"strong\"\n",
+    )
+    .unwrap();
+    let v = env.grant(&["w1", "--repo", "acme/app"], 3);
+    assert_eq!(v["state"], "pending");
+    assert_eq!(v["needs"], "strong");
+    assert!(v["pending_until"].is_string());
+    assert!(v.get("request").is_some_and(serde_json::Value::is_null));
+    assert_eq!(v["wait"], format!("cy grant wait {}", id(&v)));
+}
+
+#[test]
+fn deny_moves_to_denied() {
+    let env = Env::new();
+    let v = env.grant(&WIDE, 3);
+    let g = id(&v);
+    let (code, denied, out) = env.json(&["deny", &g, "--note", "not\ntoday"]);
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert_eq!(denied["state"], "denied");
+    assert_eq!(denied["note"], "not today");
+    let audit = records(&env, "grant.denied", &g);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0]["note"], "not today");
+    assert_eq!(audit[0]["by"], "quote");
+    // Decided once.
+    let (_, e, _) = env.json(&["approve", &g, "--quote", v["code"].as_str().unwrap()]);
+    assert_eq!(e["error"]["code"], "approval.not_pending");
+    let e = grant::approve::apply_factor(&env.app(), &g, device(None)).unwrap_err();
+    assert_eq!(e.code, "approval.not_pending");
+    assert_eq!(
+        env.json(&["deny", &g]).1["error"]["code"],
+        "approval.not_pending"
+    );
+    let text = env.cy().args(["grant", "show", &g]).output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&text.stdout).contains("owner says: \"not today\""),
+        "{}",
+        show(&text)
+    );
+}
+
+#[test]
+fn a_job_cannot_deny() {
+    let env = Env::new();
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let g = id(&env.grant(&["w2", "--repo", "acme/app", "--repo", "acme/lib"], 3));
+    let out = env
+        .cy()
+        .envs(env.workspace_env(&parent))
+        .args(["--json", "deny", &g])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["code"], "approval.job");
+    assert_eq!(env.json(&["grant", "show", &g]).1["state"], "pending");
+}
+
+#[test]
+fn a_factor_approves_word_and_shortens_the_lifetime() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let app = env.app();
+    let e = grant::approve::apply_factor(&app, &g, device(Some(8 * DAY))).unwrap_err();
+    assert_eq!(e.code, "approval.constraints");
+    let r = grant::approve::apply_factor(&app, &g, device(Some(HOUR))).unwrap();
+    assert_eq!(r.json["state"], "approved");
+    assert_eq!(r.json["decided_by"], "device");
+    assert_eq!(r.json["device"], "dv_1");
+    assert_eq!(r.json["note"], "ok for today");
+    let audit = &records(&env, "grant.approved", &g)[0];
+    assert_eq!(audit["decision"]["sig"], "abc");
+    assert_eq!(audit["verdict"], "word", "cylinder's own fields win");
+    assert_eq!(audit["factor"], "approver-device");
+    assert_eq!(audit["decided_by"], "device");
+    runtime().block_on(grant::resume(&app, &g)).unwrap();
+    let issued = grant::get(&app.journal().unwrap(), &g).unwrap();
+    assert_eq!(
+        issued.max_expires_at.unwrap() - issued.issued_at.unwrap(),
+        HOUR
+    );
+}
+
+#[test]
+fn wait_shows_the_owners_note() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    env.json(&["deny", &g, "--note", "use the reader profile"]);
+    let out = env.cy().args(["grant", "wait", &g]).output().unwrap();
+    assert_eq!(out.status.code(), Some(4), "{}", show(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("owner says: \"use the reader profile\""),
+        "{}",
+        show(&out)
+    );
+}
+
+#[test]
+fn wait_times_out_pending() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let (code, v, out) = env.json(&["grant", "wait", &g, "--timeout", "1s"]);
+    assert_eq!(code, Some(3), "{}", show(&out));
+    assert_eq!(v["state"], "pending");
+}
+
+#[test]
+fn wait_names_what_ended_the_request() {
+    let env = Env::new();
+    let withdrawn = id(&env.grant(&WIDE, 3));
+    env.json(&["grant", "end", &withdrawn]);
+    let (code, v, _) = env.json(&["grant", "wait", &withdrawn]);
+    assert_eq!(code, Some(1));
+    assert_eq!(v["error"]["code"], "grant.withdrawn");
+    let old = id(&env.grant(&WIDE, 3));
+    let app = later(&env, HOUR + 1);
+    let e = runtime()
+        .block_on(wait(&app, &old, MINUTE, &NoSync))
+        .unwrap_err();
+    assert_eq!(e.code, "grant.expired");
+}
+
+/// A hub that hands over the owner's approval on the first sync.
+struct Approves<'a> {
+    app: &'a cylinder::app::App,
+    grant: &'a str,
+    asked: std::cell::RefCell<Vec<Option<(String, u32)>>>,
+}
+
+impl Syncer for Approves<'_> {
+    fn sync(&self, wait_on: Option<(&str, u32)>) -> cylinder::output::CyResult<bool> {
+        self.asked
+            .borrow_mut()
+            .push(wait_on.map(|(r, s)| (r.to_owned(), s)));
+        grant::approve::apply_factor(self.app, self.grant, device(None))?;
+        Ok(true)
+    }
+}
+
+#[test]
+fn waiters_issue_an_approved_grant_once() {
+    let env = Env::new();
+    let g = id(&env.grant(&WIDE, 3));
+    let app = env.app();
+    // The table of the approval requests, as a box with a roster has it.
+    app.journal()
+        .unwrap()
+        .store()
+        .write(|tx| {
+            tx.conn().execute_batch(&format!(
+                "CREATE TABLE approval_requests (id TEXT PRIMARY KEY, grant_id TEXT);
+                 INSERT INTO approval_requests VALUES ('ar_1', '{g}');"
+            ))?;
+            Ok(())
+        })
+        .unwrap();
+    let hub = Approves {
+        app: &app,
+        grant: &g,
+        asked: std::cell::RefCell::default(),
+    };
+    let other = env.app();
+    let (a, b) = runtime().block_on(async {
+        tokio::join!(
+            wait(&app, &g, MINUTE, &hub),
+            wait(&other, &g, MINUTE, &NoSync)
+        )
+    });
+    for r in [a.unwrap(), b.unwrap()] {
+        assert_eq!(r.json["state"], "active");
+        assert_eq!(r.json["request"], "ar_1");
+    }
+    assert_eq!(*hub.asked.borrow(), [Some(("ar_1".to_owned(), 25))]);
+    assert_eq!(records(&env, "grant.issued", &g).len(), 1);
+    assert!(env.ws.join(&g).join("env").exists());
 }

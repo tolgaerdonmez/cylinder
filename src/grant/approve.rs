@@ -6,13 +6,15 @@
 //! Against a compromised orchestrator `word` is equivalent to `auto`: whoever relays the quote
 //! could invent it. The code only binds a quote to one request.
 
+use std::fmt::Write as _;
 use std::io::{BufRead as _, Write as _};
 
-use cylinder_core::Cause;
 use rusqlite::params;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{KERNEL, State, get, result};
+use super::{
+    DecidedBy, State, audit_decision, clean_note, decide_pending, get, not_pending, object, result,
+};
 use crate::app::App;
 use crate::kernel::{Approval, FactorRecord, Kernel, Requester, Verdict};
 use crate::output::{CyError, CyResult, EXIT_PENDING, Outcome, Report};
@@ -164,6 +166,7 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
+    super::sweep(app)?;
     let g = get(&*app.journal()?, id)?;
     if g.verdict != Verdict::Strong {
         return Err(CyError::new(
@@ -172,12 +175,12 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
         ));
     }
     if g.state != State::Pending {
-        return Err(CyError::new(
-            "approval.not_pending",
-            format!("grant `{id}` is {}", g.state.as_str()),
-        ));
+        return Err(not_pending(&g));
     }
-    let reason = format!("approve grant {id}: {}", reason_text(&g.summary, 300));
+    let mut reason = format!("approve grant {id}: {}", reason_text(&g.summary, 300));
+    if let Some(explanation) = &g.explanation {
+        let _ = write!(reason, "; {explanation}");
+    }
     let pending = |reason: &str, text: String| {
         Report::with(
             Outcome::Pending,
@@ -211,88 +214,151 @@ pub fn approve(app: &App, id: &str, evidence: &Evidence) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
-    let journal = app.journal()?;
-    let grant = get(&journal, id)?;
-    if grant.state != State::Pending {
-        return Err(CyError::new(
-            "approval.not_pending",
-            format!("grant `{id}` is {}", grant.state.as_str()),
-        ));
+    match evidence {
+        Evidence::Quote(quote) => commit(
+            app,
+            id,
+            Some(quote),
+            Applied {
+                factor: String::new(),
+                decided_by: DecidedBy::Quote,
+                device: None,
+                max_ttl_ms: None,
+                note: None,
+                audit: Value::Null,
+            },
+        ),
+        Evidence::Factor(factor) => apply_factor(
+            app,
+            id,
+            Applied {
+                factor: factor.factor.clone(),
+                decided_by: if factor.factor == PRESENCE_FACTOR {
+                    DecidedBy::LocalPresence
+                } else {
+                    DecidedBy::LocalPassphrase
+                },
+                device: None,
+                max_ttl_ms: None,
+                note: None,
+                audit: Value::Null,
+            },
+        ),
     }
-    let now = app.clock.now_ms();
-    if grant.pending_until.is_some_and(|u| u <= now) {
-        journal.store().write(|tx| {
-            tx.conn().execute(
-                "UPDATE grants SET state = 'expired', decided_at = ?1 WHERE id = ?2",
-                params![now, id],
-            )?;
-            tx.audit(
-                &Cause::new(KERNEL),
-                "grant.expired",
-                id,
-                &json!({ "pending": true }),
-            )
-        })?;
-        return Err(CyError::new(
-            "approval.expired",
-            format!("grant `{id}` was not approved in time"),
-        )
-        .hint("request it again"));
-    }
-    let approval = match evidence {
-        Evidence::Quote(q) => Approval {
-            factor: None,
-            quote: Some(q.clone()),
-        },
-        Evidence::Factor(f) => Approval {
-            factor: Some(f.clone()),
-            quote: None,
-        },
-    };
-    Kernel::check_approval(grant.verdict, &approval)
-        .map_err(|e| CyError::new("approval.insufficient", e.to_string()).exit(EXIT_PENDING))?;
-    let (quote, factor) = match (evidence, grant.verdict) {
-        (Evidence::Quote(q), Verdict::Word) => {
-            let code = grant.code.clone().unwrap_or_default();
-            if code.is_empty() || !q.to_ascii_uppercase().contains(&code) {
-                return Err(CyError::new(
+}
+
+/// An owner factor that was verified, and what the owner decided with it.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    /// The factor, such as `approver-device`.
+    pub factor: String,
+    /// Who decided.
+    pub decided_by: DecidedBy,
+    /// The approver device, for a device's decision.
+    pub device: Option<String>,
+    /// Shortens the grant's maximum lifetime.
+    pub max_ttl_ms: Option<i64>,
+    /// The owner's note to the requester; one line of at most 200 characters.
+    pub note: Option<String>,
+    /// More fields for the audit record (an object), such as the signed decision.
+    pub audit: Value,
+}
+
+/// Approves a pending grant with an owner factor the caller has verified, whoever runs this
+/// process: a signed decision counts even when a waiting job fetched it.
+///
+/// # Errors
+///
+/// A grant that is not pending, an expired request, or a lifetime that is not shorter.
+pub fn apply_factor(app: &App, id: &str, applied: Applied) -> CyResult<Report> {
+    commit(app, id, None, applied)
+}
+
+/// The one approve transaction: checks `quote` (else the factor in `applied`) against the grant
+/// as it is now and moves it to `approved`.
+fn commit(app: &App, id: &str, quote: Option<&str>, applied: Applied) -> CyResult<Report> {
+    let Applied {
+        factor,
+        decided_by,
+        device,
+        max_ttl_ms,
+        note,
+        audit,
+    } = applied;
+    let factor = quote.is_none().then_some(factor);
+    let note = clean_note(note.as_deref())?;
+    let approved_ttl = app.config.approved_ttl()?;
+    let grant =
+        decide_pending(app, id, |tx, grant, now| {
+            let approval = Approval {
+                factor: factor.clone().map(|factor| FactorRecord {
+                    factor,
+                    verified_at: now,
+                }),
+                quote: quote.map(str::to_owned),
+            };
+            if let Err(e) = Kernel::check_approval(grant.verdict, &approval) {
+                return Ok(Err(
+                    CyError::new("approval.insufficient", e.to_string()).exit(EXIT_PENDING)
+                ));
+            }
+            if let Some(quote) = quote {
+                let code = grant.code.as_deref().unwrap_or_default();
+                if code.is_empty() || !quote.to_ascii_uppercase().contains(code) {
+                    return Ok(Err(CyError::new(
                     "approval.code_missing",
                     format!(
                         "the quote does not contain this request's code; grant `{id}` stays pending"
                     ),
                 )
-                .hint("relay the summary and the code to the owner and quote their answer"));
+                .hint("relay the summary and the code to the owner and quote their answer")));
+                }
             }
-            (Some(q.clone()), None)
-        }
-        (Evidence::Factor(f), _) => (None, Some(f.factor.clone())),
-        (Evidence::Quote(_), _) => {
-            return Err(CyError::new(
-                "approval.insufficient",
-                format!("grant `{id}` needs an owner factor, not a quote"),
-            )
-            .exit(EXIT_PENDING)
-            .hint("the owner runs `cy approve <id>` at a terminal"));
-        }
-    };
-    journal.store().write(|tx| {
-        tx.conn().execute(
-            "UPDATE grants SET state = 'approved', quote = ?1, factor = ?2, decided_at = ?3
-             WHERE id = ?4 AND state = 'pending'",
-            params![quote, factor, now, id],
-        )?;
-        tx.audit(
-            &Cause::new(KERNEL),
-            "grant.approved",
-            id,
-            &json!({
-                "verdict": grant.verdict,
-                "summary": grant.summary,
-                "code": grant.code,
-                "quote": quote,
-                "factor": factor,
-            }),
-        )
-    })?;
-    Ok(result(app, &get(&journal, id)?))
+            let mut request = grant.request.clone();
+            if let Some(max) = max_ttl_ms {
+                if max <= 0 || max > request.max_ttl_ms {
+                    return Ok(Err(CyError::new(
+                        "approval.constraints",
+                        format!("an approval can only shorten the lifetime of grant `{id}`"),
+                    )));
+                }
+                request.max_ttl_ms = max;
+            }
+            let request = match serde_json::to_string(&request) {
+                Ok(text) => text,
+                Err(e) => return Ok(Err(CyError::internal(e))),
+            };
+            tx.conn().execute(
+                "UPDATE grants SET state = 'approved', quote = ?1, factor = ?2, decided_at = ?3,
+                               decided_by = ?4, device = ?5, note = ?6, request = ?7,
+                               approved_until = ?8
+             WHERE id = ?9",
+                params![
+                    quote,
+                    factor,
+                    now,
+                    decided_by.as_str(),
+                    device,
+                    note,
+                    request,
+                    now + approved_ttl,
+                    id
+                ],
+            )?;
+            let mut data = object(audit);
+            data["subject"] = json!(grant.subject);
+            data["profile"] = json!(grant.profile);
+            data["requester"] = json!(grant.requester);
+            data["verdict"] = json!(grant.verdict);
+            data["summary"] = json!(grant.summary);
+            data["code"] = json!(grant.code);
+            data["quote"] = json!(quote);
+            data["factor"] = json!(factor);
+            data["device"] = json!(device);
+            data["note"] = json!(note);
+            data["max_ttl_ms"] = json!(max_ttl_ms);
+            audit_decision(tx, "grant.approved", id, decided_by, data)?;
+            Ok(Ok(()))
+        })?;
+    Ok(result(app, &grant))
 }
