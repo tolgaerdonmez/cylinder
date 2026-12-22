@@ -1,0 +1,49 @@
+# Tasks
+
+Each group is one build step of `implementation-plan.md`. Times are agent time.
+Order: 1 first. 2 after 1 and after task 2.5 of `remote-approval` is merged. 3 after 2 and after task 8.1 of `remote-approval`. 4 after 1, next to 2. 5 after 3 and 4. 6 only after the owner chose option 1 of design D6; it touches `src/grant/approve.rs`, so it runs after 2.
+In sequence about three hours, with 4 next to 2 about two and a half, plus 20 to 40 minutes of waiting for CI and the VM test. Run only the named tests on a Mac; the full suite and the VM test run in CI.
+
+## 1. Objects (`crates/cylinder-approval`), about 20 minutes
+
+- [ ] 1.1 Add `Scope` and `Constraints.scope`, and `Subject.command`, `Subject.scopes` and `Subject.once_ttl_ms` with the command limits of `contract-1.9.md`; verify `a_scope_round_trips` passes
+- [ ] 1.2 Make `check_decision` refuse a scope the request did not offer; verify `a_scope_the_request_did_not_offer_is_refused` and `an_unknown_scope_is_refused` pass
+- [ ] 1.3 Write `request-grant-job.json` and `decision-approve-scope.json` from the generator test, add `scope-not-offered` and `scope-unknown` to `negative.json`, and list the files in the crate README; verify `cargo test -p cylinder-approval` passes with `positive_cases` and `negative_cases`
+
+## 2. Grant core (`src/grant/`, `src/commands/`), about 50 minutes
+
+- [ ] 2.1 Add the columns `scope`, `command` and `run_started_at` and `[grants] once_ttl`; accept `cy grant … -- <command>` from inside a grant and store the command; verify `a_named_command_is_stored` and `a_command_with_a_line_break_is_refused` pass in `cargo test --test grants`
+- [ ] 2.2 Add `Applied.scope`: store it, take `once` when a child is approved without one, cut a `once` grant's lifetime to `once_ttl`, refuse a scope on a grant that is not a child; add `cy approve --scope` with the terminal question and the scope in the owner's prompt; verify `cy_approve_takes_the_scope`, `cy_approve_without_a_terminal_takes_once` and `a_once_grant_is_capped` pass
+- [ ] 2.3 Add `src/grant/scope.rs` with the rules of a `once` grant and use them in `cy run` and at the three places that mint: one run, end on exit whatever the caller asked, tokens only while the run lock is held; verify `a_once_grant_runs_once`, `a_once_grant_ends_with_its_run` and `a_once_grant_mints_only_while_it_runs` pass
+- [ ] 2.4 Make `cy run` start the stored command of a `once` grant, refuse another before the run is used, and audit the command that was started; verify `a_once_grant_runs_the_named_command` and `another_command_is_refused` pass
+- [ ] 2.5 Add `grant::covering` and use it where a token is minted for a lease, with the parent named in the child's `lease.minted` record; verify `an_extension_is_served_through_the_parents_lease`, `an_extension_leaves_the_parent_unchanged` and `a_once_child_is_not_an_extension` pass
+- [ ] 2.6 Show `scope` and `command` in the result, `cy grant show` and `cy grant list`, with the help line for each scope, and add the end of a grant for one run to the scenario "A child never outlives its parent" in `remote-approval`; verify `the_result_says_how_to_run_a_once_grant` passes and `openspec validate remote-approval --strict` is valid
+
+## 3. Box side and `cy-priv` (`src/approval/`, `src/privileged/`), about 40 minutes
+
+- [x] 3.1 Put `command`, `scopes` and `once_ttl_ms` into the signed request of a child grant and nothing into others; verify `a_child_request_carries_command_and_scopes` and `a_first_grant_offers_no_scopes` pass in `cargo test --test approvals`
+- [x] 3.2 Pass `constraints.scope` of a verified device or owner-key decision to the approval, and let `cy approve --scope` sign it into the owner-key decision; verify `a_device_extends_the_job`, `a_device_approval_without_a_scope_is_for_one_run` and `a_scope_that_was_not_offered_stays_pending` pass
+- [x] 3.3 Add `command` to the `request` operation and `scope` to `approve`, and apply the `once` rules and `covering` in the `run` and `mint` operations; verify `a_worker_names_a_command`, `a_worker_cannot_run_a_once_grant_twice`, `a_once_grant_mints_nothing_before_its_run` and `a_worker_mints_for_an_extension_with_its_own_lease` pass in `cargo test --test priv`
+- [ ] 3.4 Extend `nix/tests/linux-priv.nix`: a worker asks with a command, a device approves for one run, a second run is refused, a second request is approved until the job ends and the worker's own lease reaches the repository; verify the VM test passes in CI
+
+## 4. Hub (`crates/cylinder-hub`), about 20 minutes
+
+- [ ] 4.1 Take and list `scope` and `command` on grants and add `features.scope` to `GET /v1/info`; verify `a_grant_reports_its_scope` and `info_names_the_scope_feature` pass
+- [ ] 4.2 Let `cy-hub dev box request` take a parent and a command and `cy-hub dev device decide` take `--scope`, and add the two steps to the crate README; verify `dev_device_decides_with_a_scope` passes
+
+## 5. `cy axi`, docs and contract, about 20 minutes
+
+- [ ] 5.1 Pass a command through `cy axi request … -- <command>` and say in the skill text when to name one and what each scope gives the agent; verify `request_passes_the_command` passes in `cargo test --test axi`
+- [ ] 5.2 Apply `contract-1.9.md` to `openspec/changes/remote-approval/contract.md` and `docs/approval-contract.md` (status, sections, change list); verify the two files are identical and say 1.9
+- [ ] 5.3 Describe both scopes in `docs/guide.md`, and in `SECURITY.md` what a grant for one run does not limit (the command is recorded and not checked, the `user` mode token, every limit on a Mac); verify the commands shown match `cy --help` and each row of the table under "What only this run means" in `design.md` is stated
+
+## 6. The owner's word (after his answer), about 30 minutes
+
+- [ ] 6.1 Refuse `cy approve --quote` with `approval.quote_off` on a box that holds a roster and keep it elsewhere; verify `a_quote_does_not_approve_where_approvals_are_on` and `a_quote_still_approves_without_a_roster` pass
+- [ ] 6.2 Let `cy approve <id>` approve a `word` grant with the passphrase on a box without the owner key, locally and through `cy-priv`, and give a pending `word` grant no code and the new help where approvals are on; verify `a_passphrase_approves_a_word_grant` and `a_word_request_names_no_code_where_approvals_are_on` pass
+- [ ] 6.3 Limit the scenario "The quote path still works" in `remote-approval` to boxes without a roster, update `remote-approval` design D6, the guide, `SECURITY.md` and the `cy axi` skill text; verify `openspec validate remote-approval --strict` is valid
+
+## 7. Integration
+
+- [ ] 7.1 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, the full suite and the VM tests in CI, and `openspec validate grant-scope --strict`; verify all are green
+- [ ] 7.2 Try it with the owner on a `cy-priv` box and on his Mac: a job asks with a command, he approves once from a device and once with "until the job ends"; verify the first grant is ended after its run and the second is listed under the job

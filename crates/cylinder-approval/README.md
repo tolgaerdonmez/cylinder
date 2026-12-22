@@ -15,9 +15,11 @@ The caller still has to refuse a nonce it has seen, remember handled command ids
 
 - Decisions, commands and pairing calls with an unknown field are refused. Requests, rosters, claims and sync bodies ignore unknown fields.
 - A repeated known field, a value of the wrong JSON type, a float where an integer belongs, and padded base64 are refused.
-- An optional field that is `null` counts as absent (in a decision: `note`, `constraints`, `max_ttl_ms`).
+- An optional field that is `null` counts as absent (in a decision: `note`, `constraints`, `max_ttl_ms`, `scope`).
 - "Plain" means no control character (tab included), no U+2028 or U+2029, and no direction character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). Every string and every field name in a request, decision, command or roster is plain, unknown fields included, and so are a claim's `name` and `model`. The sync and box pairing bodies are not covered. Right-to-left letters are fine.
 - Lengths count Unicode scalar values (Swift: `unicodeScalars.count`). "Blank" means only white space, control or zero-width characters.
+- A decision may name only a scope the request lists in `subject.scopes`; no scope on a request that offers scopes means `once`. An unknown scope in a request is ignored; in a decision it is refused.
+- `subject.command` has at most 32 arguments and 2000 characters in total. `validate_command` checks one before it is stored.
 - Beyond single fields, a roster is refused when a name or a signing key appears twice, when a decide key is also an auth key, or when a device id does not belong to its auth key.
 
 ## Test vectors
@@ -27,7 +29,9 @@ The caller still has to refuse a nonce it has seen, remember handled command ids
 | File | Content |
 |---|---|
 | `request-grant.json` | requests, one with unknown fields |
+| `request-grant-job.json` | requests from a job: a named command, the scopes it offers |
 | `decision-approve.json` | approvals by a device (both forms of the P-256 `s`) and by the owner key |
+| `decision-approve-scope.json` | approvals of a job's request, one per scope and one without |
 | `decision-deny.json` | denials by the auth key, the decide key and the owner key |
 | `command-grant-end.json` | the `grant.end` command |
 | `roster.json` | rosters |

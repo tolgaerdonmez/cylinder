@@ -331,10 +331,18 @@ pub fn layers(role: Requester, owner: &RuleSet) -> Layers {
         Requester::Orchestrator => orchestrator(),
         Requester::Job => job(),
     };
+    let mut owner = owner.for_role(role);
+    if role == Requester::Job {
+        // What a job asks for goes to the owner. A rule written for everyone means the
+        // orchestrator when it loosens; only one that names jobs loosens for them.
+        owner
+            .rules
+            .retain(|r| r.requester == Some(Requester::Job) || r.verdict >= Verdict::Strong);
+    }
     builtin.rules.extend(builtin::rules().rules);
     Layers {
         builtin,
-        owner: owner.for_role(role),
+        owner,
         project: None,
     }
 }

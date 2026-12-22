@@ -33,7 +33,7 @@ pub async fn info(State(hub): State<Shared>) -> ApiResult<Json<Value>> {
         "protocols": ["cylinder-hub/1"], "approval": ["cylinder-approval/1"],
         "hub_id": hub.id, "owner_key_fingerprint": owner.map(|k| k.fingerprint()),
         "time_ms": hub.now(),
-        "features": { "events": true, "push": false },
+        "features": { "events": true, "push": false, "scope": true },
         "limits": { "max_body_bytes": MAX_BODY, "max_wait_s": MAX_WAIT_S, "max_page": MAX_PAGE,
                     "max_skew_ms": SKEW_MS },
     })))
