@@ -27,6 +27,16 @@ To work in Xcode, generate the project first. It is ignored by git; run this aga
 apps/scripts/gen.sh
 ```
 
+## Build and install
+
+```sh
+apps/scripts/mac-build.sh adhoc    # the Mac app without an Apple account, at apps/build/ApproverMac.app
+apps/scripts/mac-install.sh        # install it to /Applications and start it
+apps/scripts/ios-install.sh        # the iPhone app; needs a team and the local signing file
+```
+
+Each takes `--dry-run`. [docs/signing.md](docs/signing.md) has the modes, what needs you, where the keys are, and the checks by hand.
+
 ## Layout
 
 | Path | What |
@@ -35,7 +45,8 @@ apps/scripts/gen.sh
 | `ApproverMac/`, `ApproverIOS/`, `ApproverWidget/` | The app targets: entry point, platform glue, `Info.plist`, entitlements. |
 | `ApproverNotificationService/` | Built only with `APPROVER_PUSH = YES` (`project.push.yml`). |
 | `project.yml`, `Config/` | The Xcode project (XcodeGen) and every build setting. |
-| `scripts/` | `test.sh`, `gen.sh`, the checks, and `lib.sh`, which they share. |
+| `scripts/` | `test.sh`, `gen.sh`, the build and install scripts, the checks, and what they share. |
+| `docs/signing.md` | Signing modes, installing, the device's keys. |
 
 Package modules, each using only those above it:
 
@@ -57,6 +68,57 @@ Package modules, each using only those above it:
 - **Text of type `AgentText` was written by an agent.** Show it with `AgentTextView`, marked as the agent's words.
 - Screens read the `…Providing` protocols of `ApproverCore`. `Fixtures` and `FixtureSession` give every request, phase and offline case without a hub, in debug builds only.
 - No third-party package: this code signs approvals.
+
+## ApprovalProtocol
+
+Everything an app believes about a request goes through this module. It reads as strictly as the box's code, `crates/cylinder-approval`: **what a box refuses, the apps refuse too.**
+
+| Checked | By |
+|---|---|
+| Roster: signed by the pinned owner key, newer than the held one, no key or name twice | `Verifier.roster`, which makes a `VerifiedRoster` or throws a `RosterRefusal` |
+| Request: signed by the key the roster lists for its box, the one that was asked for | `Verifier.request`, which makes a `CheckedRequest`; `RequestTrust` and `VerificationFailure` say what failed |
+| Approve: only a verified `ApprovalRequest` of a known kind, only a shorter lifetime, a one-line note | `Decision.approve` and `Decision.deny`, or a `DecisionRefusal` |
+| Pairing link, claim, six words | `PairingOffer.parse`, `PairingClaim.make`, `KeyCheckWords` |
+| Decision, command and claim as the box and the hub check them | `Verifier.decision`, `.command`, `.claim`, which throw a `Refusal`. For the fake hub, and to verify a stored `resolution.signed` |
+
+- **Never read a signed body with a `JSONDecoder`.** Foundation takes `1.0` for an integer, picks one of two fields with the same name, and reads `createdAt` as `created_at`. Use the results above. `ContractJSON` is for unsigned answers and for encoding.
+- Everything signed is a `SignedObject`: the exact bytes, signed by a `MessageSigner` in a `SigningDomain`. `RequestDigest`, `PublicKey`, `Base64URL` and `AuthHeaders` are the other wire pieces; `Command` ends a grant (`GrantRef`), `Roster` lists each `RosterBox` and `RosterDevice`.
+- `Decision.approve` does not look at the clock or at this device's tiers (`RosterDevice.mayDecide`). The caller does.
+- `AgentText` is always one line without control or direction characters. A signed body with such a character in any text or field name is unreadable, so labels, risk lines and capability strings of a verified request have none; those of the hub's unsigned lists may.
+
+**Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
+
+## Fake hub
+
+A hub that pretends: for tests in process, and for scenes the real hub cannot produce on demand. For everything else use the real one, `cy-hub serve --dev`.
+
+```sh
+apps/scripts/fake-hub.sh --scene two-pending   # prints a pairing link; --help lists the options
+```
+
+Open the link in a debug build of the app, then type `yes`. While it runs, type the name of a scene to change to it, `request parser-fix` to let a request arrive, or `help`.
+It listens on 127.0.0.1 only. For an app that reaches it under another address, give that with `--hub`.
+
+| Scene | What happens |
+|---|---|
+| `quiet` | Nothing is pending; some grants run |
+| `two-pending` | A strong and a word request |
+| `strong-only` | One strong request with long texts |
+| `decided-elsewhere` | Every decision comes too late: the device `studio` was first |
+| `expired` | A request with half a minute left; every decision on it comes too late |
+| `submitted-then-refused` | A decision or command waits two seconds, then the box refuses it |
+| `revoked` | Every call answers `device_revoked` |
+| `clock-skew` | The hub's clock is 47 minutes ahead |
+| `too-old` | The hub speaks only `cylinder-hub/2` |
+| `forged-request` | Five requests that no box signed as they are listed; each fails another check |
+| `hostile` | Signed by a box, and misleading: friendly words for an admin permission, false claims, a list row that lies, an unknown kind, and two with direction characters, which are unreadable |
+| `new-device` | A device `kitchen tablet` joins: one second after the scene starts, or ten after the first pairing |
+| `busy-day` | 8000 activity rows in the last ten hours, 35 grants, four requests |
+
+- In a test: `FakeHubs.make(scene:)` and its `transport`. `advance(by:)` moves the hub's clock and ends waits; `failNextCalls` loses answers; a second fake hub plays another program on the port.
+- `SampleRequest` has the requests to hand to `addRequest`. The box `harbor` answers 20 seconds late, so decisions stay `submitted` and commands `queued`; `devbox` and `mac` answer at once.
+- **Software keys with presence `none` never decide `strong`**, here as on a real box. Declare `biometry` in a test that approves one.
+- Its keys are new on every start: pair again after a restart.
 
 ## Shared files
 
