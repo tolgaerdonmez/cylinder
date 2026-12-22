@@ -14,18 +14,22 @@ The iOS app SHALL contact only `https://` hub addresses that came from pairing o
 - **THEN** it has no `NSAppTransportSecurity` exception, no `NSLocalNetworkUsageDescription` and no `NSBonjourServices`
 
 ### Requirement: The hub address changes only by an owner-signed roster
-The apps SHALL switch to other hub addresses only when a newer roster that verifies under the pinned owner key names them.
+The apps SHALL switch to other hub addresses only when a newer roster that verifies under the pinned owner key names them. The Mac app SHALL keep the address it paired with first and use the roster's addresses after it.
 
 #### Scenario: Roster names a new address
 - **WHEN** a verified roster with a higher version lists a different URL
-- **THEN** the next call goes to the new URL and no pairing is needed
+- **THEN** the iPhone's next call goes to the new URL and no pairing is needed
+
+#### Scenario: The Mac's own hub
+- **WHEN** the Mac app paired over a local socket and a newer roster lists the tailnet URL
+- **THEN** it keeps using the socket and tries the tailnet URL only when the socket does not answer
 
 #### Scenario: Unsigned hint
 - **WHEN** a hub response suggests another address outside a signed roster
 - **THEN** the apps ignore it
 
 ### Requirement: Each way of being offline has its own message
-The apps SHALL tell these cases apart and say what to do in each: the tailnet is off on this device; the hub's machine does not answer (asleep or offline); the machine answers but the hub does not run; the device clock is wrong; the app is too old for the hub; the device was removed. While the hub is unreachable the apps SHALL show the last known content dimmed with its age and SHALL disable approve, deny and end.
+The apps SHALL tell these cases apart and say what to do in each: the tailnet is off on this device; the hub's machine does not answer (asleep or offline); the machine answers but the hub does not run; the device clock is wrong; the app is too old for the hub; the hub says that the device was removed. While the hub is unreachable the apps SHALL show the last known content dimmed with its age and SHALL disable approve, deny and end.
 
 #### Scenario: Tailscale off on the phone
 - **WHEN** the hub name does not resolve and the device has no tailnet address
@@ -33,7 +37,7 @@ The apps SHALL tell these cases apart and say what to do in each: the tailnet is
 
 #### Scenario: Mac asleep
 - **WHEN** the hub name resolves and the connection times out
-- **THEN** the app says the Mac is asleep or offline, that requests wait there and nothing is approved without the owner, and shows the cached content with its time
+- **THEN** the app says the Mac is asleep, offline or off the tailnet, which it cannot tell apart, that requests wait there and nothing is approved without the owner, and shows the cached content with its time
 
 #### Scenario: Hub not running
 - **WHEN** the tailnet proxy answers `502`, or the loopback port refuses the connection on the Mac
@@ -46,6 +50,13 @@ The apps SHALL tell these cases apart and say what to do in each: the tailnet is
 #### Scenario: App too old
 - **WHEN** a call answers `unsupported_version`
 - **THEN** the app says it must be updated and offers no decision
+
+### Requirement: A short break is not reported
+The apps SHALL report a connection that broke only after a few seconds, because most breaks are over by then. A decision sent meanwhile that does not arrive SHALL end in "not delivered".
+
+#### Scenario: The hub restarts
+- **WHEN** the event stream breaks and is back within two seconds
+- **THEN** no offline message appears and no change is missed
 
 ### Requirement: Live while open
 While an app is in the foreground and paired it SHALL follow the hub's event stream, resume from its last sequence number after an interruption, reload its lists on `reset`, and reconnect with a growing delay.

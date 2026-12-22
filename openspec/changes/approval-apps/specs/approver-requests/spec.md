@@ -14,11 +14,11 @@ Each app SHALL list every pending request the hub reports, across all boxes, wit
 - **THEN** the `strong` request is listed first
 
 ### Requirement: The request screen shows the signed bytes in a fixed order
-The request screen SHALL be built only from the verified signed body and SHALL show, in this order: the box and the requester, the tier, each capability with its verdict, access and labels, cylinder's risk lines, the lifetime and mode, the time left, and the requester's reason last.
+The request screen SHALL be built only from the verified signed body and SHALL show, in this order: the box and the requester, the tier, each capability with cylinder's plain words, its exact string, verdict, access and labels, cylinder's risk lines, the lifetime and mode, the time left, and the agent's explanation last.
 
 #### Scenario: Fixed order
 - **WHEN** a verified request is opened
-- **THEN** its sections appear in the order above and the requester's reason is the last content before the actions
+- **THEN** its sections appear in the order above and the agent's explanation is the last content before the actions
 
 ### Requirement: The request screen hides nothing and marks who says what
 What the box observed about the requester SHALL be shown apart from what the agent claims. Capability and risk text SHALL never be truncated. The raw JSON, the digest and the box key fingerprint SHALL be one action away.
@@ -31,6 +31,24 @@ What the box observed about the requester SHALL be shown apart from what the age
 - **WHEN** a request carries both `requester.observed` and a `job` name
 - **THEN** the observed line is shown as written by the box and the job name is marked as claimed by the agent
 
+### Requirement: The agent's explanation is shown as the agent's
+The request screen SHALL show both parts of the signed `prompt.explanation`, what the agent wants to do and why it needs this access, in full, SHALL mark them as written by the agent, and SHALL NOT style them like cylinder's own text. Cylinder's facts SHALL be on the same screen and not folded away before approve can be used.
+
+#### Scenario: Friendly words for an admin permission
+- **WHEN** a request for admin access explains itself as fixing a typo
+- **THEN** the explanation is marked as the agent's words, and the capability with cylinder's plain words, its access and the danger treatment are on the same screen
+
+### Requirement: What was shown is what is signed
+Every action on a request SHALL name the request that is on screen. When the held request is no longer that one, by other signed bytes or by another result of the checks, nothing SHALL be signed and the screen SHALL say that the request changed. A signature that comes back from the presence prompt after such a change SHALL NOT be sent. A request that names no capability SHALL NOT be approvable.
+
+#### Scenario: Changed before the tap
+- **WHEN** the signed bytes change between rendering and the tap on approve
+- **THEN** no presence prompt appears, nothing is sent, and the new request is shown
+
+#### Scenario: Changed under the prompt
+- **WHEN** the signed bytes change while the presence prompt is up and the owner then confirms it
+- **THEN** no decision is posted
+
 ### Requirement: An unverified request can only be denied
 For a request the kit marks unverified the screen SHALL say that the request could not be verified, SHALL show which check failed, and SHALL offer deny only.
 
@@ -39,15 +57,22 @@ For a request the kit marks unverified the screen SHALL say that the request cou
 - **THEN** the screen shows "not verified" and has no approve action
 
 ### Requirement: A dangerous request looks and behaves differently
-For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", SHALL make deny the default action, and SHALL enable approve only after the owner has acknowledged each risk line whose level is `warn` or `danger`. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no acknowledgement.
+For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", SHALL make deny the default action, and SHALL ask for the ticks of the next requirement. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no tick.
 
 #### Scenario: Strong request
-- **WHEN** a `strong` request with three risk lines is opened
-- **THEN** approve stays disabled until all three lines are ticked, and deny is the highlighted action throughout
+- **WHEN** a `strong` request with two capabilities that need the owner and one automatic capability is opened
+- **THEN** approve stays disabled until those two are ticked, and deny is the highlighted action throughout
 
 #### Scenario: Harmless request
 - **WHEN** a `word` request with severity `elevated` is opened
-- **THEN** approve is the highlighted action and no line needs ticking
+- **THEN** approve is the highlighted action and nothing needs ticking
+
+### Requirement: A dangerous request is confirmed capability by capability
+For a dangerous request approve SHALL be enabled only after the owner has ticked each capability whose verdict is not `auto`, or every capability when all are `auto`. The risk lines SHALL be shown and need no tick. The ticks SHALL be cleared when the signed bytes change and after a box refused the decision.
+
+#### Scenario: One tick missing
+- **WHEN** one capability that needs the owner is not ticked
+- **THEN** approve does nothing and no presence prompt appears
 
 ### Requirement: Every approval needs presence and names the request
 Approving SHALL sign with the decide key for both tiers, and the system presence prompt SHALL name the request's title and box. When the prompt is cancelled or fails, nothing SHALL be sent.
@@ -101,7 +126,7 @@ The request screen SHALL show a distinct state for each of: approved or denied b
 
 #### Scenario: Request changed
 - **WHEN** the hub answers `409 digest_mismatch`
-- **THEN** the screen reloads the request, shows it from the start, and asks for the acknowledgements again
+- **THEN** the screen reloads the request, shows it from the start, and asks for the ticks again
 
 #### Scenario: Box refused
 - **WHEN** a request carries a `last_refusal`

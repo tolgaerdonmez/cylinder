@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status:** the package works against the hub, without screens. `ApproverUI` and the apps are still placeholders.
+**Status:** the package works against the hub, without screens. `ApproverUI` and the two apps are still placeholders; the widget and the notification extension are written.
 
 ## Test
 
@@ -110,7 +110,8 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 - **Notifications**: the app implements `NotificationDelivery`; the core decides what is posted and removed, each once. Requests that fail a check share one notification.
 - **Background refresh**: in the `BGAppRefreshTask`, ask for the next one after `BackgroundRefresh.earliest` and call `refreshInBackground()`. `backgroundWait()` is the call for the long-poll experiment.
 - **Push**: pass a `PushConfiguration` only in a build with the entitlement. When `push.isOffered` turns true, ask the system for a token and call `setToken`. The extension calls `PushText.rewrite`, and keeps the generic text on `nil`.
-- **Widget**: `WidgetSnapshot.fetch` or `.load`, then `WidgetEntryModel.timeline`.
+- **Set up** from the Info.plist with `AppIdentity(info: Bundle.main.infoDictionary)`: the key store's names and `cacheDirectory()`, the same for the iPhone app, its widget and its extension.
+- **Widget**: it reads what the app writes. Reload its timelines (kind `pending`) when `badge` or `pending.state` changes.
 - **Mac only**: `DeviceAdmins.live()` runs `cy device pair` and `cy device remove`. `phoneAccess` says when phones cannot reach this Mac. The Mac keeps the address it paired with first and tries the roster's after it.
 - **On disk** are three files for display: the last lists, the widget's counts, which notifications were posted. A request read from there is checked like any other.
 
@@ -146,10 +147,33 @@ It listens on 127.0.0.1 only. For an app that reaches it under another address, 
 - **Software keys with presence `none` never decide `strong`**, here as on a real box. Declare `biometry` in a test that approves one.
 - Its keys are new on every start: pair again after a restart.
 
+## Against the real cy and cy-hub
+
+```sh
+apps/scripts/real-hub.sh                 # builds both from this checkout
+apps/scripts/real-hub.sh --bin <folder>  # uses the ones in a folder
+```
+
+`ApproverCore` pairs through `cy device pair --json`, approves, denies, ends a grant and is removed again. Everything is in a temporary folder with a made-up owner passphrase and software keys: no Touch ID, no Keychain, nothing of your own cylinder. Not part of `test.sh` or CI.
+
+## Before and after push
+
+| | Without push (today) | With push |
+|---|---|---|
+| App open | At once, by the event stream | The same |
+| App in the background or closed | Background refresh: one notification per new request, when iOS allows it, often after 15 minutes to hours. Never after a force-quit | At once |
+| Widget | Count, nearest end and "as of" time; it asks the hub itself about every 30 minutes | The same |
+| Mac app | At once while it runs | The same |
+
+To switch push on later: set `APPROVER_PUSH = YES` in the local signing file (needs a paid team), run `gen.sh`, and have a hub that reports `features.push`. The build then contains `ApproverNotificationService`, which fetches and checks a request before it changes the push's text. Until the hub offers push, the app makes no push call and asks for nothing.
+
+The widget and the extension read their keys through the shared keychain group. A debug or unsigned build has none, so there the widget only shows the app's last file, or "Not paired".
+
 ## Shared files
 
 `CylinderApproverKit/Package.swift`, every `API.swift`, `project.yml`, `project.push.yml`, `Config/` and `scripts/lib.sh` have one owner, the scaffold step of the plan.
 Ask for a change instead of editing them: other work compiles against them at the same time.
+`scripts/check-appearance.sh` keeps custom glass, bar backgrounds and code for older systems out of the sources; `Config/glass-allowlist.txt` names the exceptions, none so far.
 A new check is a new `scripts/check-<name>.sh` with a `--self-test` that proves it can fail; `test.sh` picks it up.
 
 ## Signing

@@ -111,3 +111,21 @@ extension CoreTests {
         }
     }
 }
+
+extension CoreTests {
+    @Suite struct AppIdentityTests {
+        @Test func fromTheInfoPlist() throws {
+            let info: [String: Any] = [
+                "ApproverKeychainService": "dev.example.approver", "ApproverKeychainGroup": "dev.example.approver",
+                "ApproverAppGroup": "group.dev.example.approver",
+            ]
+            let identity = try #require(AppIdentity(info: info))
+            #expect(identity.keyStore.service == "dev.example.approver" && identity.appGroup != nil)
+            #expect(identity.cacheDirectory().lastPathComponent == "dev.example.approver")
+            // A debug build of the widget has no keys, so it reads the app's file.
+            #expect(identity.readingConfiguration()?.keyStore.kind == .software)
+            #expect(AppIdentity(info: nil) == nil)
+            #expect(AppIdentity(info: ["ApproverKeychainService": "", "ApproverKeychainGroup": "x"]) == nil)
+        }
+    }
+}
