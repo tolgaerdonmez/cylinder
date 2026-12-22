@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{is_id, is_one_line};
+use crate::keys::{is_id, is_plain_line};
 use crate::{Body, Domain, Refusal};
 
 /// The `device` of a decision signed by the owner key.
@@ -75,7 +75,7 @@ impl Body for Decision {
             return Err(Refusal::malformed("`request` is not a request id"));
         }
         if let Some(note) = &self.note
-            && (note.chars().count() > MAX_NOTE_CHARS || !is_one_line(note))
+            && (note.chars().count() > MAX_NOTE_CHARS || !is_plain_line(note))
         {
             return Err(Refusal::malformed(
                 "`note` is longer than 200 characters or not one line",

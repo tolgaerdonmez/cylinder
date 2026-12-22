@@ -194,7 +194,7 @@ fn word_request() -> Request {
     capability.labels = vec![];
     capability.severity = Severity::Elevated;
     r.prompt.risk.truncate(1);
-    r.prompt.explanation.what = "Größe prüfen und \"push\" – 修正 🚀".into();
+    r.prompt.explanation.what = "Größe prüfen und \"push\" – 修正 שלום 🚀".into();
     r
 }
 
@@ -884,6 +884,9 @@ fn negative_decisions(n: &mut Negative) {
     case("note_with_two_lines", "malformed", decide, &approve, &|b| {
         b["note"] = "ok\nrisk: none".into();
     });
+    case("note_bidi_control", "malformed", decide, &approve, &|b| {
+        b["note"] = "ok\u{202e}ko".into();
+    });
     case("missing_field", "malformed", decide, &approve, &|b| {
         b.as_object_mut().unwrap().remove("request_digest");
     });
@@ -1032,6 +1035,11 @@ fn negative_requests(n: &mut Negative) {
         ("explanation_what_too_long", "what", "w".repeat(161)),
         ("explanation_why_too_long", "why", "w".repeat(401)),
         (
+            "explanation_what_bidi_control",
+            "what",
+            "Read \u{202e}etirw\u{202c} acme/lib".to_owned(),
+        ),
+        (
             "explanation_why_two_lines",
             "why",
             "a\nrisk: none".to_owned(),
@@ -1041,6 +1049,17 @@ fn negative_requests(n: &mut Negative) {
             b["prompt"]["explanation"][part] = text.clone().into();
         });
     }
+    for (name, part) in [
+        ("job_bidi_control", "job"),
+        ("harness_bidi_control", "harness"),
+    ] {
+        case(name, "malformed", devbox, &|b| {
+            b["requester"][part] = "a\u{2067}b".into();
+        });
+    }
+    case("title_bidi_control", "malformed", devbox, &|b| {
+        b["title"] = "a\u{200f}b".into();
+    });
     case("capability_without_text", "malformed", devbox, &|b| {
         b["prompt"]["capabilities"][0]
             .as_object_mut()
@@ -1102,6 +1121,12 @@ fn negative_rosters(n: &mut Negative) {
     });
     case("device_id_of_another_key", "malformed", "owner", &|b| {
         b["devices"][0]["id"] = "dv_0000000000000000".into();
+    });
+    case("device_name_bidi_control", "malformed", "owner", &|b| {
+        b["devices"][0]["name"] = "a\u{61c}b".into();
+    });
+    case("box_name_bidi_control", "malformed", "owner", &|b| {
+        b["boxes"][0]["name"] = "a\u{2069}b".into();
     });
     case("two_devices_with_one_name", "malformed", "owner", &|b| {
         b["devices"][1]["name"] = "phone".into();
@@ -1166,6 +1191,10 @@ fn negative_claims() -> Vec<Value> {
     let good = || serde_json::to_value(claim(Platform::Ios, Presence::Biometry, true)).unwrap();
     let mut renamed = good();
     renamed["name"] = "another phone".into();
+    let mut bidi_name = good();
+    bidi_name["name"] = "phone\u{202e}enohp".into();
+    let mut bidi_model = good();
+    bidi_model["model"] = "a\u{2066}b".into();
     let mut other_kem = good();
     other_kem["kem_key"] = "".into();
     let mut swapped = good();
@@ -1173,6 +1202,8 @@ fn negative_claims() -> Vec<Value> {
     let no_presence = serde_json::to_value(claim(Platform::Macos, Presence::None, true)).unwrap();
     [
         ("name_changed", "mac", renamed),
+        ("name_bidi_control", "malformed", bidi_name),
+        ("model_bidi_control", "malformed", bidi_model),
         ("kem_key_removed", "mac", other_kem),
         ("decide_key_not_proven", "signature", swapped),
         ("mac_without_presence", "presence", no_presence),

@@ -16,7 +16,7 @@ The caller still has to refuse a nonce it has seen, remember handled command ids
 - Decisions, commands and pairing calls with an unknown field are refused. Requests, rosters, claims and sync bodies ignore unknown fields.
 - A repeated known field, a value of the wrong JSON type, a float where an integer belongs, and padded base64 are refused.
 - An optional field that is `null` counts as absent (in a decision: `note`, `constraints`, `max_ttl_ms`).
-- "One line" means no control character (tab included) and no U+2028 or U+2029. Lengths count Unicode scalar values (Swift: `unicodeScalars.count`). "Blank" means only white space, control or zero-width characters.
+- "One line" means no control character (tab included), no U+2028 or U+2029, and no bidirectional control character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). It holds for `title`, `job`, `harness`, `explanation`, `note`, capability `text`, device and box names, and a claim's `name` and `model`. Right-to-left letters are fine. Lengths count Unicode scalar values (Swift: `unicodeScalars.count`). "Blank" means only white space, control or zero-width characters.
 - Beyond single fields, a roster is refused when a name or a signing key appears twice, when a decide key is also an auth key, or when a device id does not belong to its auth key.
 
 ## Test vectors

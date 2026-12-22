@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 
-use crate::keys::{is_hex, is_id, is_one_line, sha256};
+use crate::keys::{is_hex, is_id, is_plain_line, sha256};
 use crate::sync::MAX_WAIT_SECONDS;
 use crate::{
     Body, Domain, JsonText, Platform, Presence, PublicKey, Refusal, Signer, b64_decode, b64_encode,
@@ -160,8 +160,8 @@ pub struct NewDevice {
     pub presence: Presence,
 }
 
-/// A device's claim on an offer. `model` is not covered by the MAC or the signatures: it is
-/// for display only.
+/// A device's claim on an offer. `model` is not covered by the MAC or the signatures: show
+/// it as information, never in the prompt that confirms the device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
     /// The version, 1.
@@ -352,10 +352,11 @@ impl Claim {
             Err(Refusal::malformed("not a pairing id"))
         } else if self.name.trim().is_empty()
             || self.name.chars().count() > MAX_NAME_CHARS
-            || !is_one_line(&self.name)
+            || !is_plain_line(&self.name)
+            || !self.model.as_deref().is_none_or(is_plain_line)
         {
             Err(Refusal::malformed(
-                "`name` is empty, longer than 40 characters or not one line",
+                "`name` is empty or longer than 40 characters, or `name` or `model` is not one plain line",
             ))
         } else if !self.auth_key.is_p256()
             || !self.decide_key.is_p256()
