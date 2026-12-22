@@ -62,10 +62,13 @@ final class KeyLookWindow: NSWindow {
 @main
 struct Gallery {
     /// `-out <file.png>` takes a picture and ends; `-dark YES`; `-window YES` shows the window instead
-    /// of the panel.
+    /// of the panel, `-size 780x480` its size.
     @MainActor static func main() {
         let options = UserDefaults.standard
         let isDark = options.bool(forKey: "dark")
+        // `780x480` is the smallest window.
+        let sides = (options.string(forKey: "size") ?? "900x640").split(separator: "x").compactMap { Double($0) }
+        let size = sides.count == 2 ? CGSize(width: sides[0], height: sides[1]) : CGSize(width: 900, height: 640)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         Task {
@@ -76,7 +79,6 @@ struct Gallery {
             let view = Group {
                 if options.bool(forKey: "window") {
                     WindowView(session: shot.session, navigation: shot.navigation, admin: FixtureDeviceAdmin(Content.fixtures))
-                        .frame(width: 900, height: 640)
                 } else {
                     Desk(shot: shot)
                 }
@@ -86,15 +88,28 @@ struct Gallery {
             .preferredColorScheme(isDark ? .dark : .light)
 
             let host = NSHostingController(rootView: view)
+            // As in the app: the pages give the window its title and its toolbar.
+            let isWindow = options.bool(forKey: "window")
+            if isWindow {
+                host.sceneBridgingOptions = .all
+                host.sizingOptions = .minSize
+            }
             let window = KeyLookWindow(contentViewController: host)
-            window.styleMask = options.bool(forKey: "window") ? [.titled, .fullSizeContentView, .closable, .resizable] : [.borderless]
+            window.styleMask = isWindow ? [.titled, .fullSizeContentView, .closable, .resizable] : [.borderless]
             window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-            window.title = shot.navigation.place.title
+            if isWindow { window.setContentSize(size) }
             window.isReleasedWhenClosed = false
             // Off every screen for a picture: nothing appears in front of whoever works at the Mac.
             let isPicture = options.string(forKey: "out") != nil
             window.setFrameOrigin(isPicture ? NSPoint(x: -20_000, y: -20_000) : NSPoint(x: 80, y: 80))
+            // A page that is opened later, as with a click on its row.
+            let path = shot.navigation[path: shot.navigation.place]
+            if isWindow { shot.navigation[path: shot.navigation.place] = [] }
             window.orderFrontRegardless()
+            if isWindow {
+                try? await Task.sleep(for: .seconds(0.5))
+                shot.navigation[path: shot.navigation.place] = path
+            }
             guard let out = options.string(forKey: "out") else { return }
             try? await Task.sleep(for: .seconds(1.5))
             guard !NSScreen.screens.contains(where: { $0.frame.intersects(window.frame) }) else {
@@ -108,6 +123,7 @@ struct Gallery {
                 exit(1)
             }
             try? png.write(to: URL(fileURLWithPath: out))
+            if isWindow { print("“\(window.title)”, \(Int(window.frame.width))x\(Int(window.frame.height)), at least \(window.contentMinSize)") }
             exit(0)
         }
         app.run()

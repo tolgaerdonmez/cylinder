@@ -55,16 +55,26 @@ struct ScopeSection: View {
         } else if typeSize.isAccessibilitySize || offer.choices.count == 1 {
             // The system's pickers cut the words when they are very large, and with a single choice
             // they would look as if it were taken.
+            rows(pick)
+        } else {
+            // In a narrow window the segments would push the page out of it.
+            ViewThatFits(in: .horizontal) {
+                Picker("Allow this for", selection: Binding { scope } set: { if let new = $0 { pick(new) } }) {
+                    ForEach(offer.choices, id: \.self) { Text(Wording.scope($0)).tag(GrantScope?.some($0)) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                rows(pick)
+            }
+        }
+    }
+
+    private func rows(_ pick: @escaping (GrantScope) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
             if scope == nil {
                 Text("Pick this to approve:").font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(offer.choices, id: \.self) { choice in row(choice, pick) }
-        } else {
-            Picker("Allow this for", selection: Binding { scope } set: { if let new = $0 { pick(new) } }) {
-                ForEach(offer.choices, id: \.self) { Text(Wording.scope($0)).tag(GrantScope?.some($0)) }
-            }
-            .pickerStyle(.segmented).labelsHidden()
         }
     }
 

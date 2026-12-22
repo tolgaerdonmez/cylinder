@@ -22,11 +22,19 @@ public struct MenuBarLabel: View {
             if state.pending > 0 { Text(verbatim: "\(state.pending)") }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            state.pending == 0
-                ? "Cylinder Approver, nothing waits"
-                : "Cylinder Approver, \(Wording.count(state.pending, "request")) waiting"
-                    + (state.hasDangerous ? ", one of them strong" : ""))
+        .accessibilityLabel(Self.spoken(state))
+    }
+
+    /// What VoiceOver says. A menu bar item hides the text of its content, so its button needs it too.
+    public static func spoken(_ state: MenuBarState) -> String {
+        let waiting =
+            switch (state.pending, state.hasDangerous) {
+            case (0, _): "nothing waits"
+            case (1, true): "1 strong request waiting"
+            case (let count, true): "\(count) requests waiting, at least one of them strong"
+            case (let count, false): "\(Wording.count(count, "request")) waiting"
+            }
+        return "Cylinder Approver, \(waiting)"
     }
 }
 

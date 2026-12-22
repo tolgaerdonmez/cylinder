@@ -127,7 +127,7 @@ Every screen of both apps. An app makes the session and one `ApproverNavigation`
 | App | View |
 |---|---|
 | iPhone | `PhoneView(session:navigation:deviceName:scanner:)`, the whole app. `scanner` gets a `found` closure and returns a view with the camera; leave it out for pasting only |
-| Mac, menu bar | `MenuBarLabel(session.menuBar)` as the label, `PanelView(session:navigation:isOpen:maxHeight:openWindow:openSettings:quit:)` as the content. It sets its own width: 370, or 720 with a request open |
+| Mac, menu bar | `MenuBarLabel(session.menuBar)` as the label (`MenuBarLabel.spoken(_:)` is its text for VoiceOver, for the button of a status item), `PanelView(session:navigation:isOpen:maxHeight:openWindow:openSettings:quit:)` as the content. It sets its own width: 370, or 720 with a request open |
 | Mac, window | `WindowView(session:navigation:admin:)`, with one `DeviceAdmins.live()` that the app keeps |
 | Mac, Settings scene | `SettingsView(session:) { … }`, with the app's own rows inside |
 

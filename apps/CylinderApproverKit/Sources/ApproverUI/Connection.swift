@@ -89,12 +89,7 @@ struct AttentionBanners: View {
             Divider()
         }
         if case .unreachable(let problem) = session.phoneAccess {
-            Live { now in
-                Banner(
-                    Message(
-                        look: .caution, symbol: "iphone.slash", title: "Your phone cannot reach this Mac",
-                        lines: ["The hub runs, but not through Tailscale. \(Wording.problem(problem, now: now).title)."]))
-            }
+            Live { now in Banner(Wording.phoneCannotReach(problem, now: now)) }
             Divider()
         }
     }
