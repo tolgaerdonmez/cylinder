@@ -1060,6 +1060,26 @@ fn negative_requests(n: &mut Negative) {
     case("title_bidi_control", "malformed", devbox, &|b| {
         b["title"] = "a\u{200f}b".into();
     });
+    case("risk_line_bidi_control", "malformed", devbox, &|b| {
+        b["prompt"]["risk"][0]["text"] = "write access: \u{202e}bil/emca".into();
+    });
+    case("capability_bidi_control", "malformed", devbox, &|b| {
+        b["prompt"]["capabilities"][0]["capability"] = "github:acme/\u{2066}lib".into();
+    });
+    case("label_with_a_line_break", "malformed", devbox, &|b| {
+        b["prompt"]["capabilities"][0]["labels"][0] = "a\nb".into();
+    });
+    case("unknown_field_bidi_control", "malformed", devbox, &|b| {
+        b["later"] = json!({ "deep": ["a\u{202e}b"] });
+    });
+    case(
+        "unknown_field_name_bidi_control",
+        "malformed",
+        devbox,
+        &|b| {
+            b["prompt"]["la\u{200f}ter"] = 1.into();
+        },
+    );
     case("capability_without_text", "malformed", devbox, &|b| {
         b["prompt"]["capabilities"][0]
             .as_object_mut()

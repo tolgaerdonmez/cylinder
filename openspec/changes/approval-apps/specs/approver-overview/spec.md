@@ -1,0 +1,87 @@
+# Spec Delta
+
+## Purpose
+
+What the apps show when nothing waits for the owner, which is nearly always: what is shown first, activity without noise, active grants and ending them, boxes and approver devices.
+
+## ADDED Requirements
+
+### Requirement: "Now" is shown first
+Each app SHALL open on one view, "Now", that shows in this order: the requests that need the owner, the active grants that were approved by a person, and one line summarising today. With nothing pending it SHALL say so in one row with the time the owner was last asked. An app opened normally SHALL NOT open a request by itself; an app opened by `cylinder-approver://request/<id>` SHALL open that request.
+
+#### Scenario: Quiet day
+- **WHEN** no request is pending
+- **THEN** Now shows "Nothing needs you", the running grants and today's line, and no empty list
+
+#### Scenario: Opened from a link
+- **WHEN** the app is opened by `cylinder-approver://request/ar_1`
+- **THEN** the request screen for `ar_1` is shown, with its actions inactive for the first second
+
+#### Scenario: One request pending
+- **WHEN** the app is opened normally and exactly one request is pending
+- **THEN** Now is shown with that request in its list, not the request screen
+
+### Requirement: Activity folds routine events
+The activity view SHALL by default show each `attention` and `notable` event on its own line and `routine` events only as the hub's rollups, one line per box and hour, each of which opens to its events. It SHALL offer the filters "Asked you" (`attention`) and "Everything" (`routine`), a box filter, and a header with the counts of the hub's daily statistics.
+
+#### Scenario: Two hundred automatic grants
+- **WHEN** a box made 200 automatic grants in one hour and the owner approved one request
+- **THEN** the default view shows two lines for that hour: the approval and one rollup
+
+#### Scenario: Open a rollup
+- **WHEN** the owner opens a rollup
+- **THEN** the events behind it are listed for that box and hour
+
+### Requirement: Lists are shown as reports
+The activity and grant views SHALL state that their content is reported by the hub and not signed by the boxes, and no decision screen SHALL take content from them.
+
+#### Scenario: Report note
+- **WHEN** the activity or grants view is shown
+- **THEN** a note names the hub as the source and says the list is not signed
+
+### Requirement: Active grants are grouped by how they were approved
+The grants view SHALL list `strong` grants, then `word` grants, each with job, box, who approved it, idle expiry and hard expiry, and SHALL fold `auto` grants into one line per profile that opens to the list.
+
+#### Scenario: Thirty-one read-only grants
+- **WHEN** 31 automatic grants of one profile are active
+- **THEN** they appear as one line with the count
+
+### Requirement: The owner can end a grant
+Ending a grant SHALL ask for confirmation naming the grant and the number of grants made from it, SHALL sign a `grant.end` command with the auth key, and SHALL show the command's state: ended, already ended, waiting for the box with the time it last checked in, refused with the reason, or expired.
+
+#### Scenario: Remote box not yet reached
+- **WHEN** the hub answers `queued`
+- **THEN** the grant shows "ending when <box> checks in" until a command event reports the result
+
+#### Scenario: Refused
+- **WHEN** the command's state is `refused`
+- **THEN** the grant stays listed as active and the reason is shown
+
+### Requirement: Boxes and approver devices are visible
+The apps SHALL list each box with its kind, whether it is enforced or advisory, its key fingerprint, when it was last seen, whether it is fresh, and its pending and active counts; and each approver device with its platform, presence, tiers, when it was added and its last decision, marking the device itself. Removing another device SHALL be offered only in the Mac app, which runs `cy device remove`; the iPhone app SHALL say where it is done.
+
+#### Scenario: Stale box
+- **WHEN** a box has not talked to the hub for three days
+- **THEN** it is listed as not fresh with its last-seen time
+
+#### Scenario: Remove a device from the phone
+- **WHEN** the owner opens another device on the iPhone
+- **THEN** the screen has no remove action and names the Mac app's Devices view
+
+### Requirement: The menu bar item shows only what needs the owner
+The Mac app's menu bar item SHALL show its symbol alone when nothing is pending, the pending count when something is, and a distinct mark when a dangerous request is pending. Nothing else SHALL change it.
+
+#### Scenario: Automatic grants
+- **WHEN** 50 automatic grants happen and nothing is pending
+- **THEN** the menu bar item does not change
+
+### Requirement: Notifications and the badge are only for what needs the owner
+The apps SHALL post a notification once for each new pending request this device may decide and once for each approver-device change, and for nothing else. Notification text SHALL contain no capability, repository or requester text unless the owner turned details on. The badge SHALL equal the number of pending requests this device may decide.
+
+#### Scenario: New request, details off
+- **WHEN** a `strong` request becomes pending
+- **THEN** one notification says that a strong request is waiting and names the box only
+
+#### Scenario: Request decided elsewhere
+- **WHEN** a notified request is decided on another device
+- **THEN** its notification is removed and the badge drops
