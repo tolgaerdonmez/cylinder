@@ -39,11 +39,15 @@ Each capability in a request's prompt SHALL carry `access` (`read`, `write` or `
 - **THEN** that capability and the prompt have `severity: "high"` and the admin risk line has `level: "danger"`
 
 ### Requirement: Risk lines carry a level and agent text stays apart
-Each risk line SHALL carry a `level`: `danger` for admin access and for denied capabilities, `warn` for write access, labels and project policy warnings, `info` otherwise. The requester's reason SHALL appear only as `prompt.requester_says`, flattened to one quoted line of at most 200 characters.
+Each risk line SHALL carry a `level`: `danger` for admin access and for denied capabilities, `warn` for write access, labels and project policy warnings, `info` otherwise. The requester's explanation SHALL appear only as `prompt.explanation` with `what` (at most 160 characters) and `why` (at most 400), each flattened to one line of plain text. Each capability SHALL carry a `text` in plain words written by cylinder, or the capability string when it has none.
 
 #### Scenario: Agent text cannot forge a risk line
-- **WHEN** a requester's reason contains line breaks and the text `risk: none`
-- **THEN** it appears on one quoted line in `requester_says` and the `risk` and `capabilities` fields are unchanged
+- **WHEN** a requester's `why` contains line breaks and the text `risk: none`
+- **THEN** it appears on one line in `explanation.why` and the `risk` and `capabilities` fields are unchanged
+
+#### Scenario: A capability in plain words
+- **WHEN** a request contains `github:acme/lib#contents=write` and a capability of a plugin without words
+- **THEN** the first has a `text` that names the access and the repository, and the second has its capability string as `text`
 
 ### Requirement: A decision must come from a roster device with the right key and tier
 A box SHALL accept a device decision only if its signature (domain `cylinder-approval-decision/1`, either form of the P-256 `s` value) verifies under a key of a device on the box's current roster, for `approve` that key is the device's decide key, and the device's `tiers` include the request's tier. A device with `presence: "none"` SHALL never be accepted for `strong`.

@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.2, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.3, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -31,7 +31,7 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 3. **Compute `request_digest` yourself** from the bytes you rendered (4.2). Never copy a digest from the hub.
 4. **`approve` is signed with the decide key** (Face ID or Touch ID for every signature). `deny`, commands and API calls are signed with the auth key (no prompt).
 5. **Keys never leave the device.** Both are created in the Secure Enclave. (Tests use plain P-256 keys; the protocol cannot tell and does not need to.)
-6. Text that comes from an agent (`prompt.requester_says`, `requester.job`, `requester.harness`) is untrusted: one line, plain text, no links, no markdown, never above cylinder's own lines.
+6. Text that comes from an agent (`prompt.explanation`, `requester.job`, `requester.harness`) is untrusted: plain text, no links, no markdown. The explanation may stand first, because it is what the owner reads to understand the request, but it is always marked as the agent's words, and cylinder's own facts (capabilities and risk) are on the same screen, not folded away, before approve can be pressed. Never style agent text like cylinder's text.
 7. Unknown fields in a request body: ignore them for layout, but keep them visible in the raw JSON view. Unknown `kind` or `v`: show "update the app to decide this", deny only.
 8. Show a box whose roster entry has `"enforced": false` as advisory (see section 8).
 9. Show `requester.observed` (written by the box) apart from `requester.job` and `requester.harness` (claimed by the agent).
@@ -93,13 +93,14 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
     "severity": "high",
     "capabilities": [
       { "capability": "github:acme/lib#contents=write", "verdict": "strong", "labels": ["release"],
-        "access": "write", "severity": "high" }
+        "access": "write", "severity": "high", "text": "Change code in acme/lib" }
     ],
     "risk": [
       { "level": "warn", "text": "write access: github:acme/lib#contents=write" },
       { "level": "warn", "text": "labelled release: github:acme/lib#contents=write" }
     ],
-    "requester_says": "\"need to push the fix for the parser\""
+    "explanation": { "what": "Push the parser fix to a branch in acme/lib and open a pull request",
+                     "why": "The release build fails on empty input. The fix belongs in acme/lib, and this job can only write to acme/app." }
   },
   "created_at": 1797175000000,
   "expires_at": 1797178600000,
@@ -116,8 +117,10 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
   - `capabilities[].access`: `read`, `write` or `admin`.
   - `capabilities[].severity` and `prompt.severity`: `normal`, `elevated` or `high`. `high` = admin access, or the owner's policy marks this capability `strong`. `elevated` = write access, or `word`. `prompt.severity` is the highest of the capabilities.
   - `risk[].level`: `info`, `warn` or `danger`. `labels` are the owner's own words (free text): show them, do not interpret them.
-- `title`, `risk` and `severity` are written by cylinder. `requester.job`, `requester.harness` and `prompt.requester_says` come from the agent. `requester_says` is one quoted line of at most 200 characters, or `null`.
-- **Display order (fixed):** box and requester; tier; each capability with verdict, access and labels; risk lines; lifetime and mode; time left; `requester says:` last. One tap further: raw JSON, digest, box key fingerprint.
+  - `capabilities[].text`: the capability in plain words, written by cylinder ("Change code in acme/lib"). For a capability cylinder has no words for, it is the capability string itself. Show `text` first and the exact `capability` with it or one tap away.
+- `title`, `text`, `risk` and `severity` are written by cylinder. `requester.job`, `requester.harness` and `prompt.explanation` come from the agent.
+- **`prompt.explanation` is always present.** `what` (at most 160 characters) says what the agent wants to do; `why` (at most 400) says why it needs this access. Each is one line of plain text: line breaks and control characters become spaces. A grant that needs the owner is refused without both (`grant.explanation_missing`), so a request never reaches a device unexplained.
+- **Always on the decision screen:** box and requester; tier; the explanation, marked as the agent's; each capability with text, verdict, access and labels; risk lines; lifetime and mode; time left. The order is the app's choice within rule 6. One tap further: raw JSON, digest, box key fingerprint. A terminal prompt keeps the explanation last.
 
 ### 4.2 Decision (made by a device)
 
@@ -416,7 +419,7 @@ Counts of grants decided that day (hub's local date), per box.
 ```json
 { "grants": [ {
     "box": "devbox", "id": "g_91ab", "seq": 10231, "state": "active", "tier": "strong",
-    "title": "github-worker on acme/lib", "summary": "grant for `fix-123` on box `devbox` (user mode): …",
+    "title": "github-worker on acme/lib", "explanation": { "what": "…", "why": "…" }, "summary": "grant for `fix-123` on box `devbox` (user mode): …",
     "job": "fix-123", "profile": "github-worker", "repos": ["acme/lib"], "mode": "user", "harness": "claude-code",
     "requester": "job", "parent_grant": "g_7c1e", "children": [],
     "decided_by": "device", "device": "dv_3f9c21aa07be4d10",
@@ -429,6 +432,7 @@ Counts of grants decided that day (hub's local date), per box.
 ```
 
 - Default `state=active`. Sorted `strong`, `word`, `auto`, then newest first.
+- `explanation`: the same object as in a request (4.1), or `null`: an automatic grant may carry one but does not have to.
 - `state`: `pending`, `approved`, `active`, `ended`, `expired`, `denied`, `failed`.
 - `ending: true`: a `grant.end` command waits for its box. `reported_at`: when the box last told the hub about this grant.
 
@@ -609,3 +613,8 @@ Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed 
   - `cy device pair --json` and `cy device remove --json` line formats (5.3).
   - `cy device pair --allow-no-presence` for a macOS device with `presence: "none"` (4.4).
   - The base URL is opaque; setup picks the Tailscale Serve port.
+- 2026-12-22, 1.3: the owner wants every request explained by the agent (what and why).
+  - `prompt.requester_says` is replaced by `prompt.explanation` with `what` and `why`, required (4.1). Nothing had shipped with the old field.
+  - Added `capabilities[].text`, the capability in plain words (4.1).
+  - Rule 6 and the display rule: the explanation may stand first, marked as the agent's; cylinder's facts stay on the same screen.
+  - Grants carry `explanation` or `null` (5.3).

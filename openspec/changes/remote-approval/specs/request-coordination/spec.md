@@ -67,18 +67,26 @@ An approved grant that is not issued within `[grants] approved_ttl` (default one
 - **WHEN** a grant was approved two hours ago and never resumed
 - **THEN** `cy grant resume` fails with `grant.expired` and the grant shows as `expired`
 
-### Requirement: A request can carry a reason
-`cy grant … --reason <text>` SHALL store the requester's reason with the grant, flattened to one quoted line of at most 200 characters, show it last in every prompt as `requester says:`, and include it in the request and in the `grant.pending` audit record.
+### Requirement: A request that needs the owner is explained
+`cy grant … --what <text> --why <text>` SHALL store the requester's explanation with the grant, each part flattened to one line, and include it in the request and in the `grant.pending` audit record. In a terminal prompt it SHALL come last, quoted, as `requester says:`. A grant decided `word` or `strong` SHALL be refused with `grant.explanation_missing` and create nothing when either part is missing or blank; the error SHALL name both flags and say what a good explanation holds. A grant decided `auto` MAY carry an explanation and needs none. Text over the limit SHALL be refused, not cut.
 
-#### Scenario: A reason in the prompt
-- **WHEN** a grant is requested with `--reason "need to push the fix"`
-- **THEN** the stored prompt ends with `requester says: "need to push the fix"`
+#### Scenario: An explained request
+- **WHEN** a `strong` grant is requested with `--what "Push the parser fix" --why "The release build fails"`
+- **THEN** the stored prompt has both and the terminal prompt ends with them, quoted
+
+#### Scenario: A request without an explanation
+- **WHEN** a grant that is decided `word` is requested without `--why`
+- **THEN** it fails with `grant.explanation_missing`, names `--what` and `--why`, and no grant is stored
+
+#### Scenario: An automatic grant needs none
+- **WHEN** a grant that is decided `auto` is requested without an explanation
+- **THEN** it is issued as before
 
 ### Requirement: A job can ask for a child grant
 A request made from inside a grant SHALL create a child grant: requester `job`, the parent grant recorded, decided by the job table and the owner's rules for jobs. It SHALL name an owner-defined profile and repositories, never raw capabilities.
 
 #### Scenario: A job asks for read access to another repository
-- **WHEN** a job requests `github-reader` on another repository with a reason
+- **WHEN** a job requests `github-reader` on another repository with an explanation
 - **THEN** a child grant is `pending` with `needs: "word"`, its parent recorded, and its request names the job
 
 ### Requirement: Child requests are limited
@@ -119,8 +127,8 @@ On a box with `cy-priv`, a job SHALL be able to request a child grant, wait for 
 - **THEN** it is refused with `priv.role`
 
 ### Requirement: Agents ask through cy axi
-`cy axi request --profile <p> [--repo <r>]… --reason <text>` SHALL make a child request from inside a grant and print the grant id, what it needs, the deadline and, under `help`, the wait command. `cy axi grant <id> --wait` SHALL wait for it.
+`cy axi request --profile <p> [--repo <r>]… --what <text> --why <text>` SHALL make a child request from inside a grant and print the grant id, what it needs, the deadline and, under `help`, the wait command. `cy axi grant <id> --wait` SHALL wait for it.
 
 #### Scenario: An agent asks
-- **WHEN** an agent runs `cy axi request --profile github-reader --repo acme/lib --reason "read the parser"`
+- **WHEN** an agent runs `cy axi request --profile github-reader --repo acme/lib --what "Read the parser" --why "The bug is in its error path"`
 - **THEN** the output shows a pending request and the command to wait for it

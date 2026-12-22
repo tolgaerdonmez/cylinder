@@ -9,7 +9,7 @@ Checked on `main` at `f219e4b`.
 - There is no deny command and no way to wait. On a `cy-priv` box a job cannot request at all: `Op::Grant` is orchestrator-only (`src/privileged/server.rs`).
 - cylinder has no daemon. The owner's Mac reaches a box over SSH with requests signed by the owner key (`src/privileged/signed.rs`, `src/boxes.rs`); boxes pin that key.
 - On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory there (`SECURITY.md`). A separate design proposes moving the Mac's state behind `cy-priv` ("the Mac as a box"); the owner has not decided. This design must work with and without it.
-- The app side is planned in the change `approval-apps` against `contract.md` in this folder (version 1.2). That file is normative for field names, encodings, paths and error codes; this design explains why.
+- The app side is planned in the change `approval-apps` against `contract.md` in this folder (version 1.3). That file is normative for field names, encodings, paths and error codes; this design explains why.
 
 ## Goals / Non-Goals
 
@@ -153,6 +153,8 @@ Settled by the owner: a paired device may decide `word` and `strong`. The kernel
 ### D7: Coordination
 
 An agent's loop is: ask (exit 3, the result names the wait command), `cy grant wait` (exit 0 with the grant, 4 denied with the owner's note, 3 still pending after the timeout, or an error for expired or withdrawn), optionally give up with `cy grant end`. The owner or orchestrator can `cy deny`. A decision may carry a note for the agent and may shorten the lifetime.
+
+The owner wants to understand every request, so the agent must explain it: what it wants to do and why it needs the access. A `word` or `strong` request without both is refused with an error the agent can act on; `auto` grants stay as they are. The explanation is the agent's claim, not a fact: cylinder adds its own plain words for each capability, and the apps keep the two apart.
 
 Expiry is swept by every command that lists, shows, waits, approves, syncs or maintains: pending past its deadline becomes `expired`; approved and not issued within `approved_ttl` (one hour) becomes `expired`. The hub also shows a request as expired by its own clock, so an app never shows a stale request even if the box is silent. This is the fix for the two `strong` requests that showed `pending` for weeks.
 

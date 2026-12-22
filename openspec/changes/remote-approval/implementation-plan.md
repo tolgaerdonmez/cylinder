@@ -1,6 +1,6 @@
 # Implementation Plan
 
-`contract.md` in this folder (version 1.2) is normative for every field name, encoding, path and error code. Where this plan and the contract differ, the contract wins and this plan is fixed.
+`contract.md` in this folder (version 1.3) is normative for every field name, encoding, path and error code. Where this plan and the contract differ, the contract wins and this plan is fixed.
 
 ## Technical Decisions
 
@@ -152,11 +152,11 @@ Each piece owns its files. **Do not edit a file another piece owns**; shared edi
 
 **Piece B: grant coordination** (root crate)
 
-- `src/grant/mod.rs` (modified): `sweep` (pending and approved expiry), reason, child limits, cap and cascade, `deny`, `withdraw` reporting, stored prompt, pending result fields.
+- `src/grant/mod.rs` (modified): `sweep` (pending and approved expiry), explanation, child limits, cap and cascade, `deny`, `withdraw` reporting, stored prompt, pending result fields.
 - `src/grant/approve.rs` (modified): `apply_factor` (shared by quote, factor and decision paths), note, shortened lifetime.
 - `src/grant/wait.rs` (new): the wait loop against a `Syncer` trait (a no-op syncer until piece E).
 - `src/kernel/mod.rs` (modified): `word` accepts a factor.
-- `src/kernel/prompt.rs` (modified): `access`, `severity`, risk `level` (additive fields).
+- `src/kernel/prompt.rs` (modified): `access`, `severity`, risk `level` (additive fields), a plain `text` per capability.
 - `src/state.rs` (modified): new grant columns.
 - `src/config.rs` (modified): `[grants] approved_ttl`.
 - `tests/grants.rs`, `tests/kernel.rs`, `tests/prompt.rs` (modified).
@@ -201,7 +201,7 @@ Piece B exports, piece D and E call:
 // src/grant/mod.rs
 pub fn sweep(app: &App) -> CyResult<Vec<String>>;                       // ids newly expired
 pub fn deny(app: &App, id: &str, by: DecidedBy, note: Option<&str>) -> CyResult<Report>;
-pub fn stored_prompt(grant: &Grant) -> Option<StoredPrompt>;            // capabilities, risk, reason
+pub fn stored_prompt(grant: &Grant) -> Option<StoredPrompt>;            // capabilities, risk, explanation
 pub fn observed(app: &App, caller: Option<&Caller>) -> Option<Observed>;
 // src/grant/approve.rs
 pub struct Applied { pub factor: String, pub decided_by: DecidedBy, pub device: Option<String>,
@@ -230,7 +230,7 @@ Piece A's public API is the module list above; pieces C and D start against the 
 
 Box state (`cylinder.db`), all additive:
 
-- `grants`: new nullable columns `reason`, `prompt` (JSON), `note`, `decided_by`, `device`, `approved_until`.
+- `grants`: new nullable columns `explanation` (JSON), `prompt` (JSON), `note`, `decided_by`, `device`, `approved_until`.
 - New table `approval_requests`: `id` PK, `grant_id`, `body` BLOB, `sig`, `digest`, `tier`, `state`, `created_at`, `expires_at`, `decision_body` BLOB, `decision_sig`, `decision_key`, `decided_by`, `device`, `decided_at`, `note`, `sent` (0/1), `resolution_sent` (0/1).
 - New table `approval_commands`: `id` PK, `body` BLOB, `sig`, `key`, `state`, `at`, `message`, `sent` (0/1).
 - `app_meta` keys: `approval.audit_acked`, `approval.hub_down_until`.
@@ -295,7 +295,8 @@ Scenario map (spec, scenario, test):
 | The stored bytes verify | `tests/approvals.rs::a_strong_grant_stores_a_signed_request` (reads the row back and verifies) |
 | No roster, no request | `tests/approvals.rs::no_roster_no_request` |
 | Admin access is high | `tests/prompt.rs::admin_access_is_high_and_danger` |
-| Agent text cannot forge a risk line | `tests/prompt.rs::a_reason_cannot_forge_risk_lines` |
+| Agent text cannot forge a risk line | `tests/prompt.rs::an_explanation_cannot_forge_risk_lines` |
+| A capability in plain words | `tests/prompt.rs::capabilities_have_plain_words` |
 | A valid approval of a strong request | `tests/approvals.rs::a_device_approves_a_strong_request` |
 | A decision for other bytes | `crates/cylinder-approval/tests/vectors.rs::negative_cases` (wrong digest) |
 | A refusal is audited | `tests/approvals.rs::a_refused_decision_is_audited_and_stays_pending` |
@@ -379,7 +380,9 @@ Scenario map (spec, scenario, test):
 | Withdraw | `tests/approvals.rs::ending_a_pending_grant_withdraws_the_request` |
 | A request from weeks ago | `tests/grants.rs::an_overdue_pending_grant_is_expired_by_list` |
 | Approved and forgotten | `tests/grants.rs::an_unused_approval_expires` |
-| A reason in the prompt | `tests/grants.rs::a_reason_is_stored_and_shown_last` |
+| An explained request | `tests/grants.rs::an_explanation_is_stored_and_shown_last` |
+| A request without an explanation | `tests/grants.rs::an_unexplained_request_is_refused` |
+| An automatic grant needs none | `tests/grants.rs::an_auto_grant_needs_no_explanation` |
 | A job asks for read access to another repository | `tests/grants.rs::a_job_asks_for_a_child_grant` |
 | Too many open requests | `tests/grants.rs::a_fourth_open_request_is_refused` |
 | A child cannot ask | `tests/grants.rs::a_child_cannot_ask` |

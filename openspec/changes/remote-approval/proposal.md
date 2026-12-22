@@ -12,7 +12,7 @@ The owner wants to see and decide every request from a Mac app and an iPhone app
 - **Kernel rule:** `word` accepts an owner factor as well as a quote, and a verified device decision is an owner factor (`approver-device`).
 - **Approver devices and a roster:** `cy device pair|list|remove` and `cy approvals init|status|sync|enable-box`. The roster is one owner-signed file: devices, boxes and the hub address. Pairing is a one-time link or QR code, a six-word key check, and the owner's confirmation on the Mac.
 - **The hub** (`cy-hub`, a new binary): one small HTTP service on the owner's Mac, reached by the Mac app over loopback and by the iPhone and remote boxes over the tailnet. It carries requests, decisions and commands, and keeps a read-only view (activity, grants, boxes, devices) for the apps. It holds no authority and never touches cylinder's state.
-- **Coordination for agents:** `cy grant wait`, `cy deny`, `--reason` on a request, withdrawing a pending request, a note from the owner back to the agent, and a fix for stale pending and never-resumed approved grants (they expire, visibly).
+- **Coordination for agents:** `cy grant wait`, `cy deny`, a required explanation (`--what`, `--why`) on every request that needs the owner, withdrawing a pending request, a note from the owner back to the agent, and a fix for stale pending and never-resumed approved grants (they expire, visibly).
 - **Jobs can ask:** a job requests a child grant from inside its grant, with limits; on a `cy-priv` box through new lease-authenticated operations (today it cannot ask at all). `cy axi request` wraps it.
 - **Staying on top:** an activity feed that groups routine events, active grants across boxes, and ending a grant from an app with a signed command.
 - **Push has a fixed place** in the app contract (register a target, content-free wake) but is not built here.
@@ -37,10 +37,10 @@ None. `openspec/specs/` is empty; the grant, tier and prompt rules this change b
 ## Impact
 
 - **New crate** `crates/cylinder-approval` (objects, signing, verification, test vectors; no I/O) and **new crate** `crates/cylinder-hub` (binary `cy-hub`).
-- **Core:** `src/grant/` (expiry, reason, child limits, deny, wait), `src/kernel/mod.rs` (`word` accepts a factor), new `src/approval/` (request store, roster, verification, hub sync), `src/cli.rs` (new commands), `src/state.rs` (new columns and tables).
+- **Core:** `src/grant/` (expiry, explanation, child limits, deny, wait), `src/kernel/mod.rs` (`word` accepts a factor), new `src/approval/` (request store, roster, verification, hub sync), `src/cli.rs` (new commands), `src/state.rs` (new columns and tables).
 - **`cy-priv`:** new operations (`request`, `wait`, `deny`, `approvals-sync`) and a new owner-signed action that installs a roster; `nix/module.nix` gains a one-minute sync timer.
 - **Plugin `axi`:** `cy axi request`.
 - **Dependencies:** `p256` (device keys), `axum` (hub only; `tokio` is already used).
 - **Docs:** `README.md`, `SECURITY.md`, `docs/guide.md`.
-- **App contract:** `contract.md` in this change folder (version 1.2) is the interface the apps build against; this change copies it to `docs/approval-contract.md`.
+- **App contract:** `contract.md` in this change folder (version 1.3) is the interface the apps build against; this change copies it to `docs/approval-contract.md`.
 - **Outside the repository:** Tailscale Serve on the owner's Mac and a login service for `cy-hub`.

@@ -15,11 +15,11 @@ Each group is one piece of `implementation-plan.md` with its own files. Groups 1
 
 - [ ] 2.1 Add the grant columns and `[grants] approved_ttl`; add `grant::sweep` for overdue pending and unused approved grants and call it from list, show, approve, resume and `maintain`; verify `an_overdue_pending_grant_is_expired_by_list` and `an_unused_approval_expires` pass in `cargo test --test grants`
 - [ ] 2.2 Let `word` accept an owner factor in `Kernel::check_approval`; verify `word_accepts_an_owner_factor` passes in `cargo test --test kernel`
-- [ ] 2.3 Store the prompt and the reason with the grant, add `access`, `severity` and risk `level`, add `--reason`; verify `a_reason_is_stored_and_shown_last`, `admin_access_is_high_and_danger` and `a_reason_cannot_forge_risk_lines` pass
+- [ ] 2.3 Store the prompt and the explanation with the grant, add `access`, `severity`, a plain `text` per capability and risk `level`, add `--what` and `--why` and require both for `word` and `strong`; verify `an_explanation_is_stored_and_shown_last`, `an_unexplained_request_is_refused`, `an_auto_grant_needs_no_explanation`, `capabilities_have_plain_words`, `admin_access_is_high_and_danger` and `an_explanation_cannot_forge_risk_lines` pass
 - [ ] 2.4 Extract `approve::apply_factor` (note, shortened lifetime, `decided_by`, device) and add `grant::deny` and `cy deny`; verify `deny_moves_to_denied` and `a_job_cannot_deny` pass
 - [ ] 2.5 Add child-grant limits (depth one, three open, active parent), the lifetime cap and the cascade on end and expiry, each refusal audited; verify `a_job_asks_for_a_child_grant`, `a_fourth_open_request_is_refused`, `a_child_cannot_ask`, `ending_a_parent_ends_its_children` and `a_child_is_capped_by_its_parent` pass
 - [ ] 2.6 Add the pending result fields (`request`, `wait`) and `src/grant/wait.rs` with `cy grant wait` on a no-op syncer; verify `a_pending_result_names_the_wait_command`, `wait_shows_the_owners_note` and `wait_times_out_pending` pass
-- [ ] 2.7 Update the grants section of `docs/guide.md` for `--reason`, `cy deny`, `cy grant wait` and the two expiry rules; verify the commands shown match `cy --help`
+- [ ] 2.7 Update the grants section of `docs/guide.md` for `--what` and `--why`, `cy deny`, `cy grant wait` and the two expiry rules; verify the commands shown match `cy --help`
 
 ## 3. Piece C1: hub core (`crates/cylinder-hub`)
 
