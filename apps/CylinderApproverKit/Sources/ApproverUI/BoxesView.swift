@@ -46,6 +46,9 @@ public struct BoxesView: View {
             .dimmed(roster.state.isStale)
         }
         .refreshable { await roster.refresh() }
+        // The counts of the boxes and the last answers are reports that come without an event of their
+        // own: asked for when the page appears and when something was decided.
+        .task(id: session.menuBar.pending) { await roster.refresh() }
         .plainContent()
         .navigationTitle(ApproverNavigation.Place.boxes.title)
         .sheet(isPresented: $isAddingDevice) {

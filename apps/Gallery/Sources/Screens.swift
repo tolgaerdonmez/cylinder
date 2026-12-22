@@ -21,7 +21,7 @@ struct Shot {
         "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
         "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "activity", "boxes", "box", "device",
         "settings", "offline", "removed", "new-device", "pairing", "offered", "words", "pairing-failed", "locked",
-        "empty", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
+        "empty", "phone-cut-off", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
     ]
 
     /// `nil` for an unknown name.
@@ -46,6 +46,9 @@ struct Shot {
 
         switch name {
         case "requests": session = two
+        case "phone-cut-off":
+            session = Content.session(waiting: false)
+            (session as? FixtureSession)?.phoneAccess = .unreachable(.other("no answer"))
         case "quiet": session = Content.session(waiting: false)
         case "job": session = request(fixtures.jobRequest)
         case "job-wide": session = request(fixtures.jobRequest) { $0.pick(.job, of: fixtures.jobRequest) }
