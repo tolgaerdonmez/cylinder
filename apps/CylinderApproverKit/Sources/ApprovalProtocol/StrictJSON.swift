@@ -1,4 +1,5 @@
-// A JSON reader that refuses what `serde_json` refuses in the box's code.
+// A JSON reader for signed bodies. It refuses what `serde_json` refuses in the box's code, and any
+// text that is not one plain line.
 //
 // Foundation's decoder is not used for signed bodies. It reads `1.0` and `1e2` as integers, takes
 // one of two fields with the same name, and with the snake case strategy reads `createdAt` as
@@ -144,7 +145,12 @@ private struct JSONParser {
         while let byte = next {
             position += 1
             switch byte {
-            case UInt8(ascii: "\""): return String(decoding: out, as: UTF8.self)
+            case UInt8(ascii: "\""):
+                let text = String(decoding: out, as: UTF8.self)
+                // Every text of a signed body, field names and unknown fields included: the raw view
+                // shows them all (contract section 3).
+                guard text.isPlainLine else { throw bad("a control or direction character in text") }
+                return text
             case UInt8(ascii: "\\"): out.append(contentsOf: String(try escape()).utf8)
             case 0..<0x20: throw bad("a control character in a string")
             default: out.append(byte)

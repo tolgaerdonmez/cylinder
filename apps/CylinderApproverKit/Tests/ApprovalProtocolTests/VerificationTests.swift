@@ -126,6 +126,35 @@ import Testing
         #expect(checked.request == nil)
     }
 
+    /// In every field, known or not, and in field names, written as they are or escaped.
+    @Test func textThatIsNotOnePlainLine() async throws {
+        let places = [
+            (#""text": "write"#, #""text": "@write"#), (#""capability": "github"#, #""capability": "@github"#),
+            (#"["release"]"#, #"["@release"]"#), (#""repos": ["#, #""repos": ["@", "#),
+            (#""profile": ""#, #""profile": "@"#), (#""mode": ""#, #""mode": "@"#), (#""user": ""#, #""user": "@"#),
+            (#""v": 1"#, #""v": 1, "later": [{"a": "@"}]"#), (#""v": 1"#, #""v": 1, "la@ter": 1"#),
+        ]
+        for (good, bad) in places {
+            for character in ["\u{202E}", "\u{2066}", "\u{200F}", "\u{61C}", "\u{2028}", "\u{85}", "\\u202e", "\\n", "\\u0000"] {
+                let place = bad.replacingOccurrences(of: "@", with: character)
+                let text = ContractExampleTests.request.replacingOccurrences(of: good, with: place)
+                #expect(text != ContractExampleTests.request)
+                #expect(try await world.checked(text: text).trust == .unverified(.unreadable), "\(good)")
+                let newer = text.replacingOccurrences(of: #""kind": "grant""#, with: #""kind": "config.change""#)
+                #expect(try await world.checked(text: newer).trust == .unverified(.unreadable), "\(good)")
+            }
+            let rightToLeft = bad.replacingOccurrences(of: "@", with: "שלום")
+            let text = ContractExampleTests.request.replacingOccurrences(of: good, with: rightToLeft)
+            #expect(try await world.checked(text: text).isApprovable, "\(good)")
+        }
+        var roster = world.rosterBody()
+        roster["hub"] = ["urls": ["https://a\u{202E}b"]]
+        let signed = try await world.sign(roster, .roster, world.owner)
+        #expect(throws: RosterRefusal.unreadable) {
+            try Verifier.roster(signed, pinnedOwner: world.owner.publicKey, heldVersion: nil)
+        }
+    }
+
     @Test func versionThatIsNoIntegerIsNotApprovable() async throws {
         for version in ["1.0", "1e0", "-0", "99999999999999999999"] {
             let text = ContractExampleTests.request.replacingOccurrences(of: #""v": 1"#, with: #""v": \#(version)"#)

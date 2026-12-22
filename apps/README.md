@@ -73,7 +73,7 @@ Everything an app believes about a request goes through this module. It reads as
 - **Never read a signed body with a `JSONDecoder`.** Foundation takes `1.0` for an integer, picks one of two fields with the same name, and reads `createdAt` as `created_at`. Use the results above. `ContractJSON` is for unsigned answers and for encoding.
 - Everything signed is a `SignedObject`: the exact bytes, signed by a `MessageSigner` in a `SigningDomain`. `RequestDigest`, `PublicKey`, `Base64URL` and `AuthHeaders` are the other wire pieces; `Command` ends a grant (`GrantRef`), `Roster` lists each `RosterBox` and `RosterDevice`.
 - `Decision.approve` does not look at the clock or at this device's tiers (`RosterDevice.mayDecide`). The caller does.
-- `AgentText` is always one line without control or direction characters. Labels, risk lines and capability strings are not `AgentText`, and the contract sets no text rules for them: show them as plain text.
+- `AgentText` is always one line without control or direction characters. A signed body with such a character in any text or field name is unreadable, so labels, risk lines and capability strings of a verified request have none; those of the hub's unsigned lists may.
 
 **Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
 
