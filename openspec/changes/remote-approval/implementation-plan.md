@@ -304,8 +304,8 @@ Scenario map (spec, scenario, test):
 | Approve signed with the auth key | `vectors.rs::negative_cases` (auth key for approve) |
 | A device without the tier | `crates/cylinder-approval/src/check.rs` unit `a_word_only_device_cannot_approve_strong` |
 | Too late, wrong box, unknown field, or twice | `vectors.rs::negative_cases` (expired, wrong box, unknown field), `tests/approvals.rs::a_request_is_decided_once` |
-| A word grant approved from a device | `tests/kernel.rs::word_accepts_an_owner_factor`, `tests/approvals.rs::a_device_approves_a_word_request_without_a_quote` |
-| The quote path still works | `tests/approvals.rs::a_quote_closes_the_request` |
+| A word grant approved from a device | `tests/kernel.rs::word_accepts_an_owner_factor`, `tests/approvals.rs::a_device_approves_a_word_request` |
+| An orchestrator approves in its own name | `tests/approvals.rs::an_orchestrators_approval_closes_the_request` |
 | cy approve on the Mac signs a decision | `tests/approvals.rs::cy_approve_signs_with_the_owner_key` (fixed presence, test Keychain root) |
 | A decision signed by another ed25519 key | `check.rs` unit `a_foreign_owner_key_is_refused` |
 | Deny with a note | `tests/approvals.rs::a_device_denies_with_a_note` |
