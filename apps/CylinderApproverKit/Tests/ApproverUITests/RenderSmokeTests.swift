@@ -154,6 +154,20 @@ import Testing
         }
     }
 
+    /// The row of a request that does not verify looks the same whether or not its content can be read.
+    @Test func aRowNeverShowsContentThatDoesNotVerify() {
+        let forged = fixtures.unverifiedRequest
+        let withoutContent = RequestModel(
+            id: forged.id, box: forged.box, boxIsEnforced: forged.boxIsEnforced, content: nil, failure: forged.failure,
+            isSupported: forged.isSupported, decidability: forged.decidability,
+            shorterLifetimes: forged.shorterLifetimes, lastRefusal: forged.lastRefusal, rawJSON: forged.rawJSON,
+            digest: forged.digest, boxKeyFingerprint: forged.boxKeyFingerprint)
+        #expect(forged.content != nil && forged.isDangerous)
+        func picture(_ request: RequestModel) -> Data? { Screen(RequestRow(request: request) {}, height: 300).picture }
+        #expect(picture(forged) != nil && picture(forged) == picture(withoutContent))
+        #expect(picture(forged) != picture(fixtures.strongRequest))
+    }
+
     @Test func aRequestThatDoesNotVerifyIsNotQuoted() {
         let request = fixtures.unverifiedRequest
         let page = Screen(page(request), width: 720).spoken.joined(separator: "\n")
