@@ -44,6 +44,8 @@ struct Desk: View {
 final class KeyLookWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var isMainWindow: Bool { true }
+    /// macOS would move a window with a title bar back onto the screen.
+    override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
     @objc func hasKeyAppearance() -> Bool { true }
     @objc func _hasActiveAppearance() -> Bool { true }
     @objc func _hasKeyAppearance() -> Bool { true }
@@ -89,10 +91,16 @@ struct Gallery {
             window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
             window.title = shot.navigation.place.title
             window.isReleasedWhenClosed = false
-            window.setFrameOrigin(NSPoint(x: 80, y: 80))
+            // Off every screen for a picture: nothing appears in front of whoever works at the Mac.
+            let isPicture = options.string(forKey: "out") != nil
+            window.setFrameOrigin(isPicture ? NSPoint(x: -20_000, y: -20_000) : NSPoint(x: 80, y: 80))
             window.orderFrontRegardless()
             guard let out = options.string(forKey: "out") else { return }
             try? await Task.sleep(for: .seconds(1.5))
+            guard !NSScreen.screens.contains(where: { $0.frame.intersects(window.frame) }) else {
+                print("the window is on the screen")
+                exit(1)
+            }
             guard let image = picture(of: window),
                 let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
             else {

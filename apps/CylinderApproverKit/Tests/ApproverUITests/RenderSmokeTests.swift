@@ -144,8 +144,8 @@ import Testing
                 spoken,
                 [
                     "Strong approval", "“fix-123”", "devbox saw", "The agent writes: “Push the parser fix",
-                    "cylinder checked", "Change code in acme/lib. strong, write access, labelled release. Exactly:",
-                    "not ticked", "Why cylinder asks you", "Ends 1 hour after last use", "Tick 2 to approve", "Deny",
+                    "cylinder checked", "Why cylinder asks you",
+                    "Change code in acme/lib. strong, write access, labelled release. Exactly:", "not ticked", "Ends 1 hour after last use", "Tick 2 to approve", "Deny",
                 ]), "\(spoken)")
         let row = Screen(RequestRow(request: fixtures.strongRequest) {}).spoken
         #expect(row.count == 1 && row[0].hasPrefix("Strong request. An agent that calls itself “fix-123”"))
@@ -376,6 +376,53 @@ import Testing
         #expect(Wording.holdings([grant], automatic: 31) == "1 you approved · 31 automatic")
         #expect(Wording.holdings([grant, other], automatic: 0) == "1 you approved · 1 your orchestrator approved")
         #expect(Wording.holdings([other], automatic: 2) == "1 your orchestrator approved · 2 automatic")
+        // Only what names the owner is the owner's.
+        for (by, giver) in [
+            (DecidedBy.device, GrantModel.Giver.owner), (.ownerKey, .owner), (.localPresence, .owner),
+            (.localPassphrase, .owner), (.orchestrator, .orchestrator), (.quote, .orchestrator), (.policy, .other),
+            (.system, .other), (DecidedBy(rawValue: "new"), .other),
+        ] { #expect(given(grant, id: "g", by: by).giver == giver) }
+        #expect(given(grant, id: "g", by: nil).giver == .other)
+
+        let session = FixtureSession(fixtures)
+        session.fixtureGrants.grants = [other, grant] + fixtures.grants.filter { $0.tier == .auto }
+        let list = Screen(AccessView(session: session, navigation: ApproverNavigation())).spoken
+        #expect(isInOrder(list, ["You approved", "Your orchestrator approved", "Automatic"]))
+        #expect(!list.contains("Approved otherwise"))
+    }
+
+    /// The level that an orchestrator may decide too is not called the owner's.
+    @Test func theLabelSaysWhoMayDecide() {
+        #expect(Wording.tier(.word) == "you or orchestrator")
+        for by in [DecidedBy.device, .ownerKey, .orchestrator, .quote, .policy] {
+            #expect(Wording.decided("Approved", by: by, device: "phone")?.contains("your word") == false)
+        }
+    }
+
+    /// Each kind of key declares what it is. A debug build has keys without a lock, says so and can pair.
+    @Test func pairingDeclaresWhatTheKeysAre() {
+        let old = fixtures.offer
+        func session(_ make: (OfferModel) -> OfferModel) -> (FixtureSession, OfferModel) {
+            let session = FixtureSession.unpaired(.fresh, fixtures), offer = make(old)
+            session.fixturePairing.phase = .offered(offer)
+            return (session, offer)
+        }
+        func check(_ made: (FixtureSession, OfferModel), _ presence: DevicePresence?, _ button: String, warns: Bool) {
+            #expect(made.1.declaredPresence == presence)
+            let screen = Screen(PairingView(session: made.0, reason: .fresh, deviceName: "phone"))
+            #expect(screen.isEnabled(button) == (presence != nil))
+            #expect(screen.spoken.contains { $0.contains("A test build") } == warns)
+        }
+        func offer(_ old: OfferModel, _ kind: Int) -> OfferModel {
+            OfferModel(
+                hubAddress: old.hubAddress, ownerFingerprint: old.ownerFingerprint, expiresAt: old.expiresAt,
+                source: old.source,
+                presence: kind == 0 ? .biometry : kind == 1 ? .passcodeOnly : kind == 2 ? .softwareOnly : .unavailable)
+        }
+        check(session { offer($0, 0) }, .biometry, "Pair", warns: false)
+        check(session { offer($0, 1) }, .passcode, "Pair with the passcode", warns: false)
+        check(session { offer($0, 2) }, .absent, "Pair", warns: true)
+        check(session { offer($0, 3) }, nil, "Pair", warns: false)
     }
 
     private func given(_ grant: GrantModel, id: String, by: DecidedBy? = .device, parent: String? = nil) -> GrantModel {

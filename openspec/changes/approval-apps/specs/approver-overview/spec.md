@@ -61,7 +61,11 @@ The activity and grant views SHALL state that their content is reported by the h
 - **THEN** a note names the hub as the source and says the list is not signed
 
 ### Requirement: Active grants are grouped by how they were approved
-The grants view SHALL list `strong` grants, then `word` grants, each with cylinder's plain words for what it allows, job, box, who approved it and when it ends, and on its own page every capability, idle and hard expiry and the agent's explanation when there is one; and SHALL fold `auto` grants into one line per profile that opens to the list.
+The grants view SHALL list the grants the owner approved, `strong` first, then those an orchestrator approved, each with cylinder's plain words for what it allows, job, box, who approved it and when it ends, and on its own page every capability and the idle and hard expiry; and SHALL fold `auto` grants into one line per profile that opens to the list. A grant whose record names neither the owner nor an orchestrator SHALL NOT be listed as the owner's.
+
+#### Scenario: Approved by an orchestrator
+- **WHEN** an orchestrator approved a `word` grant
+- **THEN** it is listed under "Your orchestrator approved", and no count adds it to those the owner approved
 
 #### Scenario: Thirty-one read-only grants
 - **WHEN** 31 automatic grants of one profile are active

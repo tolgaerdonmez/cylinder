@@ -21,14 +21,14 @@ A row SHALL show who asks, the box, the time left, the agent's sentence, the fir
 - **THEN** both show the agent's sentence and cylinder's line without being opened
 
 ### Requirement: The request screen shows the signed bytes in a fixed order
-The request screen SHALL be built only from the verified signed body and SHALL show, in this order: for a dangerous request the danger band; the requester, the box and the time left; for any other request one line with the tier, the widest access and the target; the agent's explanation; each capability with cylinder's plain words, verdict, access, labels and exact string; cylinder's risk lines; the lifetime and mode.
+The request screen SHALL be built only from the verified signed body and SHALL show, in this order: for a dangerous request the danger band; the requester, the box and the time left; for any other request one line with the tier, the widest access and the target; the agent's explanation; each capability with cylinder's plain words, verdict, access, labels and exact string; cylinder's risk lines (on a dangerous request the risk lines first, then the capabilities); the lifetime and mode.
 
 #### Scenario: Fixed order
 - **WHEN** a verified request is opened
 - **THEN** its sections appear in the order above, and a fact from cylinder stands above the agent's explanation
 
 ### Requirement: Nobody approves a strong request on the agent's words alone
-On a dangerous request everything to tick SHALL be one of cylinder's capabilities, and these SHALL stand below the agent's explanation, or next to it on the Mac. Approve SHALL stay disabled until each of them is ticked, and no dangerous request SHALL be approvable without a tick.
+On a dangerous request everything to tick SHALL be one of cylinder's capabilities, and these SHALL stand below the agent's explanation, or next to it on the Mac. Approve SHALL stay disabled until each of them is ticked, and no dangerous request SHALL be approvable without a tick. Cylinder's risk lines SHALL stand above the first tick.
 
 #### Scenario: Only the explanation was read
 - **WHEN** a `strong` request is opened and the owner has read the agent's explanation and ticked nothing
@@ -37,6 +37,13 @@ On a dangerous request everything to tick SHALL be one of cylinder's capabilitie
 #### Scenario: Strong request with automatic capabilities only
 - **WHEN** every capability of a `strong` request has the verdict `auto`
 - **THEN** each of them has to be ticked before approve is enabled
+
+### Requirement: The label of a request says who may decide it
+The tier `word` SHALL be labelled as one that the owner or an orchestrator may decide, and SHALL NOT be called the owner's word. `strong` SHALL keep the label "strong"; only the owner decides it.
+
+#### Scenario: Word request
+- **WHEN** a `word` request is listed or opened
+- **THEN** its label reads "you or orchestrator"
 
 ### Requirement: On the Mac both voices are in view
 In the Mac app an opened request SHALL have two columns below the danger band: the requester and the agent's explanation on the left, cylinder's facts on the right. The menu bar panel SHALL grow wider for it.

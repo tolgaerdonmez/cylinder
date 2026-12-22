@@ -187,27 +187,33 @@ struct CapabilityRow: View {
     }
 }
 
+/// Over cylinder's facts, whichever comes first.
+struct CheckedHead: View {
+    let request: RequestModel
+    let content: RequestContent
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label("cylinder checked", systemImage: "cylinder.split.1x2.fill")
+                .font(.subheadline.weight(.semibold))
+            Spacer()
+            if request.isDangerous { Chip("strong", .filledDanger) } else { Chip(tier: content.tier) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
 struct CapabilitiesSection: View {
     let request: RequestModel
     let content: RequestContent
     /// `nil`: only to read.
     let decision: (any DecisionProviding)?
-    var showsHead = true
 
     private var toConfirm: Set<Int> { decision == nil ? [] : request.capabilitiesToConfirm }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.gap) {
-            if showsHead {
-                HStack(alignment: .firstTextBaseline) {
-                    Label("cylinder checked", systemImage: "cylinder.split.1x2.fill")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if request.isDangerous { Chip("strong", .filledDanger) } else { Chip(tier: content.tier) }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isHeader)
-            }
             Text(toConfirm.isEmpty ? "Approving allows this agent to:" : "Tick each thing you allow this agent to do:")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

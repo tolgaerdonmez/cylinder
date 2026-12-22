@@ -124,7 +124,8 @@ enum Wording {
     static func tier(_ tier: Tier) -> String {
         switch tier {
         case .auto: "automatic"
-        case .word: "your word"
+        // Who may decide it. `strong` is only the owner's.
+        case .word: "you or orchestrator"
         case .strong: "strong"
         case .deny: "denied"
         default: tier.rawValue
@@ -146,7 +147,7 @@ enum Wording {
         case .device?: device.map { "\(verb) on \($0)" } ?? "\(verb) on one of your devices"
         case .ownerKey?, .localPresence?, .localPassphrase?: "\(verb) at a terminal"
         case .orchestrator?: "\(verb) by your orchestrator"
-        case .quote?: "\(verb) by your word, passed on by the orchestrator"
+        case .quote?: "\(verb) by your orchestrator, quoting you"
         case .policy?: "\(verb) by your policy"
         case .requester?: "\(verb) by the agent"
         case .system?: "\(verb) by cylinder"
@@ -157,10 +158,11 @@ enum Wording {
 
     /// How many grants there are and who gave them. What the orchestrator approved is not the owner's.
     static func holdings(_ approved: [GrantModel], automatic: Int) -> String {
-        let others = approved.filter { $0.decidedBy == .orchestrator }.count
-        let yours = approved.count - others
-        var parts = yours > 0 || others == 0 ? ["\(yours) you approved"] : []
-        if others > 0 { parts.append("\(others) your orchestrator approved") }
+        func count(_ giver: GrantModel.Giver) -> Int { approved.filter { $0.giver == giver }.count }
+        let (yours, orchestrators, others) = (count(.owner), count(.orchestrator), count(.other))
+        var parts = yours > 0 || approved.isEmpty ? ["\(yours) you approved"] : []
+        if orchestrators > 0 { parts.append("\(orchestrators) your orchestrator approved") }
+        if others > 0 { parts.append("\(others) approved otherwise") }
         if automatic > 0 || approved.isEmpty { parts.append("\(automatic) automatic") }
         return parts.joined(separator: " · ")
     }
@@ -571,6 +573,18 @@ extension RequestContent {
 }
 
 extension GrantModel {
+    enum Giver { case owner, orchestrator, other }
+
+    /// Who approved it. Only what names the owner counts as the owner's; an orchestrator that quotes the
+    /// owner, in older records, is still the orchestrator.
+    var giver: Giver {
+        switch decidedBy {
+        case .device?, .ownerKey?, .localPresence?, .localPassphrase?: .owner
+        case .orchestrator?, .quote?: .orchestrator
+        default: .other
+        }
+    }
+
     /// The capability that matters most first.
     var sortedCapabilities: [RequestedCapability] {
         capabilities.enumerated().sorted {

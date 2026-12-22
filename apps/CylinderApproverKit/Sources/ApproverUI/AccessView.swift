@@ -23,9 +23,11 @@ public struct AccessView: View {
                         Text("No agent holds any access.").foregroundStyle(.secondary)
                             .padding(.horizontal, Metrics.pad).padding(.vertical, 24)
                     }
-                    section("Strong", grants.grants.filter { $0.tier == .strong })
                     // A tier this app does not know is shown with those that were asked for.
-                    section("Your word", grants.grants.filter { $0.tier != .strong && $0.tier != .auto })
+                    let asked = grants.grants.filter { $0.tier != .auto }
+                    section("You approved", asked.filter { $0.giver == .owner })
+                    section("Your orchestrator approved", asked.filter { $0.giver == .orchestrator })
+                    section("Approved otherwise", asked.filter { $0.giver == .other })
                     automatic
                 }
                 .dimmed(grants.state.isStale)
@@ -40,7 +42,7 @@ public struct AccessView: View {
     @ViewBuilder private func section(_ title: String, _ grants: [GrantModel]) -> some View {
         if !grants.isEmpty {
             SectionHead(title, trailing: "\(grants.count)").padding(.top, 16).padding(.bottom, 4)
-            ForEach(GrantModel.underTheirParents(grants), id: \.grant.id) { grant, isUnder in
+            ForEach(GrantModel.underTheirParents(GrantModel.strongFirst(grants)), id: \.grant.id) { grant, isUnder in
                 Button { navigation.push(.grant(grant.id), in: .access) } label: {
                     GrantRow(grant: grant, reach: grant.reach(among: session.grants.grants), showsChevron: true)
                         .padding(.leading, isUnder ? 28 : 0)
@@ -326,6 +328,10 @@ struct GrantView: View {
 }
 
 extension GrantModel {
+    static func strongFirst(_ grants: [GrantModel]) -> [GrantModel] {
+        grants.filter { $0.tier == .strong } + grants.filter { $0.tier != .strong }
+    }
+
     /// Each grant right after the one it was made from, where that is in the list too.
     static func underTheirParents(_ grants: [GrantModel]) -> [(grant: GrantModel, isUnder: Bool)] {
         let ids = Set(grants.map(\.id))

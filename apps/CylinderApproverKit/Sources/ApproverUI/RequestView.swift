@@ -126,7 +126,7 @@ struct RequestPage: View {
                     column {
                         VStack(alignment: .leading, spacing: Metrics.gap) {
                             ForEach(columns.facts, id: \.self) { part in
-                                if part != .capabilities { Divider() }
+                                if part != columns.facts.first { Divider() }
                                 view(of: part)
                             }
                         }
@@ -243,12 +243,17 @@ struct RequestPage: View {
             if let request, let content { FactLine(request: request, content: content) }
         case .words:
             if let content { AgentLetter(explanation: content.explanation) }
-        case .capabilities:
+        case .capabilities, .risks:
             if let request, let content {
-                CapabilitiesSection(request: request, content: content, decision: isDecidable ? decision : nil)
+                VStack(alignment: .leading, spacing: Metrics.gap) {
+                    if part == plan.firstFact { CheckedHead(request: request, content: content) }
+                    if part == .risks {
+                        RisksSection(content: content)
+                    } else {
+                        CapabilitiesSection(request: request, content: content, decision: isDecidable ? decision : nil)
+                    }
+                }
             }
-        case .risks:
-            if let content { RisksSection(content: content) }
         case .terms:
             if let request, let grant = content?.grant {
                 TermsSection(

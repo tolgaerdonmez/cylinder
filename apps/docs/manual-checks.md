@@ -8,7 +8,7 @@ What no test can say. Do them on the iPhone and on the Mac before a release, wit
 | Scenario | How | Expected |
 |---|---|---|
 | Largest text size | Settings, Accessibility, Larger Text to the end; open a strong request | Rows, the band and the two buttons stand below each other. No capability or risk text is cut. Deny and approve can be reached |
-| VoiceOver order | VoiceOver on; swipe through a strong request | Danger band, who asks, what the box saw, the explanation as the agent's words, each capability as one element with "ticked" or "not ticked", risk lines, time, actions |
+| VoiceOver order | VoiceOver on; swipe through a strong request | Danger band, who asks, what the box saw, the explanation as the agent's words, risk lines, each capability as one element with "ticked" or "not ticked", time, actions |
 | VoiceOver, a decision | Tick, approve, deny | The new state is spoken without touching the screen |
 | Reduce Motion | Switch it on; approve, and let a request arrive | Nothing slides or grows: the state changes at once |
 | Reduce Transparency | Switch it on; scroll a request under the bars | Bars and buttons are opaque and readable |
