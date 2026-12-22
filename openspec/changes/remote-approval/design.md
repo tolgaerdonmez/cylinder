@@ -86,11 +86,14 @@ Answer (not signed; everything in it that matters is signed by someone else):
 
 ```json
 { "acked": { "audit_seq": 4830, "requests": ["ar_…"], "resolutions": ["ar_…"], "commands": ["cm_…"] },
+  "refused": [ { "request": "ar_…", "code": "rate_limited", "message": "…", "retry_after_ms": 60000 } ],
   "roster": { "body_b64": "…", "sig": "…", "key": "ed25519:…" },
   "decisions": [ { "request": "ar_…", "signed": { "body_b64": "…", "sig": "…", "key": "p256:…" } } ],
   "commands":  [ { "body_b64": "…", "sig": "…", "key": "p256:…" } ],
   "time": 1797175400100 }
 ```
+
+A body that a job carries also has `"scope": "requests"`: the answer then holds the roster, only decisions for requests the body names, and no commands. The field is signed with the rest, so the job cannot take it out.
 
 The box applies the answer in this order: roster, decisions, commands, then records what was acknowledged. `roster` is `null` when the hub has nothing newer. Other box calls: `PUT /v1/box/roster` (a signed roster; needs no other authentication because the roster proves itself), and one call for pairing.
 
