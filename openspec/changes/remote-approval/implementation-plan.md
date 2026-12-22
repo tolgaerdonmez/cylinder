@@ -1,6 +1,6 @@
 # Implementation Plan
 
-`contract.md` in this folder (version 1.1) is normative for every field name, encoding, path and error code. Where this plan and the contract differ, the contract wins and this plan is fixed.
+`contract.md` in this folder (version 1.2) is normative for every field name, encoding, path and error code. Where this plan and the contract differ, the contract wins and this plan is fixed.
 
 ## Technical Decisions
 

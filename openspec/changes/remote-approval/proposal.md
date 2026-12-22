@@ -42,5 +42,5 @@ None. `openspec/specs/` is empty; the grant, tier and prompt rules this change b
 - **Plugin `axi`:** `cy axi request`.
 - **Dependencies:** `p256` (device keys), `axum` (hub only; `tokio` is already used).
 - **Docs:** `README.md`, `SECURITY.md`, `docs/guide.md`.
-- **App contract:** `contract.md` in this change folder (version 1.1) is the interface the apps build against; this change copies it to `docs/approval-contract.md`.
+- **App contract:** `contract.md` in this change folder (version 1.2) is the interface the apps build against; this change copies it to `docs/approval-contract.md`.
 - **Outside the repository:** Tailscale Serve on the owner's Mac and a login service for `cy-hub`.

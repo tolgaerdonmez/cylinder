@@ -9,7 +9,7 @@ Checked on `main` at `f219e4b`.
 - There is no deny command and no way to wait. On a `cy-priv` box a job cannot request at all: `Op::Grant` is orchestrator-only (`src/privileged/server.rs`).
 - cylinder has no daemon. The owner's Mac reaches a box over SSH with requests signed by the owner key (`src/privileged/signed.rs`, `src/boxes.rs`); boxes pin that key.
 - On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory there (`SECURITY.md`). A separate design proposes moving the Mac's state behind `cy-priv` ("the Mac as a box"); the owner has not decided. This design must work with and without it.
-- The app side is planned in the change `approval-apps` against `contract.md` in this folder (version 1.1). That file is normative for field names, encodings, paths and error codes; this design explains why.
+- The app side is planned in the change `approval-apps` against `contract.md` in this folder (version 1.2). That file is normative for field names, encodings, paths and error codes; this design explains why.
 
 ## Goals / Non-Goals
 
