@@ -400,6 +400,18 @@ import Testing
         let list = Screen(AccessView(session: session, navigation: ApproverNavigation())).spoken
         #expect(isInOrder(list, ["You approved", "Your orchestrator approved", "Automatic"]))
         #expect(!list.contains("Approved otherwise"))
+
+        // The first screen lists what the owner approved, and only counts the orchestrator's.
+        func first(_ grants: [GrantModel]) -> String {
+            session.fixtureGrants.grants = grants
+            return Screen(RequestsView(session: session, navigation: ApproverNavigation()), height: 1200).spoken.joined(separator: "\n")
+        }
+        session.fixturePending.requests = []
+        let both = first([other, grant])
+        #expect(both.contains("And 1 your orchestrator approved") && !both.contains("approved by your orchestrator"))
+        #expect(both.contains("approved on phone"))
+        let onlyOther = first([other])
+        #expect(onlyOther.contains("1 your orchestrator approved") && !onlyOther.contains("And 1"))
     }
 
     /// The level that an orchestrator may decide too is not called the owner's.
