@@ -1,10 +1,13 @@
 //! The calls of the boxes: sync, the roster and pairing offers (design, "The box sync").
 
+use std::collections::BTreeSet;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use cylinder_approval::pairing::{BoxPairingAnswer, PairingAction};
 use cylinder_approval::sync::{
     Acked, CommandState, DecidedBy, RefusedRequest, Resolution, ResolutionState, SyncBody,
+    SyncScope,
 };
 use cylinder_approval::{
     Decision, JsonText, OWNER_DEVICE, PublicKey, Refusal, Roster, Signed, Verb, Verified,
@@ -67,15 +70,22 @@ pub async fn sync(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Value
         })
         .await?;
     }
-    let mut answer = deliveries(&hub, &name, body.roster_version)?;
+    let mut answer = deliveries(&hub, &body)?;
     answer["acked"] = json!(taken.acked);
     answer["refused"] = json!(taken.refused);
     Ok(Json(answer))
 }
 
 /// What waits for a box: a newer roster, decisions and commands. They are handed out until the
-/// box reports what became of them.
-fn deliveries(hub: &Hub, name: &str, held: u64) -> ApiResult<Value> {
+/// box reports what became of them. A scoped body gets only the decisions for requests it names.
+fn deliveries(hub: &Hub, body: &SyncBody) -> ApiResult<Value> {
+    let (name, held) = (body.box_name.as_str(), body.roster_version);
+    let only: Option<BTreeSet<String>> = body.scope.map(|SyncScope::Requests| {
+        let new = body.requests.iter().filter_map(claimed_id);
+        let settled = body.resolutions.iter().map(|r| r.request.clone());
+        let waited = body.wait.iter().map(|w| w.request.clone());
+        new.chain(settled).chain(waited).collect()
+    });
     let roster = hub
         .maybe_roster()
         .filter(|r| r.version > held)
@@ -89,6 +99,10 @@ fn deliveries(hub: &Hub, name: &str, held: u64) -> ApiResult<Value> {
             .query_map([name], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })?
+            .filter(|row| match (&only, row) {
+                (Some(only), Ok((request, _))) => only.contains(request),
+                _ => true,
+            })
             .map(|row| {
                 let (request, signed) = row?;
                 Ok(json!({ "request": request, "signed": serde_json::from_str::<Value>(&signed)? }))
@@ -101,6 +115,7 @@ fn deliveries(hub: &Hub, name: &str, held: u64) -> ApiResult<Value> {
             .query_map([name], |r| r.get::<_, String>(0))?
             .map(|row| Ok(serde_json::from_str(&row?)?))
             .collect::<ApiResult<Vec<Value>>>()?;
+        let commands = if only.is_some() { Vec::new() } else { commands };
         Ok(json!({
             "roster": roster, "decisions": decisions, "commands": commands, "time": hub.now(),
         }))
@@ -109,7 +124,7 @@ fn deliveries(hub: &Hub, name: &str, held: u64) -> ApiResult<Value> {
 
 struct Taken {
     acked: Acked,
-    /// Requests the hub did not take, with why.
+    /// Requests and grants the hub did not take, with why.
     refused: Vec<RefusedRequest>,
     /// Hook inputs of new pending requests.
     arrived: Vec<Value>,
@@ -135,7 +150,7 @@ fn take(tx: &Tx<'_>, roster: &Roster, body: &SyncBody) -> ApiResult<Taken> {
     }
 
     let mut acked = Acked::default();
-    let mut refused_requests = Vec::new();
+    let mut not_taken = Vec::new();
     let mut new = Vec::new();
     for signed in &body.requests {
         match take_request(tx, roster, name, signed) {
@@ -146,21 +161,16 @@ fn take(tx: &Tx<'_>, roster: &Roster, body: &SyncBody) -> ApiResult<Taken> {
                 acked.requests.push(id);
             }
             Err(e) if e.status == 500 => return Err(e),
-            Err(e) => refused_requests.push(RefusedRequest {
+            Err(e) => not_taken.push(RefusedRequest {
                 request: claimed_id(signed),
+                grant: None,
                 code: e.code.to_owned(),
                 message: e.message,
                 retry_after_ms: e.retry_after_ms,
             }),
         }
     }
-    for snapshot in &body.grants {
-        // A snapshot the hub cannot read must not keep the box from syncing.
-        match grants::store(tx, name, snapshot) {
-            Err(e) if e.status == 500 => return Err(e),
-            _ => {}
-        }
-    }
+    take_grants(tx, name, &body.grants, &mut not_taken)?;
     let data: Vec<Value> = body
         .audit
         .records
@@ -213,9 +223,36 @@ fn take(tx: &Tx<'_>, roster: &Roster, body: &SyncBody) -> ApiResult<Taken> {
     }
     Ok(Taken {
         acked,
-        refused: refused_requests,
+        refused: not_taken,
         arrived,
     })
+}
+
+/// Stores what the apps can read of the grants; the rest is named in `not_taken`, because a bad
+/// snapshot must not keep the box from syncing.
+fn take_grants(
+    tx: &Tx<'_>,
+    name: &str,
+    snapshots: &[Value],
+    not_taken: &mut Vec<RefusedRequest>,
+) -> ApiResult<()> {
+    for snapshot in snapshots {
+        match grants::store(tx, name, snapshot) {
+            Ok(()) => {}
+            Err(e) if e.status == 500 => return Err(e),
+            Err(e) => not_taken.push(RefusedRequest {
+                request: None,
+                grant: snapshot
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                code: e.code.to_owned(),
+                message: e.message,
+                retry_after_ms: None,
+            }),
+        }
+    }
+    Ok(())
 }
 
 /// The id a refused request gives itself, so the box knows which one was meant.

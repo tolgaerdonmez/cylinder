@@ -22,7 +22,6 @@ pub const KEEP_EVENTS_MS: i64 = 7 * DAY_MS;
 const SCHEMA: &str = r"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY CHECK (id = 1), seq INTEGER NOT NULL);
-INSERT OR IGNORE INTO counter (id, seq) VALUES (1, 0);
 CREATE TABLE IF NOT EXISTS roster (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     version INTEGER NOT NULL, signed TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL
@@ -151,17 +150,30 @@ impl Tx<'_> {
 }
 
 impl Store {
-    /// Opens (creating if needed) the database in `dir`.
+    /// Opens (creating if needed) the database in `dir`. A new one starts its numbers at `now`,
+    /// so that every number of an earlier database is too old to resume from.
     ///
     /// # Errors
     ///
     /// The file cannot be opened or written.
-    pub fn open(dir: &Path) -> rusqlite::Result<Self> {
+    pub fn open(dir: &Path, now: i64) -> rusqlite::Result<Self> {
         let conn = Connection::open(dir.join(DB_FILE))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        if conn.execute(
+            "INSERT OR IGNORE INTO counter (id, seq) VALUES (1, ?1)",
+            [now],
+        )? > 0
+        {
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('events_floor', ?1)",
+                [now.to_string()],
+            )?;
+        }
+        conn.execute_batch("COMMIT")?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

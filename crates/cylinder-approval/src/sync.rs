@@ -148,6 +148,15 @@ pub struct Wait {
     pub seconds: u32,
 }
 
+/// How much of what waits for the box the answer may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncScope {
+    /// Only decisions for requests this body names in `requests`, `resolutions` or `wait`, and no
+    /// commands: a job carries the answer, and it must not see what others asked for.
+    Requests,
+}
+
 /// What a box hands to the hub, signed by the box key as one body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncBody {
@@ -174,6 +183,9 @@ pub struct SyncBody {
     pub commands: Vec<CommandResult>,
     /// Wait for a decision on this request.
     pub wait: Option<Wait>,
+    /// Narrows the answer; absent, it holds everything that waits for the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<SyncScope>,
 }
 
 impl Body for SyncBody {
@@ -218,11 +230,15 @@ pub struct DecisionDelivery {
     pub signed: Signed,
 }
 
-/// A request the hub did not take.
+/// A request or a grant snapshot the hub did not take.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusedRequest {
-    /// The id the request gives itself, or `None` when it cannot be read.
+    /// The id the request gives itself; `None` when it cannot be read, or for a grant.
+    #[serde(default)]
     pub request: Option<String>,
+    /// The grant whose snapshot this is about; `None` for a request.
+    #[serde(default)]
+    pub grant: Option<String>,
     /// An error code of contract 5.2, such as `rate_limited` or `invalid`.
     pub code: String,
     /// For people.
@@ -238,7 +254,7 @@ pub struct RefusedRequest {
 pub struct SyncAnswer {
     /// What need not be sent again.
     pub acked: Acked,
-    /// Requests the hub did not take.
+    /// Requests and grants the hub did not take.
     #[serde(default)]
     pub refused: Vec<RefusedRequest>,
     /// A newer roster, if there is one.
@@ -286,6 +302,7 @@ mod tests {
                 request: "ar_1".into(),
                 seconds: MAX_WAIT_SECONDS,
             }),
+            scope: None,
         };
         let key = ed25519_from_seed(&[1; 32]);
         let read = Signed::seal(&body, &key).unwrap();
@@ -298,6 +315,32 @@ mod tests {
             seconds: MAX_WAIT_SECONDS + 1,
         });
         assert_eq!(Signed::seal(&longer, &key).unwrap_err().code(), "malformed");
+    }
+
+    #[test]
+    fn an_unknown_scope_is_refused() {
+        let body = |scope: &str| {
+            format!(
+                r#"{{"v":1,"box":"devbox","time":1,"nonce":"{}","roster_version":1,"requests":[],"resolutions":[],"grants":[],"audit":{{"after":0,"records":[]}},"commands":[],"wait":null{scope}}}"#,
+                "0".repeat(32)
+            )
+        };
+        let read = |scope: &str| SyncBody::parse(body(scope).as_bytes());
+        let full = read("").unwrap();
+        assert_eq!(full.scope, None);
+        assert_eq!(serde_json::to_string(&full).unwrap(), body(""));
+        let scoped = read(r#","scope":"requests""#).unwrap();
+        assert_eq!(scoped.scope, Some(SyncScope::Requests));
+        for bad in [
+            r#""all""#,
+            r#""""#,
+            "1",
+            r#"["requests"]"#,
+            r#"{"requests":null}"#,
+        ] {
+            let refused = read(&format!(r#","scope":{bad}"#)).unwrap_err();
+            assert_eq!(refused.code(), "malformed", "{bad}");
+        }
     }
 
     #[test]

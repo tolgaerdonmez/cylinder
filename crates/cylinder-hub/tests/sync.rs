@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use common::{World, box_key, code, wait};
 use cylinder_approval::Verb;
 use cylinder_approval::soft::ed25519_from_seed;
+use cylinder_approval::sync::SyncScope;
 use serde_json::json;
 
 #[tokio::test]
@@ -115,4 +116,53 @@ async fn the_51st_request_is_refused() {
     assert_eq!(second["requests"].as_array().unwrap().len(), 20);
     assert!(second["next_before"].is_null());
     world.asked("mac", "word").await;
+}
+
+#[tokio::test]
+async fn a_scoped_sync_gets_only_its_own_decision() {
+    let world = World::new().await;
+    let own = world.asked("devbox", "strong").await;
+    let other = world.asked("devbox", "strong").await;
+    for request in [&own, &other] {
+        let answer = world.decide(&world.phone, request, Verb::Approve).await;
+        assert_eq!(answer.body["state"], "submitted");
+    }
+    world
+        .sync("devbox", |b| {
+            b.grants.push(common::grant("g_1", "auto", "active", "a"));
+        })
+        .await;
+    let (_, command, _) = world.end("devbox", "g_1").await;
+
+    let named = json!([own.id]);
+    let ids = |answer: &serde_json::Value| -> serde_json::Value {
+        let list = answer["decisions"].as_array().unwrap();
+        list.iter().map(|d| d["request"].clone()).collect()
+    };
+    let waiting = world
+        .sync("devbox", |b| {
+            b.scope = Some(SyncScope::Requests);
+            b.wait = Some(wait(&own.id, 5));
+        })
+        .await;
+    let handed = world
+        .sync("devbox", |b| {
+            b.scope = Some(SyncScope::Requests);
+            b.requests.push(own.signed().clone());
+        })
+        .await;
+    for answer in [&waiting, &handed] {
+        assert_eq!(ids(answer), named);
+        assert_eq!(answer["commands"], json!([]));
+        assert!(answer["roster"].is_object());
+        assert!(!answer.to_string().contains(&other.id));
+    }
+    let nothing = world
+        .sync("devbox", |b| b.scope = Some(SyncScope::Requests))
+        .await;
+    assert_eq!(ids(&nothing), json!([]));
+
+    let full = world.sync("devbox", |_| {}).await;
+    assert_eq!(ids(&full), json!([own.id, other.id]));
+    assert_eq!(full["commands"], json!([command]));
 }
