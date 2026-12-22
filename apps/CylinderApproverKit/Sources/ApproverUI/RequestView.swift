@@ -100,7 +100,7 @@ struct RequestPage: View {
     static func title(_ request: RequestModel?) -> String {
         guard let request else { return "Request" }
         if request.verifiedContent == nil { return "Not verified" }
-        return request.isDangerous ? "Strong request" : "Request"
+        return request.isDangerous ? "\(Wording.dangerName(request.content?.tier)) request" : "Request"
     }
 
     // MARK: The two layouts
@@ -246,7 +246,7 @@ struct RequestPage: View {
         case .capabilities, .risks:
             if let request, let content {
                 VStack(alignment: .leading, spacing: Metrics.gap) {
-                    if part == plan.firstFact { CheckedHead(request: request, content: content) }
+                    if part == plan.firstFact { CheckedHead(request: request, content: content, isOpen: isOpen) }
                     if part == .risks {
                         RisksSection(content: content)
                     } else {

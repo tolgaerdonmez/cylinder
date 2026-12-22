@@ -135,8 +135,8 @@ import Testing
         }
         #expect(spoken(0, false) == "Cylinder Approver, nothing waits")
         #expect(spoken(1, false) == "Cylinder Approver, 1 request waiting")
-        #expect(spoken(1, true) == "Cylinder Approver, 1 strong request waiting")
-        #expect(spoken(3, true) == "Cylinder Approver, 3 requests waiting, at least one of them strong")
+        #expect(spoken(1, true) == "Cylinder Approver, 1 high-risk request waiting")
+        #expect(spoken(3, true) == "Cylinder Approver, 3 requests waiting, at least one of them high-risk")
     }
     #endif
 }

@@ -13,7 +13,7 @@ struct DangerBand: View {
             Image(systemName: "exclamationmark.triangle.fill").font(.title2).accessibilityLabel("Warning")
             FlexRow(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Strong approval").font(.headline)
+                    Text("\(Wording.dangerName(content.tier)) approval").font(.headline)
                     Text(verbatim: Wording.danger(content)).font(.subheadline)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -122,7 +122,7 @@ struct FactLine: View {
         FlexRow {
             HStack(spacing: 6) {
                 CylinderMark().font(.footnote).foregroundStyle(.secondary)
-                if request.isDangerous { Chip("strong", .filledDanger) } else { Chip(tier: content.tier) }
+                Chip(tier: content.tier, filled: request.isDangerous)
             }
             Text(verbatim: text)
                 .font(font)
@@ -191,16 +191,24 @@ struct CapabilityRow: View {
 struct CheckedHead: View {
     let request: RequestModel
     let content: RequestContent
+    /// While it can be answered: by whom.
+    let isOpen: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Label("cylinder checked", systemImage: "cylinder.split.1x2.fill")
-                .font(.subheadline.weight(.semibold))
-            Spacer()
-            if request.isDangerous { Chip("strong", .filledDanger) } else { Chip(tier: content.tier) }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Label("cylinder checked", systemImage: "cylinder.split.1x2.fill")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Chip(tier: content.tier, filled: request.isDangerous)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            if isOpen {
+                Text(Wording.whoAnswers(content.tier)).font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 

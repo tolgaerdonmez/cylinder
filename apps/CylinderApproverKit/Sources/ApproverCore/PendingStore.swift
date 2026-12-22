@@ -111,8 +111,11 @@ final class PendingStore: PendingProviding {
         watchExpiry()
     }
 
+    /// What waits for the owner alone, then what an orchestrator may decide too, there again the
+    /// dangerous ones first.
     private static func order(_ request: RequestModel) -> (Int, Date, String) {
-        (request.isDangerous ? 0 : 1, request.expiresAt ?? .distantFuture, request.id)
+        let rank = !request.isDangerous ? 2 : request.content?.tier == .word ? 1 : 0
+        return (rank, request.expiresAt ?? .distantFuture, request.id)
     }
 
     private func watchExpiry() {

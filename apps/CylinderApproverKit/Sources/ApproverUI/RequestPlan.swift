@@ -10,7 +10,7 @@ extension RequestModel {
 
 struct RequestPlan: Equatable {
     enum Part: Hashable {
-        /// Opaque, with the word "Strong". Always first.
+        /// Opaque, with the word "Strong" or "High-risk". Always first.
         case danger
         /// How it ended, or where the answer is.
         case outcome

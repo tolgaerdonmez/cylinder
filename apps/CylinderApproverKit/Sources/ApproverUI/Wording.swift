@@ -360,6 +360,16 @@ enum Wording {
             lines: [refusal.message, "You can decide again."])
     }
 
+    /// What a dangerous request is called. "Strong" only where the owner alone decides; one that is
+    /// dangerous for its access may still be one an orchestrator can answer.
+    static func dangerName(_ tier: Tier?) -> String { tier == .word ? "High-risk" : "Strong" }
+
+    /// Who may answer.
+    static func whoAnswers(_ tier: Tier) -> String {
+        tier == .word
+            ? "Your orchestrator may answer this too. The first answer counts." : "Only you can answer this."
+    }
+
     /// The danger band's second line.
     static func danger(_ content: RequestContent) -> String {
         ([content.highestAccess.map { "\($0) access" } ?? content.title] + content.labels.map { "labelled \($0)" })

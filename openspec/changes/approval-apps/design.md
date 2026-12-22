@@ -71,7 +71,7 @@ The owner chose the layout "Inbox" (2026-12-22) out of three that were built as 
 
 | Tab | Content |
 |---|---|
-| **Requests** (first) | Which boxes are connected, under the title. "Waiting for you": each request a row like a mail: who, the agent's sentence, two lines of its reason, one line from cylinder; dangerous first. With none: "Nothing is waiting for you" and when the owner was last asked. "Holding access now": while something waits, one line with the counts; on a quiet day the grants a person approved, in cylinder's plain words, and the automatic ones as one line. "Earlier requests" with the agent's sentence and the result. Last, one line and a bar from the hub's daily statistics. |
+| **Requests** (first) | Which boxes are connected, under the title. "Waiting for you": each request a row like a mail: who, the agent's sentence, two lines of its reason, one line from cylinder; those only the owner decides first, then the dangerous ones. With none: "Nothing is waiting for you" and when the owner was last asked. "Holding access now": while something waits, one line with the counts; on a quiet day the grants a person approved, in cylinder's plain words, and the automatic ones as one line. "Earlier requests" with the agent's sentence and the result. Last, one line and a bar from the hub's daily statistics. |
 | **Access** | Active grants grouped by who gave them: you approved (strong first), your orchestrator approved, automatic (folded per profile); each with job, box, who approved, idle and hard end; End. |
 | **Activity** | Default "Notable": each attention and notable event, routine events as the hub's hourly rollups. Filters "Asked you" and "Everything", a box filter. A note says the list is a report from the hub. |
 | **Boxes** | Boxes (kind, enforced or advisory, fingerprint, last seen, fresh, counts), approver devices (presence, tiers, last decision), this device, unpair. |
@@ -92,11 +92,11 @@ A reader can tell who speaks without reading a label.
 
 Built only from the verified signed body, in this order (contract 1.8 allows the explanation to stand first):
 
-1. Dangerous only: the danger band with the word "Strong", the widest access, the owner's labels and the time left.
+1. Dangerous only: the danger band with the word "Strong", or "High-risk" when an orchestrator may decide it too, the widest access, the owner's labels and the time left.
 2. Who asks. What the agent claims (job, harness) is quoted, with "names given by the agent"; what the box observed (`requester.observed`) is a line of its own. The advisory label when the box is not enforced. The time left.
 3. Not dangerous: cylinder's one line, with tier, widest access, target and longest lifetime. So a fact stands above the agent's words in both cases.
 4. The agent's explanation, what it wants to do and why, as a letter, in full.
-5. "cylinder checked": each capability with cylinder's plain words, verdict, access and the owner's labels, then the canonical string in a monospaced face, never truncated. On a dangerous request with a tick.
+5. "cylinder checked", with one line on who may answer: only the owner, or his orchestrator too, and then the first answer counts. Each capability with cylinder's plain words, verdict, access and the owner's labels, then the canonical string in a monospaced face, never truncated. On a dangerous request with a tick.
 6. Cylinder's risk lines, without a tick. On a dangerous request they stand above the capabilities, under the same heading, so that nobody gets to the ticks and to approve past them.
 7. The terms: lifetime and mode, and a shorter lifetime (presets up to the request's maximum; none for one run). For a job's request first how far the approval reaches, and the command.
 8. A one-line note for the agent, sent with an approval or a denial. On the Mac it is next to the buttons.

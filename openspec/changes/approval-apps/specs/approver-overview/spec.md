@@ -82,6 +82,13 @@ The explanation SHALL be shown as the agent's words. It SHALL come from the sign
 - **WHEN** no such request is at hand
 - **THEN** the explanation from the hub's list is shown as the agent's words, with the note that nobody has checked it
 
+### Requirement: A grant shows why an orchestrator approved it
+Where the approved request of a grant is among the earlier ones and verifies, and an orchestrator decided it, the grant's row and page SHALL show the orchestrator's reason as an agent's words.
+
+#### Scenario: Reason at hand
+- **WHEN** an orchestrator approved a grant whose request is among the earlier ones
+- **THEN** its reason is shown in quotation marks and in the agent's typeface
+
 ### Requirement: A grant says what it was approved for
 A grant with a `scope` SHALL be shown as "one run" or as extending its parent's job, together with its parent, and its `command` SHALL be shown like on the request screen, as the agent's words.
 

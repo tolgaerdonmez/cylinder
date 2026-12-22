@@ -88,6 +88,7 @@ struct ActionBar: View {
 
     private func approve(isDangerous: Bool) -> some View {
         let readiness = decision.readiness
+        let danger = Wording.dangerName(request?.content?.tier).lowercased()
         return AsyncButton {
             guard let request else { return }
             await decision.approve(request, options)
@@ -100,7 +101,7 @@ struct ActionBar: View {
                 } else if readiness == .noScopePicked {
                     Text("Pick how long")
                 } else {
-                    Label(isDangerous ? "Approve strong" : "Approve", systemImage: PresenceSymbol.name)
+                    Label(isDangerous ? "Approve \(danger)" : "Approve", systemImage: PresenceSymbol.name)
                 }
             }
             .fontWeight(.semibold)
@@ -109,7 +110,7 @@ struct ActionBar: View {
             if isDangerous, readiness == .ready { text.foregroundStyle(Tone.danger) } else { text }
         }
         .disabled(readiness != .ready)
-        .accessibilityHint(isDangerous ? "A strong approval" : "")
+        .accessibilityHint(isDangerous ? "A \(danger) approval" : "")
     }
 }
 
