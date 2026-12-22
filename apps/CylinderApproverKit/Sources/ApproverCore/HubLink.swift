@@ -115,7 +115,7 @@ final class HubLink {
 
     private func setEndpoints(_ addresses: [String]) {
         endpoints = addresses.compactMap { try? HubEndpoint.parse($0, platform: configuration.platform) }
-        if endpoint.map({ !endpoints.contains($0) }) ?? true { endpoint = endpoints.first }
+        endpoint = endpoints.first
     }
 
     var hasOtherAddresses: Bool { endpoints.count > 1 }
@@ -194,13 +194,15 @@ final class HubLink {
     ) async throws(CallFailure) -> [Item] {
         var items: [Item] = []
         var before: Int64?
+        var count = 0
         repeat {
+            count += 1
             let from = before
             let (some, next) = try await call { try await page($0, from) }
             items += some
             // A page that does not go on is the last one.
             before = some.isEmpty || next == from ? nil : next
-        } while before != nil && items.count < most
+        } while before != nil && items.count < most && count < 50
         return items
     }
 }

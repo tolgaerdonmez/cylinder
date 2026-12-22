@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status: scaffold.** The package has its interfaces, contract models and fixtures. The logic, the screens and the apps are still placeholders.
+**Status:** the package works against the hub, without screens. `ApproverUI` and the apps are still placeholders.
 
 ## Test
 
@@ -87,6 +87,32 @@ Everything an app believes about a request goes through this module. It reads as
 - `AgentText` is always one line without control or direction characters. A signed body with such a character in any text or field name is unreadable, so labels, risk lines and capability strings of a verified request have none; those of the hub's unsigned lists may.
 
 **Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
+
+## ApproverCore
+
+The state and the actions of both apps, without layout. An app makes one `Sessions.live(SessionConfiguration(…))`, calls `start()` and `setForeground`, and gives it to the views.
+
+**What was shown is what is signed.** `DecisionFlow` keeps the signed bytes with the result of the checks; the model on screen and the decision are both made from them. Every action takes the `RequestModel` on screen and does nothing when that is no longer the one held.
+
+| Rule | Where |
+|---|---|
+| Approve needs: verified, a known kind, a tier this device may decide by the owner's roster, a live hub, every tick, one second on screen, the app in front | `DecisionProviding.readiness` |
+| A dangerous request: tick every capability that is not automatic. The core keeps the ticks and clears them when the bytes change | `capabilitiesToConfirm`, `confirm` |
+| One prompt per approval, none for deny. A retry sends the same signature | `approve`, `deny`, `sendAgain` |
+| "Decided here" only when the hub's answer holds this device's own signature | `DecisionPhase` |
+| Boxes, devices, tiers and hub addresses come from the owner's roster; the hub adds counts and times | `RosterProviding` |
+| Keys go when the owner says so or signed a roster without this device. A hub's `device_revoked` only stops the app and asks: `Connection.saysDeviceWasRemoved`, `forgetPairing` | `SessionProviding` |
+
+- **On screen**: call `setOnScreen(true)` when a request appears and `false` when it goes. Without it approve stays off.
+- **Foreground**: on iPhone, `setForeground(false)` only for the scene phase `background`; Face ID makes a scene `inactive`. On the Mac, `true` once at launch.
+- **One by one**: `PendingProviding.queue`, `postpone`, `bringBack`. **What agents hold**: `GrantsProviding.counts`, `automaticByProfile`, `endingWith`.
+- **Badge and menu bar** come from the hub's counts (`badge`, `menuBar`), never from counting rows.
+- **Notifications**: the app implements `NotificationDelivery`; the core decides what is posted and removed, each once. Requests that fail a check share one notification.
+- **Background refresh**: in the `BGAppRefreshTask`, ask for the next one after `BackgroundRefresh.earliest` and call `refreshInBackground()`. `backgroundWait()` is the call for the long-poll experiment.
+- **Push**: pass a `PushConfiguration` only in a build with the entitlement. When `push.isOffered` turns true, ask the system for a token and call `setToken`. The extension calls `PushText.rewrite`, and keeps the generic text on `nil`.
+- **Widget**: `WidgetSnapshot.fetch` or `.load`, then `WidgetEntryModel.timeline`.
+- **Mac only**: `DeviceAdmins.live()` runs `cy device pair` and `cy device remove`. `phoneAccess` says when phones cannot reach this Mac. The Mac keeps the address it paired with first and tries the roster's after it.
+- **On disk** are three files for display: the last lists, the widget's counts, which notifications were posted. A request read from there is checked like any other.
 
 ## Fake hub
 

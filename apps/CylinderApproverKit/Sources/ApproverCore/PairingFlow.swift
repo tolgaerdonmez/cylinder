@@ -42,13 +42,20 @@ final class PairingFlow: PairingProviding {
             phase = .failed(.badLink(error))
             return
         }
-        guard !parsed.isExpired(at: UnixMs(link.now)) else { return phase = .failed(.offerExpired) }
+        guard !parsed.isExpired(at: UnixMs(link.now)) else {
+            phase = .failed(.offerExpired)
+            return
+        }
         guard let endpoint = try? HubEndpoint.parse(parsed.hub, platform: link.configuration.platform) else {
-            return phase = .failed(.addressNotAllowed(parsed.hub))
+            phase = .failed(.addressNotAllowed(parsed.hub))
+            return
         }
         let presence = await link.configuration.keyStore.presenceAvailability()
         guard run == self.run else { return }
-        guard presence != .unavailable else { return phase = .failed(.noPresence) }
+        guard presence != .unavailable else {
+            phase = .failed(.noPresence)
+            return
+        }
         let model = OfferModel(
             hubAddress: endpoint.description, ownerFingerprint: parsed.ownerFingerprint,
             expiresAt: parsed.expiresAt.date, source: source, presence: presence)
@@ -60,8 +67,14 @@ final class PairingFlow: PairingProviding {
         guard isUnpaired(), case .offered(let shown) = phase, let (offer, endpoint, model) = offer, model == shown,
             DeviceName.isAllowed(deviceName)
         else { return }
-        guard !offer.isExpired(at: UnixMs(link.now)) else { return phase = .failed(.offerExpired) }
-        guard Self.isAllowed(presence, model.presence) else { return phase = .failed(.noPresence) }
+        guard !offer.isExpired(at: UnixMs(link.now)) else {
+            phase = .failed(.offerExpired)
+            return
+        }
+        guard Self.isAllowed(presence, model.presence) else {
+            phase = .failed(.noPresence)
+            return
+        }
         let run = run
         phase = .claiming
         let task = Task { () -> Result<Void, Failed> in

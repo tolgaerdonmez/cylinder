@@ -25,7 +25,8 @@ public final class FixtureSession: SessionProviding {
     public var phoneAccess = PhoneAccess.unknown
     public var menuBar: MenuBarState {
         MenuBarState(
-            pending: fixturePending.requests.count, hasDangerous: fixturePending.requests.contains(where: \.isDangerous))
+            pending: fixturePending.requests.count,
+            hasDangerous: fixturePending.requests.contains(where: \.isDangerous))
     }
     public var badge: Int { fixturePending.requests.count(where: \.canDeny) }
     @ObservationIgnored private var decisions: [String: FixtureDecision] = [:]
@@ -266,7 +267,9 @@ public final class FixtureActivity: ActivityProviding {
             switch filter {
             case .notable: fixtures.activity
             case .attention:
-                fixtures.activity.filter { if case .event(let event) = $0 { event.level == .attention } else { false } }
+                fixtures.activity.filter {
+                    if case .event(let event) = $0 { event.level == .attention } else { false }
+                }
             case .everything:
                 fixtures.activity.flatMap { entry in
                     if case .rollup = entry { fixtures.rollupEvents.map(ActivityEntry.event) } else { [entry] }

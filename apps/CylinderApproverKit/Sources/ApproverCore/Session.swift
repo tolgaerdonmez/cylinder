@@ -217,10 +217,12 @@ final class Session: SessionProviding {
 
     /// A name as one word of a shell command the owner copies.
     static func shellWord(_ name: String) -> String {
-        let plain = !name.isEmpty && !name.hasPrefix("-") && name.utf8.allSatisfy {
-            (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0)
-                || [0x2D, 0x2E, 0x5F].contains($0)
-        }
+        let plain =
+            !name.isEmpty && !name.hasPrefix("-")
+            && name.utf8.allSatisfy {
+                (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0)
+                    || [0x2D, 0x2E, 0x5F].contains($0)
+            }
         let quoted = "'" + name.replacingOccurrences(of: "'", with: "'\\''") + "'"
         return plain ? name : name.hasPrefix("-") ? "-- \(quoted)" : quoted
     }
@@ -497,11 +499,14 @@ final class Session: SessionProviding {
     private func checkPhoneAccess() async {
         switch link.endpoint {
         case .loopback, .unixSocket: break
-        default: return phoneAccess = .unknown
+        default:
+            phoneAccess = .unknown
+            return
         }
         let addresses = link.remoteAddresses
         guard !addresses.isEmpty, let own = try? await link.call({ try await $0.info() }) else {
-            return phoneAccess = .unknown
+            phoneAccess = .unknown
+            return
         }
         var found = await phoneAccess(to: addresses, own)
         if case .unreachable = found {

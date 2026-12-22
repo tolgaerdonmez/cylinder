@@ -101,7 +101,13 @@ enum ReadableJSON {
                 } else {
                     out.unicodeScalars.append(scalar)
                 }
-                if escaped { escaped = false } else if scalar == "\\" { escaped = true } else if scalar == "\"" { inString = false }
+                if escaped {
+                    escaped = false
+                } else if scalar == "\\" {
+                    escaped = true
+                } else if scalar == "\"" {
+                    inString = false
+                }
                 continue
             }
             switch scalar {
@@ -121,7 +127,8 @@ enum ReadableJSON {
                 newLine()
             case ":": out += ": "
             case " ", "\t", "\n", "\r": break
-            default: if PlainLine.breaksRule(scalar) { out += escape(scalar) } else { out.unicodeScalars.append(scalar) }
+            default:
+                if PlainLine.breaksRule(scalar) { out += escape(scalar) } else { out.unicodeScalars.append(scalar) }
             }
         }
         return out

@@ -43,7 +43,7 @@ final class DecisionFlow: DecisionProviding {
     private(set) var notice: DecisionNotice?
     private(set) var revision = 0
     private(set) var confirmed: Set<Int> = []
-    private var isSettled = false
+    private(set) var isSettled = false
     private var isOnScreen = false
     /// Shared with the session: the decide key is gone.
     private let keys: DecideKeyState

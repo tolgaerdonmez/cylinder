@@ -155,7 +155,9 @@ final class GrantsStore: GrantsProviding {
         } catch {
             guard !error.isMoot else { return }
             if error.refusal?.code == .expired { return set(.expired, of: grant) }
-            if error.refusal?.code == .replayed || error.refusal == nil { return set(.failed(error.problem), of: grant) }
+            if error.refusal?.code == .replayed || error.refusal == nil {
+                return set(.failed(error.problem), of: grant)
+            }
             // The hub will not take this command. The next try makes a new one.
             endings[grant]?.command = nil
             set(.failed(error.problem), of: grant)

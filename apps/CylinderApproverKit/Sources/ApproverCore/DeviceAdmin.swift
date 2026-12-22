@@ -126,9 +126,15 @@ final class CyDeviceCommand: DeviceAdminProviding {
     /// Runs `cy` and hands each line to `take`, which returns `false` for one it cannot use.
     private func run(_ arguments: [String], command: String, _ take: (CyStep) -> Bool) async {
         cyPath = places.first(where: FileManager.default.isExecutableFile)
-        guard let cyPath else { return phase = .unavailable(command: command) }
+        guard let cyPath else {
+            phase = .unavailable(command: command)
+            return
+        }
         let process: CyProcess
-        do { process = try CyProcess(cyPath, arguments) } catch { return phase = .unavailable(command: command) }
+        do { process = try CyProcess(cyPath, arguments) } catch {
+            phase = .unavailable(command: command)
+            return
+        }
         running = process
         isCancelled = false
         for await line in process.lines where !isOver {
@@ -163,8 +169,11 @@ final class CyProcess: Sendable {
     private final class Collected: @unchecked Sendable {
         private let lock = NSLock()
         private var data = Data()
+        private var isOver = false
         func append(_ more: Data) { lock.withLock { data = (data + more).suffix(4096) } }
+        func finish() { lock.withLock { isOver = true } }
         var text: String { lock.withLock { String(decoding: data, as: UTF8.self) } }
+        var isComplete: Bool { lock.withLock { isOver } }
     }
 
     init(_ path: String, _ arguments: [String]) throws {
@@ -188,15 +197,15 @@ final class CyProcess: Sendable {
         try process.run()
         self.process = process
         let errors = errors
-        let reading = Task.detached {
-            while let some = try? problems.fileHandleForReading.read(upToCount: 4096), !some.isEmpty {
-                errors.append(some)
-            }
+        Thread.detachNewThread {
+            while case let some = problems.fileHandleForReading.availableData, !some.isEmpty { errors.append(some) }
+            errors.finish()
         }
         end = Task {
             var last: Int32 = -1
             for await status in codes { last = status }
-            _ = await reading.value
+            // A program that `cy` left behind may hold the pipe open. Nobody waits for that one.
+            for _ in 0..<50 where !errors.isComplete { try? await Task.sleep(for: .milliseconds(10)) }
             return last
         }
         lines = AsyncStream { continuation in

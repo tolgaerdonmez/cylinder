@@ -93,7 +93,9 @@ final class RosterStore: RosterProviding {
 
     private func note(from old: VerifiedRoster) {
         guard let new = link.roster?.roster else { return }
-        func notices(_ change: DeviceNotice.Change, _ devices: [RosterDevice], not others: [RosterDevice]) -> [DeviceNotice] {
+        func notices(_ change: DeviceNotice.Change, _ devices: [RosterDevice], not others: [RosterDevice])
+            -> [DeviceNotice]
+        {
             devices.filter { device in
                 // Another decide key under a known id is another approver.
                 device.id != link.deviceID
