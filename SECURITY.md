@@ -88,6 +88,7 @@ They are removed when the job exits; after a crash or `kill -9` they stay on dis
 There is no plugin sandbox.
 Installs are pinned by content hash, approved per machine, `strong` by default and run no plugin code, but a plugin that is installed and loaded can do anything the owner's user can, including reading cylinder's state.
 Install only plugins you would run as yourself.
+Installed plugins take no part in grants, so none of them can guard one: `cy` refuses to install a plugin that listens to `policy/decide` or provides capabilities.
 
 ### Manifest rollback and the default branch
 

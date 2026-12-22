@@ -150,6 +150,7 @@ fn sample(root: &Path, name: &str) -> PathBuf {
     let dir = root.join(name);
     if !dir.exists() {
         copy_tree(&repo().join("plugins/samples").join(name), &dir);
+        plugin_support::only_called_parts(&dir);
     }
     dir
 }

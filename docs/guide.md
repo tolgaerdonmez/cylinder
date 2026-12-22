@@ -503,6 +503,9 @@ A plugin directory holds a `cylinder-plugin.toml` manifest; `cy plugin schema` p
 - `sdk/ts`, `sdk/python`: the TypeScript and Python SDKs; a plugin vendors the SDK file next to itself.
 - `plugins/samples`: conformance samples in TypeScript and Python, and the `deploy-box-ssh` script plugin.
 
+Installed plugins add commands, services and filters for what plugin commands print (`render/output`). They take no part in grants: this version never asks an installed plugin to decide, approve or issue anything.
+So `cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a `[providers.…]` entry or a listener on another event such as `policy/decide` (`plugin-never-called`), and `cy plugin doctor` reports one that was installed before. The samples have such parts for the protocol's tests, so they cannot be installed as they are.
+
 `cy plugin add <source>` shows the manifest and installs only with the approval the kernel asks for (`strong` by default; the owner may lower `cylinder:plugins/<name>#install` in `policy.toml`).
 A source is a directory, `github:owner/repo[/subdir][@tag]` (the release asset for this OS and architecture, else the repository tree), an `https://` `.tar.gz`/`.tgz`/`.zip`, `npm:<package>[@version]`, `pypi:<package>[==version]`, or a plugin name from an index (`cy plugin index add <name> <source>`, `cy plugin search`).
 Installs run no plugin code: npm lifecycle scripts never run, PyPI installs only pure-Python wheels, and a package must ship its dependencies (bundled npm dependencies, vendored Python modules).

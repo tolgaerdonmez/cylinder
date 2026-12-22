@@ -24,6 +24,20 @@ Installing SHALL be decided as the capability `cylinder:plugins/<name>#install` 
 - **WHEN** the owner policy sets the install capability to `auto` and `cy plugin add --unsigned` runs
 - **THEN** the plugin is installed, pinned and an audit record names it
 
+### Requirement: Only plugins that are called
+`cy plugin add`, `upgrade`, `enable` and `sync` SHALL refuse a plugin (`plugin-never-called`, nothing changes) whose manifest declares a capability provider, or a listener on an event that no command of this version dispatches to installed plugins; the events that are dispatched are `render/output` and `state/changed`.
+
+#### Scenario: Policy plugin refused
+- **WHEN** `cy plugin add` is given a plugin that listens to `policy/decide`
+- **THEN** it exits 1, names the listener, and nothing is installed or pinned
+
+### Requirement: Plugins and grants
+Installed plugins take no part in grants: `cy grant` and `cy approve` SHALL NOT depend on them, whatever the plugin protocol lets a host do. `cy plugin doctor` SHALL report an installed plugin with a part that is never called.
+
+#### Scenario: Installed before
+- **WHEN** a plugin with a capability provider was installed by an older version and `cy plugin doctor` runs
+- **THEN** it reports the plugin and names the provider
+
 ### Requirement: Content-addressed store and pins
 An installed plugin SHALL be copied into a read-only, content-addressed store under the state directory and pinned in the owner config with its source, version, tree hash, manifest hash and whether it was signed. Symbolic links in a plugin tree SHALL be refused. Before a plugin's code runs, the host SHALL verify the stored tree against the pinned hash and refuse a plugin that does not match until it is re-approved.
 

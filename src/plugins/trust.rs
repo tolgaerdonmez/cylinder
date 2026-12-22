@@ -104,6 +104,33 @@ pub enum TrustError {
         /// Which kinds.
         kinds: String,
     },
+    /// The plugin counts on something this version of `cy` never calls.
+    #[error(
+        "plugin `{name}` would do less than it says: this version of cy never calls its {}",
+        what.join(", ")
+    )]
+    NeverCalled {
+        /// The plugin.
+        name: String,
+        /// Its providers and listeners that are never called.
+        what: Vec<String>,
+    },
+}
+
+/// Refuses a plugin with a part this version never calls (see [`super::never_called`]).
+///
+/// # Errors
+///
+/// [`TrustError::NeverCalled`].
+pub fn check_called(manifest: &Manifest) -> Result<(), TrustError> {
+    let what = super::never_called(manifest);
+    if what.is_empty() {
+        return Ok(());
+    }
+    Err(TrustError::NeverCalled {
+        name: manifest.name.clone(),
+        what,
+    })
 }
 
 impl TrustError {
@@ -120,6 +147,7 @@ impl TrustError {
             Self::Source(_) => "plugin-source",
             Self::HashMismatch { .. } => "plugin-hash-mismatch",
             Self::OpenEffects { .. } => "plugin-open-effects",
+            Self::NeverCalled { .. } => "plugin-never-called",
         }
     }
 
@@ -137,6 +165,11 @@ impl TrustError {
             Self::AlreadyInstalled(name) => {
                 Some(format!("use `cy plugin upgrade {name} [<source>]`"))
             }
+            Self::NeverCalled { .. } => Some(
+                "installed plugins add commands, services and output filters; they take no part \
+                 in grants. Policy goes into policy.toml"
+                    .to_owned(),
+            ),
             Self::OpenEffects { .. } => Some(
                 "end the grants that own them first, or pass `--abandon` (a `strong` decision)"
                     .to_owned(),
