@@ -33,8 +33,12 @@ public enum FakeScene: String, Sendable, CaseIterable {
     /// A running job asks for more (contract 1.9): with a command, without one, and with a command
     /// written to mislead. A box takes the picked scope.
     case jobAsks = "job-asks"
-    /// The same on a hub of before contract 1.9: it refuses a decision that names a scope.
+    /// The same on a hub of before contract 1.9: it refuses a decision that names a scope or a list
+    /// of capabilities.
     case jobAsksOldHub = "job-asks-old-hub"
+    /// Requests that can be approved in part (contract 1.11), a strong and a harmless one, and one
+    /// that takes only everything.
+    case inPart = "in-part"
     /// A newer roster adds an approver device.
     case newDevice = "new-device"
     /// 8000 activity rows.

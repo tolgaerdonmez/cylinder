@@ -28,9 +28,11 @@ final class HubLink {
     private(set) var roster: VerifiedRoster?
     private(set) var endpoint: HubEndpoint?
     var connection: Connection = .connecting
-    /// The hub takes a decision with a scope. `false` until it says so: a hub of before contract 1.9
-    /// refuses the whole decision.
-    private(set) var hubTakesScope = false
+    /// What the hub says it takes. An older one refuses a whole decision for a scope or a list it does
+    /// not know, so nothing counts until it says so.
+    private var hubFeatures: HubInfo.Features?
+    var hubTakesScope: Bool { hubFeatures?.scope ?? false }
+    var hubTakesPartial: Bool { hubFeatures?.partial ?? false }
     /// The app is in front. A decide key is used only then.
     var isForeground = false
 
@@ -74,7 +76,7 @@ final class HubLink {
         self.roster = roster
         setEndpoints(trust.hubURLs)
         connection = .connecting
-        hubTakesScope = false
+        hubFeatures = nil
         return true
     }
 
@@ -85,7 +87,7 @@ final class HubLink {
         endpoints = []
         endpoint = nil
         connection = .connecting
-        hubTakesScope = false
+        hubFeatures = nil
     }
 
     /// Takes a roster when the owner signed it and it is newer. Returns the one held before, `nil`
@@ -175,9 +177,15 @@ final class HubLink {
         }
     }
 
-    /// Asks the hub whether it takes a scope. Without an answer nothing changes.
-    func askAboutScope() async {
-        if let info = try? await call({ try await $0.info() }) { hubTakesScope = info.features.scope }
+    /// Asks the hub what it takes. Without an answer nothing changes.
+    func askWhatItTakes() async {
+        if let info = try? await call({ try await $0.info() }) { hubFeatures = info.features }
+    }
+
+    /// Whether the hub has to say first whether it takes what `request` offers.
+    func mustAsk(about request: ApprovalRequest?) -> Bool {
+        guard let subject = request?.subject else { return false }
+        return subject.scopes != nil && !hubTakesScope || subject.partial != nil && !hubTakesPartial
     }
 
     func failure(_ error: any Error, at endpoint: HubEndpoint) -> CallFailure {

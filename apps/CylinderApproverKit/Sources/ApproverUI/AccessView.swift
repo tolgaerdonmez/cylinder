@@ -146,7 +146,7 @@ struct GrantRow: View {
     private func approvedAt(_ now: Date) -> String {
         guard grant.decidedBy != nil, grant.tier != .auto else { return "" }
         // Never the time of the request: that is not when it was approved.
-        if let resolution { return " \(Wording.atMoment(resolution.at, now: now))" }
+        if let at = grant.decidedAt ?? resolution?.at { return " \(Wording.atMoment(at, now: now))" }
         return grant.startedAt.map { " · in use since \(Wording.moment($0, now: now))" } ?? ""
     }
 }
@@ -318,9 +318,10 @@ struct GrantView: View {
             FactRow("Given", grant.tier == .auto ? "Automatically, by your policy" : decided)
         }
         FactRow("Asked", Wording.moment(grant.createdAt, now: now))
-        if let resolution = grant.request(in: session.pending.earlier)?.resolution {
-            FactRow("Approved", Wording.moment(resolution.at, now: now))
+        if let at = grant.decidedAt ?? grant.request(in: session.pending.earlier)?.resolution.at {
+            FactRow("Approved", Wording.moment(at, now: now))
         }
+        ForEach(Array(grant.refused.enumerated()), id: \.offset) { FactRow("Refused", $1.text) }
         if let started = grant.startedAt { FactRow("In use since", Wording.moment(started, now: now)) }
         FactRow("Last used", grant.lastUsedAt.map { Wording.ago($0, now: now) } ?? "Not yet")
         if let idle = grant.idleExpiresAt { FactRow("Ends if not used", Wording.moment(idle, now: now)) }

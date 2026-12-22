@@ -589,6 +589,7 @@ private final class WatchedDecision: DecisionProviding {
     var notice: DecisionNotice? { inner.notice }
     var revision: Int { inner.revision }
     var confirmed: Set<Int> { inner.confirmed }
+    var answer: ApprovalAnswer { inner.answer }
     var scope: GrantScope? { inner.scope }
     var readiness: ApprovalReadiness { inner.readiness }
     func setOnScreen(_ isOnScreen: Bool) { self.isOnScreen = isOnScreen }

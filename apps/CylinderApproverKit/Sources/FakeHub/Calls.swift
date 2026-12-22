@@ -183,7 +183,7 @@ extension FakeHub {
         return HubInfo(
             protocols: ["cylinder-hub/\(version)"], approval: ["cylinder-approval/\(version)"], hubId: hubID,
             ownerKeyFingerprint: ownerKey.fingerprint!, timeMs: now,
-            features: .init(events: true, push: false, scope: scene != .jobAsksOldHub),
+            features: .init(events: true, push: false, scope: scene != .jobAsksOldHub, partial: scene != .jobAsksOldHub),
             limits: .init(maxBodyBytes: 65_536, maxWaitS: 300, maxPage: 200, maxSkewMs: Self.maxSkewMs))
     }
 
@@ -357,9 +357,10 @@ extension FakeHub {
         let checked = Verifier.request(request.signed, expectedID: id, roster: roster)
         let state = request.row.state
         if scene == .jobAsksOldHub, let body = posted.body,
-            (try? ContractJSON.decoder().decode(Decision.self, from: body))?.constraints?.scope != nil
+            let limits = (try? ContractJSON.decoder().decode(Decision.self, from: body))?.constraints,
+            limits.scope != nil || limits.capabilities != nil
         {
-            throw Refused.invalid("`constraints.scope` is not known")
+            throw Refused.invalid("a constraint is not known")
         }
         let decision: Decision
         if case .verified = checked.trust {
@@ -494,7 +495,7 @@ extension FakeHub {
             box: grant.box, id: grant.id, seq: grant.seq, state: grant.state, tier: grant.tier, title: grant.title,
             explanation: grant.explanation,
             summary: "grant for `\(grant.job ?? "?")` on box `\(grant.box)` (user mode): \(grant.title)", job: grant.job,
-            profile: grant.profile, repos: grant.repos, mode: "user", harness: grant.harness,
+            profile: grant.profile, repos: grant.repos, mode: grant.mode, harness: grant.harness,
             requester: grant.requester, parentGrant: grant.parent,
             children: grants.filter { $0.box == grant.box && $0.parent == grant.id }.map(\.id),
             decidedBy: grant.decidedBy, device: grant.device, capabilities: grant.capabilities,
@@ -504,7 +505,10 @@ extension FakeHub {
                 && commands.values.contains {
                     $0.status.state == .queued && $0.body.box == grant.box && $0.body.grant == grant.id
                 },
-            reportedAt: box.map(lastSeen) ?? now, scope: grant.scope, command: grant.command)
+            reportedAt: box.map(lastSeen) ?? now, scope: grant.scope, command: grant.command,
+            // `harbor` runs a cylinder of before contract 1.11.
+            refused: grant.box == "harbor" ? nil : grant.refused,
+            decidedAt: grant.box == "harbor" ? nil : grant.decidedAt ?? grant.issuedAt)
     }
 
     private func lastSeen(_ box: Box) -> UnixMs { box.delay == nil ? now : box.lastSeen }

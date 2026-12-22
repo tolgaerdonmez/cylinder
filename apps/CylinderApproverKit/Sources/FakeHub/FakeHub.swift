@@ -458,7 +458,7 @@ actor FakeHub: FakeHubControlling {
         if state == .approved, let grant = FakeGrant(body, resolution: resolution, constraints: constraints) {
             add(grant)
         }
-        log(resolved(body, as: state, resolution))
+        log(resolved(body, as: state, resolution, in: constraints?.capabilities))
     }
 
     /// The box reads a submitted decision.
@@ -553,14 +553,19 @@ actor FakeHub: FakeHubControlling {
             request, .init(level: .attention, at: request.createdAt, box: request.box, action: "grant.pending", title: "requested"))
     }
 
-    private func resolved(_ request: ApprovalRequest, as state: RequestState, _ how: Resolution) -> ActivityEvent {
+    private func resolved(_ request: ApprovalRequest, as state: RequestState, _ how: Resolution, in part: [String]? = nil)
+        -> ActivityEvent
+    {
         let by = how.device.flatMap(name)
-        let detail = [by.map { "by \($0)" }, how.note].compactMap { $0 }.joined(separator: ": ")
+        let left = request.prompt.capabilities.filter { !(part?.contains($0.capability) ?? true) }.map(\.capability)
+        let detail = [by.map { "by \($0)" }, how.note, left.isEmpty ? nil : "refused: " + left.joined(separator: ", ")]
+            .compactMap { $0 }.joined(separator: ": ")
         return about(
             request,
             .init(
                 level: how.decision == nil ? .routine : how.decidedBy == .orchestrator ? .notable : .attention, at: how.at, box: request.box,
-                action: "grant.\(state)", decidedBy: how.decidedBy, device: how.device, title: state.rawValue,
+                action: "grant.\(state)", decidedBy: how.decidedBy, device: how.device,
+                title: left.isEmpty ? state.rawValue : "approved in part",
                 detail: detail.isEmpty ? nil : detail))
     }
 
@@ -609,6 +614,9 @@ struct FakeGrant {
     let maxTtlMs: Int64
     var scope: GrantScope?
     var command: [String]?
+    var mode = "user"
+    var refused: [RequestedCapability] = []
+    var decidedAt: UnixMs?
 
     var ref: GrantRef { GrantRef(box: box, id: id) }
     var idleExpiresAt: UnixMs { (lastUsedAt ?? issuedAt) + .milliseconds(idleTtlMs) }
@@ -624,14 +632,24 @@ extension FakeGrant {
         let scope = subject.scopes == nil ? nil : constraints?.scope ?? .once
         var limits = [constraints?.maxTtlMs ?? subject.maxTtlMs]
         if scope == .once, let once = subject.onceTtlMs { limits.append(once) }
+        let list = constraints?.capabilities
+        let isAllowed = { (one: RequestedCapability) in list?.contains(one.capability) ?? true }
+        let capabilities = request.prompt.capabilities.filter(isAllowed)
+        let refused = request.prompt.capabilities.filter { !isAllowed($0) }
+        // GitHub cannot narrow the user token, so the box takes its App's (contract 4.2).
+        let lostGitHub = refused.contains { $0.capability.hasPrefix("github:") }
+        let repos = subject.repos.filter { repo in
+            !lostGitHub || capabilities.contains { $0.capability.hasPrefix("github:\(repo)#") }
+        }
         self.init(
             box: request.box, id: subject.grant, tier: request.tier, title: request.title,
             explanation: request.prompt.explanation, job: request.requester.job, harness: request.requester.harness,
-            profile: subject.profile, repos: subject.repos, requester: request.requester.role,
+            profile: subject.profile, repos: repos, requester: request.requester.role,
             parent: request.requester.parentGrant, decidedBy: resolution.decidedBy, device: resolution.device,
-            capabilities: request.prompt.capabilities, createdAt: request.createdAt, issuedAt: resolution.at,
+            capabilities: capabilities, createdAt: request.createdAt, issuedAt: resolution.at,
             idleTtlMs: subject.idleTtlMs, maxTtlMs: limits.min()!, scope: scope,
-            command: subject.command)
+            command: subject.command, mode: lostGitHub ? "app-bot" : subject.mode, refused: refused,
+            decidedAt: resolution.at)
     }
 }
 

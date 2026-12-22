@@ -89,15 +89,19 @@ import Testing
         #expect(try !strong([]).canApprove)
 
         for request in fixtures.allRequests.map(\.request) + [onlyAutomatic] where request.isDangerous && request.canApprove {
-            #expect(!request.capabilitiesToConfirm.isEmpty)
+            #expect(!request.tickable.isEmpty)
             let parts = Plan(request, .open).parts
             let words = try #require(parts.firstIndex(of: .words)), facts = try #require(parts.firstIndex(of: .capabilities))
             #expect(words < facts)
             // The risk lines are passed on the way to the ticks.
             if let risks = parts.firstIndex(of: .risks) { #expect(words < risks && risks < facts) }
             let decision = FixtureDecision(fixtures, request: request)
-            for index in request.capabilitiesToConfirm.sorted() {
-                #expect(decision.readiness != .ready)
+            // What needs him by itself is never ticked for him.
+            let needsHim = request.partial == nil
+                ? request.capabilitiesToConfirm : request.tickable.subtracting(request.startingTicks)
+            #expect(!needsHim.isEmpty && decision.readiness != .ready)
+            for index in needsHim.sorted() {
+                if request.partial == nil { #expect(decision.readiness != .ready) }
                 decision.confirm(index, true, of: request)
             }
             if let offer = request.scopes, offer.preselected == nil {

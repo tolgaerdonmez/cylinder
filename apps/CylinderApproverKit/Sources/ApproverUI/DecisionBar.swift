@@ -98,6 +98,12 @@ struct ActionBar: View {
                     Text("Approving…")
                 } else if case .unconfirmed(let missing) = readiness {
                     Text(verbatim: "Tick \(missing.count) to approve")
+                } else if readiness == .nothingAllowed {
+                    Text("Tick what you allow")
+                } else if !decision.answer.refused.isEmpty, readiness == .ready {
+                    Label(
+                        "Approve \(decision.answer.ticked) of \(decision.answer.tickable)",
+                        systemImage: PresenceSymbol.name)
                 } else if readiness == .noScopePicked {
                     Text("Pick how long")
                 } else {

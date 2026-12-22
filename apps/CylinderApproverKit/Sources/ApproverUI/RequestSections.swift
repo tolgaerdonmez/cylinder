@@ -142,6 +142,8 @@ struct CapabilityRow: View {
     var tick: Bool?
     /// Whether anything in the list has a tick, so that the texts stand under each other.
     var isInTickedList = false
+    /// What becomes of it, when the owner allows only a part.
+    var fate: String?
 
     private var isHigh: Bool { capability.verdict == .strong || capability.severity == .high || capability.access == .admin }
 
@@ -161,6 +163,7 @@ struct CapabilityRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: capability.text).font(.body.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
+                if let fate { Text(fate).font(.subheadline).foregroundStyle(.secondary) }
                 FlowLayout {
                     Chip(tier: capability.verdict)
                     Chip(capability.access.rawValue, capability.access == .admin ? .strong : .plain)
@@ -183,7 +186,7 @@ struct CapabilityRow: View {
     var spoken: String {
         let labels = capability.labels.map { "labelled \($0)" }
         let judged = ["\(Wording.tier(capability.verdict))", "\(capability.access.rawValue) access"] + labels
-        return "\(capability.text). \(judged.joined(separator: ", ")). Exactly: \(capability.capability)"
+        return "\(capability.text). \(fate.map { $0 + " " } ?? "")\(judged.joined(separator: ", ")). Exactly: \(capability.capability)"
     }
 }
 
@@ -218,29 +221,50 @@ struct CapabilitiesSection: View {
     /// `nil`: only to read.
     let decision: (any DecisionProviding)?
 
-    private var toConfirm: Set<Int> { decision == nil ? [] : request.capabilitiesToConfirm }
+    private var ticks: Set<Int> { decision == nil ? [] : request.tickable }
+    private var takesParts: Bool { decision != nil && request.partial != nil }
+
+    /// What the answer on screen does with one that is not simply allowed.
+    private func fate(of index: Int) -> String? {
+        guard takesParts, let decision else { return nil }
+        if decision.answer.refused.contains(index) { return "Will be refused." }
+        return ticks.contains(index) ? nil : "Always included."
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Metrics.gap) {
-            Text(toConfirm.isEmpty ? "Approving allows this agent to:" : "Tick each thing you allow this agent to do:")
+            Text(
+                takesParts
+                    ? "Tick what you allow this agent to do. The rest is refused:"
+                    : ticks.isEmpty ? "Approving allows this agent to:" : "Tick each thing you allow this agent to do:"
+            )
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(Array(content.capabilities.enumerated()), id: \.offset) { index, capability in
-                if let decision, toConfirm.contains(index) {
+                if let decision, ticks.contains(index) {
                     let isTicked = decision.confirmed.contains(index)
                     Button {
                         decision.confirm(index, !isTicked, of: request)
                     } label: {
-                        CapabilityRow(capability: capability, tick: isTicked, isInTickedList: true)
+                        CapabilityRow(
+                            capability: capability, tick: isTicked, isInTickedList: true, fate: fate(of: index))
                     }
                     .buttonStyle(.plain)
                     .disabled(decision.phase != .open)
                     .accessibilityAddTraits(.isToggle)
-                    .accessibilityValue(isTicked ? "ticked" : "not ticked")
+                    .accessibilityValue(isTicked ? "ticked" : takesParts ? "not ticked, will be refused" : "not ticked")
                     .sensoryFeedback(.selection, trigger: isTicked)
                 } else {
-                    CapabilityRow(capability: capability, isInTickedList: !toConfirm.isEmpty)
+                    CapabilityRow(
+                        capability: capability, isInTickedList: !ticks.isEmpty, fate: fate(of: index))
                 }
+            }
+            if decision?.answer.worksAsApp == true {
+                Label(
+                    "Its pushes and pull requests will appear under the name of the box's App, not yours.",
+                    systemImage: "person.crop.circle.badge.questionmark"
+                )
+                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

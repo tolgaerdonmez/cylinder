@@ -319,7 +319,8 @@ struct RequestPage: View {
     private var bar: some View {
         ActionBar(
             actions: plan.actions, request: decision.request, decision: decision,
-            options: ApprovalOptions(lifetime: lifetime, note: NoteText.toSend(note), scope: decision.scope),
+            options: ApprovalOptions(lifetime: lifetime, note: NoteText.toSend(note), scope: decision.scope,
+                refused: decision.answer.refused),
             close: leave)
     }
 

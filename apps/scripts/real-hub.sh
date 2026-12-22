@@ -2,7 +2,8 @@
 # Runs ApproverCore against the real `cy` and `cy-hub`: pairs through `cy device pair --json`,
 # approves, denies, ends a grant and removes the device. When this cy knows scopes, a running job also
 # asks for more, for one run and until it ends, and once behind a hub without scopes. Not part of
-# test.sh or CI, because it needs the two programs. An orchestrator decides too, when this cy lets it.
+# test.sh or CI, because it needs the two programs. An orchestrator decides too, and a request is
+# approved in part, when this cy lets them.
 #
 #   apps/scripts/real-hub.sh                 build them from this checkout (cargo build)
 #   apps/scripts/real-hub.sh --bin <folder>  use the `cy` and `cy-hub` in this folder
@@ -18,7 +19,7 @@ BIN=
 case ${1:-} in
   '') ;;
   --bin) BIN=$(cd "${2:?--bin needs a folder}" && pwd) ;;
-  -h | --help) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  -h | --help) sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 0 ;;
   *) die "unknown option '$1': --bin <folder>" ;;
 esac
 if [ -z "$BIN" ]; then
@@ -157,11 +158,13 @@ done
 
 SCOPES=0
 if "$T/cy" approve --help | grep -q -- --scope; then SCOPES=1; else say "this cy knows no scopes: that part is left out"; fi
+PARTIAL=0
+if "$T/cy" approve --help | grep -q -- --only; then PARTIAL=1; else say "this cy takes all or nothing: that part is left out"; fi
 ORCHESTRATOR=0
 if "$T/cy" approve --help | grep -q -- --reason; then ORCHESTRATOR=1; else say "with this cy only the owner decides: that part is left out"; fi
 
 say "ApproverCore against the real hub"
-APPROVER_REAL_HUB="$T" APPROVER_REAL_SCOPES="$SCOPES" APPROVER_REAL_ORCHESTRATOR="$ORCHESTRATOR" \
+APPROVER_REAL_HUB="$T" APPROVER_REAL_SCOPES="$SCOPES" APPROVER_REAL_PARTIAL="$PARTIAL" APPROVER_REAL_ORCHESTRATOR="$ORCHESTRATOR" \
   swift test --package-path "$PACKAGE" --filter RealHubTests || {
   cat "$T/hub.log" >&2
   die "the run failed"

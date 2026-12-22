@@ -65,6 +65,10 @@ extension FakeHub {
             pend(.trickyCommand, expiresIn: 27)
             pend(.jobAnyRun, expiresIn: 41)
             pend(.jobPush, expiresIn: 52)
+        case .inPart:
+            pend(.partialRead, expiresIn: 41)
+            pend(.partialFix, expiresIn: 52)
+            pend(.parserFix, expiresIn: 27)
         case .orchestratorFirst:
             pend(.parserFix, expiresIn: 52)
             pend(.docsTypo, expiresIn: 41)

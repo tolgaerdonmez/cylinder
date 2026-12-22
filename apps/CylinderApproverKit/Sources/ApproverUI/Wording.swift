@@ -397,10 +397,12 @@ enum Wording {
                 ])
         case .decidedHere(let receipt):
             let reach = receipt.scope == .once ? " for one run" : receipt.scope == .job ? " until the job ends" : ""
+            let part = receipt.refused.isEmpty ? "" : " in part"
+            let refused = receipt.refused.map { "Refused: \($0.text)." }
             return receipt.decision == .approve
                 ? Message(
-                    look: .good, symbol: "checkmark.circle.fill", title: "Approved\(reach)",
-                    lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now))."])
+                    look: .good, symbol: "checkmark.circle.fill", title: "Approved\(part)\(reach)",
+                    lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now))."] + refused)
                 : Message(
                     look: .neutral, symbol: "xmark.circle.fill", title: "Denied",
                     lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now)). \(nothing)"])

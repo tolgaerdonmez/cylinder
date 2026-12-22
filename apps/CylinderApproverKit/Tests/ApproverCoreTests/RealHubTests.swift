@@ -12,6 +12,8 @@ private let realBox = ProcessInfo.processInfo.environment["APPROVER_REAL_HUB"]
 
 /// Whether that `cy` and `cy-hub` know scopes (contract 1.9).
 private let knowsScopes = ProcessInfo.processInfo.environment["APPROVER_REAL_SCOPES"] == "1"
+/// Whether they take a part of a request (contract 1.11).
+private let knowsParts = ProcessInfo.processInfo.environment["APPROVER_REAL_PARTIAL"] == "1"
 /// Whether an orchestrator approves `word` in its own name there.
 private let knowsOrchestrators = ProcessInfo.processInfo.environment["APPROVER_REAL_ORCHESTRATOR"] == "1"
 
@@ -194,6 +196,59 @@ struct RealHubTests {
         }
         await admin.removeDevice(named: "word mac")
         #expect(admin.phase == .removed(name: "word mac"))
+    }
+
+    // MARK: A part of a request
+
+    /// The box checks the signed list itself, so this shows that both sides read the offer the same way.
+    @Test(.enabled(if: knowsParts, "this cy takes all or nothing")) func aPartOfARequest() async throws {
+        let box = try #require(realBox)
+        let prompts = Prompts()
+        let store = KeyStores.inMemory { (prompt) async throws(KeyError) in try await prompts.show(prompt) }
+        let (session, admin) = try await pair("part mac", store, box)
+        let asked = try await run(
+            "cy", "--json", "grant", "part-1", "--repo", "acme/app", "--repo", "acme/lib", "--what", "Change both",
+            "--why", "They belong together")
+        let fields = try answer(asked.out)
+        let id = try #require(fields["grant"] as? String)
+        let flow = try #require(
+            session.decision(for: try #require(fields["request"] as? String, "\(asked.out)")) as? DecisionFlow)
+        flow.setOnScreen(true)
+        await until("it is loaded and the first second is over") { flow.isSettled && flow.phase == .open }
+        let request = try #require(flow.request)
+        let choice = try #require(request.partial, "the box offers parts")
+        let names = try #require(request.content?.capabilities.map(\.capability))
+        #expect(!choice.included.isEmpty && !choice.pickable.isEmpty)
+        // Everything in acme/app and nothing in acme/lib.
+        for position in choice.pickable {
+            flow.confirm(position, names[position].hasPrefix("github:acme/app#"), of: request)
+        }
+        let answer = flow.answer
+        #expect(answer.allowed.allSatisfy { names[$0].hasPrefix("github:acme/app#") } && !answer.allowed.isEmpty)
+        #expect(answer.refused.allSatisfy { names[$0].hasPrefix("github:acme/lib#") } && !answer.refused.isEmpty)
+        #expect(!answer.allowed.isDisjoint(with: choice.included) && !answer.refused.isDisjoint(with: choice.included))
+        #expect(answer.worksAsApp && flow.readiness == .ready)
+        prompts.forget()
+        let before = Date()
+        await flow.approve(request, ApprovalOptions(refused: answer.refused))
+        await until("the box confirmed", within: .seconds(60)) {
+            if case .decidedHere = flow.phase { true } else { false }
+        }
+        guard case .decidedHere(let receipt) = flow.phase else { return #expect(Bool(false), "\(flow.phase)") }
+        #expect(receipt.allowed.map(\.capability) == answer.allowed.sorted().map { names[$0] })
+        #expect(receipt.refused.map(\.capability) == answer.refused.sorted().map { names[$0] })
+        #expect(prompts.reasons.count == 1)
+
+        let grant = try #require(await reported(id, session))
+        #expect(Set(grant.capabilities.map(\.capability)) == Set(receipt.allowed.map(\.capability)))
+        #expect(Set(grant.refused.map(\.capability)) == Set(receipt.refused.map(\.capability)))
+        #expect(grant.repos == ["acme/app"] && grant.mode == "app-bot")
+        let decided = try #require(grant.decidedAt)
+        #expect(decided > before.addingTimeInterval(-2) && decided < Date().addingTimeInterval(2))
+        #expect(try await field("mode", of: id) == "app-bot")
+        _ = try await cy("grant", "end", id)
+        await admin.removeDevice(named: "part mac")
+        #expect(admin.phase == .removed(name: "part mac"))
     }
 
     // MARK: What a running job asks for

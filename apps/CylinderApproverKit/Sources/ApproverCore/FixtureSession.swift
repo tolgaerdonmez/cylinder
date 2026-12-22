@@ -22,6 +22,7 @@ public final class FixtureSession: SessionProviding {
     public let fixtureRoster: FixtureRoster
     public let fixtureNotifications = FixtureNotifications()
     public let fixturePush = FixturePush()
+    public let fixturePresence = FixturePresence()
     public var phoneAccess = PhoneAccess.unknown
     public var menuBar: MenuBarState {
         MenuBarState(
@@ -39,6 +40,7 @@ public final class FixtureSession: SessionProviding {
     public var roster: any RosterProviding { fixtureRoster }
     public var notifications: any NotificationsProviding { fixtureNotifications }
     public var push: any PushProviding { fixturePush }
+    public var presence: any PresenceProviding { fixturePresence }
 
     /// Paired, live, with full lists and these pending requests.
     public init(_ fixtures: Fixtures = .fixed, pending: [RequestModel] = []) {
@@ -112,6 +114,15 @@ public final class FixtureSession: SessionProviding {
 
 @MainActor
 @Observable
+public final class FixturePresence: PresenceProviding {
+    /// Play the five minutes after a Face ID.
+    public var rememberedUntil: Date?
+    public var canRemember = true
+    public func forget() { rememberedUntil = nil }
+}
+
+@MainActor
+@Observable
 public final class FixtureDecision: DecisionProviding {
     public let requestID: String
     public var request: RequestModel?
@@ -140,6 +151,7 @@ public final class FixtureDecision: DecisionProviding {
         self.phase = phase
         self.notice = notice
         scope = request?.scopes?.preselected
+        confirmed = request?.startingTicks ?? []
     }
 
     public func reload() async {}
@@ -150,6 +162,7 @@ public final class FixtureDecision: DecisionProviding {
         if !isConnected { return .notConnected }
         let missing = request.capabilitiesToConfirm.subtracting(confirmed)
         if !missing.isEmpty { return .unconfirmed(missing) }
+        if !request.givesSomething(confirmed) { return .nothingAllowed }
         if request.scopes != nil, scope == nil { return .noScopePicked }
         return isSettling ? .settling : .ready
     }
@@ -157,8 +170,14 @@ public final class FixtureDecision: DecisionProviding {
     public func setOnScreen(_ isOnScreen: Bool) {}
 
     public func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) {
-        guard phase == .open, shown == request, shown.capabilitiesToConfirm.contains(capability) else { return }
-        if isConfirmed { confirmed.insert(capability) } else { confirmed.remove(capability) }
+        guard phase == .open, shown == request, shown.tickable.contains(capability) else { return }
+        let same = shown.partial?.same(as: capability) ?? [capability]
+        if isConfirmed { confirmed.formUnion(same) } else { confirmed.subtract(same) }
+    }
+
+    public var answer: ApprovalAnswer {
+        request?.answer(with: confirmed)
+            ?? ApprovalAnswer(allowed: [], refused: [], ticked: 0, tickable: 0, worksAsApp: false)
     }
 
     public func pick(_ scope: GrantScope, of shown: RequestModel) {
@@ -167,12 +186,17 @@ public final class FixtureDecision: DecisionProviding {
     }
 
     public func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {
-        guard readiness == .ready, shown == request, shown.allows(options, picked: scope) else { return }
+        guard readiness == .ready, shown == request, shown.allows(options, picked: scope, ticks: confirmed) else { return }
         approvals.append(options)
         let receipt = fixtures.approvedReceipt
         phase = .decidedHere(
             DecisionReceipt(
-                decision: receipt.decision, at: receipt.at, digest: receipt.digest, grant: receipt.grant, scope: scope))
+                decision: receipt.decision, at: receipt.at, digest: receipt.digest, grant: receipt.grant, scope: scope,
+                allowed: part(of: shown, answer.allowed), refused: part(of: shown, answer.refused)))
+    }
+
+    private func part(of shown: RequestModel, _ positions: Set<Int>) -> [RequestedCapability] {
+        positions.sorted().compactMap { shown.content?.capabilities[$0] }
     }
 
     public func deny(_ shown: RequestModel, note: String?) async {
@@ -253,7 +277,8 @@ extension GrantModel {
             repos: repos, mode: mode, capabilities: capabilities, decidedBy: decidedBy, deviceName: deviceName,
             parent: parent, children: children, createdAt: createdAt, lastUsedAt: lastUsedAt,
             idleExpiresAt: idleExpiresAt, maxExpiresAt: maxExpiresAt, ending: ending, reportedAt: reportedAt,
-            scope: scope, command: command, startedAt: startedAt)
+            scope: scope, command: command, startedAt: startedAt,
+            decidedAt: decidedAt, refused: refused)
     }
 }
 
