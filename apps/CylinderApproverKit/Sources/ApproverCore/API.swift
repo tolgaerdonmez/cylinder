@@ -334,6 +334,26 @@ public enum ListState: Hashable, Sendable {
     case stale(asOf: Date?, HubProblem)
 }
 
+/// A request that is over, for reading only: nothing here can be decided or opened for a decision.
+/// How it ended is what the hub reports.
+public struct EarlierRequestModel: Hashable, Sendable, Identifiable {
+    public let id: String
+    public let box: String
+    /// Written by cylinder. Only reported by the hub when `content` is `nil`.
+    public let title: String
+    /// From signed bytes that verify now, the agent's words included. `nil` when they do not, for
+    /// example because the box left the roster: then there is no agent text to show.
+    public let content: RequestContent?
+    public let resolution: ResolutionModel
+    public init(id: String, box: String, title: String, content: RequestContent?, resolution: ResolutionModel) {
+        self.id = id
+        self.box = box
+        self.title = title
+        self.content = content
+        self.resolution = resolution
+    }
+}
+
 @MainActor
 public protocol PendingProviding: AnyObject, Observable {
     var state: ListState { get }
@@ -352,6 +372,9 @@ public protocol PendingProviding: AnyObject, Observable {
     func bringBack(_ requestID: String)
     /// When the owner was last asked, for the many times nothing is pending.
     var lastAskedAt: Date? { get }
+    /// The last requests that are over, newest first, at most 20. Loaded after `requests` and apart
+    /// from them: while that takes time or fails this keeps its last content, or is empty.
+    var earlier: [EarlierRequestModel] { get }
     func refresh() async
 }
 

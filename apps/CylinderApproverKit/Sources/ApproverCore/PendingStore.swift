@@ -23,7 +23,14 @@ final class PendingStore: PendingProviding {
     /// Called after an answer of the hub, not after reading the cache.
     @ObservationIgnored var onLoaded: () -> Void = {}
 
-    init(_ link: HubLink) { self.link = link }
+    @ObservationIgnored private let past: EarlierRequests
+
+    init(_ link: HubLink) {
+        self.link = link
+        past = EarlierRequests(link)
+    }
+
+    var earlier: [EarlierRequestModel] { past.requests }
 
     var state: ListState { progress.state(link) }
     var asOf: Date? { progress.asOf }
@@ -56,6 +63,7 @@ final class PendingStore: PendingProviding {
             show(waiting)
             progress.loaded(at: link.now)
             onLoaded()
+            past.waiting(Set(rows.map(\.id)))
         } catch {
             progress.failed(error)
         }
@@ -77,6 +85,7 @@ final class PendingStore: PendingProviding {
         later = []
         rows = []
         requests = []
+        past.clear()
     }
 
     private func show(_ rows: [HubRequest]) {
@@ -97,6 +106,7 @@ final class PendingStore: PendingProviding {
         }
         let sorted = byID.values.sorted { Self.order($0) < Self.order($1) }
         if sorted != requests { requests = sorted }
+        past.rebuild()
         later.removeAll { put in byID[put.id]?.digest != put.digest }
         watchExpiry()
     }

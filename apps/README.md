@@ -106,6 +106,7 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 - **On screen**: call `setOnScreen(true)` when a request appears and `false` when it goes. Without it approve stays off.
 - **Foreground**: on iPhone, `setForeground(false)` only for the scene phase `background`; Face ID makes a scene `inactive`. On the Mac, `true` once at launch.
 - **One by one**: `PendingProviding.queue`, `postpone`, `bringBack`. **What agents hold**: `GrantsProviding.counts`, `automaticByProfile`, `endingWith`.
+- **Earlier requests**: `PendingProviding.earlier`, for reading only. It is loaded after the waiting ones and never holds them up. An entry whose bytes do not verify has no `content`, so no agent text.
 - **Badge and menu bar** come from the hub's counts (`badge`, `menuBar`), never from counting rows.
 - **Notifications**: the app implements `NotificationDelivery`; the core decides what is posted and removed, each once. Requests that fail a check share one notification.
 - **Background refresh**: in the `BGAppRefreshTask`, ask for the next one after `BackgroundRefresh.earliest` and call `refreshInBackground()`. `backgroundWait()` is the call for the long-poll experiment.

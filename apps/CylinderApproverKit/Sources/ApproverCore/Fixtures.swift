@@ -217,6 +217,28 @@ public struct Fixtures: Sendable {
             digest: Self.digest, boxKeyFingerprint: "41c07a2e51f39b1d")
     }
 
+    /// Over, newest first: approved here, denied with a note, one whose box is gone, expired.
+    public var earlierRequests: [EarlierRequestModel] {
+        func earlier(
+            _ request: RequestModel, _ state: RequestState, by: DecidedBy, on device: String? = nil,
+            minutesAgo: Double, note: String? = nil, verifies: Bool = true
+        ) -> EarlierRequestModel {
+            let decision: DecisionVerdict? = state == .approved ? .approve : state == .denied ? .deny : nil
+            return EarlierRequestModel(
+                id: "ar_over\(Int(minutesAgo))", box: request.box, title: request.content?.title ?? "",
+                content: verifies ? request.content : nil,
+                resolution: ResolutionModel(
+                    state: state, decision: decision, decidedBy: by, deviceName: device, at: ago(minutesAgo),
+                    note: note))
+        }
+        return [
+            earlier(strongRequest, .approved, by: .device, on: "phone", minutesAgo: 25),
+            earlier(advisoryRequest, .denied, by: .ownerKey, minutesAgo: 1180, note: "use the reader profile"),
+            earlier(wordRequest, .approved, by: .device, on: "mac", minutesAgo: 1500, verifies: false),
+            earlier(longRequest, .expired, by: .system, minutesAgo: 2900),
+        ]
+    }
+
     // MARK: Deciding
 
     public var approvedReceipt: DecisionReceipt {

@@ -79,6 +79,7 @@ extension CoreTests {
 
         @Test func backgroundStopsTheStream() async throws {
             let rig = try await Rig.live(.quiet)
+            await until("the earlier requests are there") { !rig.session.pending.earlier.isEmpty }
             rig.session.setForeground(false)
             #expect(!rig.session.connection.allowsActions)
             rig.wire.forget()

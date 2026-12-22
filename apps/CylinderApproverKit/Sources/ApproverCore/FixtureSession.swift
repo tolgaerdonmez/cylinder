@@ -55,6 +55,7 @@ public final class FixtureSession: SessionProviding {
     public static func empty(_ fixtures: Fixtures = .fixed) -> FixtureSession {
         let session = FixtureSession(fixtures)
         session.fixturePending.lastAskedAt = nil
+        session.fixturePending.earlier = []
         session.fixtureGrants.grants = []
         session.fixtureActivity.entries = []
         return session
@@ -183,8 +184,10 @@ public final class FixturePending: PendingProviding {
     public var state: ListState
     public var requests: [RequestModel]
     public var lastAskedAt: Date?
+    public var earlier: [EarlierRequestModel]
 
     init(_ fixtures: Fixtures, requests: [RequestModel]) {
+        earlier = fixtures.earlierRequests
         state = .loaded(asOf: fixtures.now)
         self.requests = requests
         lastAskedAt = fixtures.now.addingTimeInterval(-25 * 60)
