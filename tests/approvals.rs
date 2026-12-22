@@ -7,7 +7,7 @@ mod support;
 use approval_support::{Phone, World, strong, word};
 use cylinder::approval::{self, Scope as View, sync_in, sync_out};
 use cylinder::clock::{HOUR, MINUTE};
-use cylinder::grant::{self, DecidedBy, NewGrant, Scope, State, approve};
+use cylinder::grant::{self, Choice, DecidedBy, NewGrant, Scope, State, approve};
 use cylinder::kernel::{FactorRecord, Requester};
 use cylinder_approval::soft::ed25519_from_seed;
 use cylinder_approval::sync::{
@@ -374,6 +374,7 @@ async fn a_failed_transaction_leaves_both_sides_pending() {
         device: Some(w.phone.id()),
         max_ttl_ms: None,
         scope: None,
+        only: None,
         note: None,
         audit: json!({ "decision": w.phone.approve(&request, w.clock_now()) }),
     };
@@ -482,7 +483,15 @@ async fn ending_a_pending_grant_withdraws_the_request() {
 async fn the_owner_key_decides_through_the_same_check() {
     let w = World::new();
     let (g, request) = w.word().await;
-    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None, None).unwrap();
+    approval::owner::decide(
+        &w.app,
+        &w.owner.key,
+        &request.id,
+        Verb::Approve,
+        &Choice::default(),
+        None,
+    )
+    .unwrap();
     let grant = w.grant(&g);
     assert_eq!(grant.factor.as_deref(), Some("owner-key"));
     assert_eq!(grant.decided_by.as_deref(), Some("owner-key"));
@@ -497,8 +506,15 @@ async fn the_owner_key_decides_through_the_same_check() {
     // Another key is a stranger's.
     let (g, request) = w.strong().await;
     let stranger = ed25519_from_seed(&[9; 32]);
-    let e = approval::owner::decide(&w.app, &stranger, &request.id, Verb::Approve, None, None)
-        .unwrap_err();
+    let e = approval::owner::decide(
+        &w.app,
+        &stranger,
+        &request.id,
+        Verb::Approve,
+        &Choice::default(),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(e.code, "approval.refused");
     assert_eq!(w.grant(&g).state, State::Pending);
     let deny = approval::owner::decide(
@@ -506,7 +522,7 @@ async fn the_owner_key_decides_through_the_same_check() {
         &w.owner.key,
         &request.id,
         Verb::Deny,
-        None,
+        &Choice::default(),
         Some("no"),
     );
     deny.unwrap();
@@ -705,7 +721,15 @@ async fn a_change_during_a_call_is_not_taken_for_delivered() {
         .execute("UPDATE approval_requests SET resolution_sent = 0", [])
         .unwrap();
     let out = sync_out(&w.app, &View::All, None).unwrap().unwrap();
-    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None, None).unwrap();
+    approval::owner::decide(
+        &w.app,
+        &w.owner.key,
+        &request.id,
+        Verb::Approve,
+        &Choice::default(),
+        None,
+    )
+    .unwrap();
     let answer = json!({
         "acked": { "audit_seq": 0, "requests": [], "resolutions": [request.id], "commands": [] },
         "roster": null, "decisions": [], "commands": [], "time": now,
@@ -821,7 +845,15 @@ async fn a_request_the_hub_refuses_is_kept_and_shown() {
     let shown = approval::sync::undelivered(&w.app).unwrap();
     assert_eq!(shown, [format!("request {}: no (invalid)", request.id)]);
     // The owner can still decide it here.
-    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None, None).unwrap();
+    approval::owner::decide(
+        &w.app,
+        &w.owner.key,
+        &request.id,
+        Verb::Approve,
+        &Choice::default(),
+        None,
+    )
+    .unwrap();
     assert_eq!(w.grant(&g).state, State::Approved);
     assert_eq!(approval::sync::undelivered(&w.app).unwrap(), [""; 0]);
 }
@@ -900,8 +932,8 @@ async fn asked_by_a_job(w: &World) -> (String, Verified<Request>) {
 fn approve_with_scope(w: &World, request: &Verified<Request>, scope: Scope) -> Signed {
     let mut body = w.phone.body(request, Verb::Approve, w.clock_now());
     body.constraints = Some(Constraints {
-        max_ttl_ms: None,
         scope: Some(scope),
+        ..Constraints::default()
     });
     w.phone.sign(&body)
 }
@@ -984,7 +1016,7 @@ async fn the_owner_key_signs_the_scope() {
             &w.owner.key,
             request,
             Verb::Approve,
-            Some(scope),
+            &Some(scope).into(),
             None,
         )
     };
@@ -1005,6 +1037,133 @@ async fn the_owner_key_signs_the_scope() {
     assert_eq!(w.grant(&g).state, State::Pending);
     approve(&request.id, Scope::Once).unwrap();
     assert!(w.decision(&request.id).0["constraints"].is_null());
+}
+
+// Approving in part
+
+const APP_CODE: &str = "github:acme/app#contents=write";
+const APP_META: &str = "github:acme/app#metadata=read";
+
+/// The phone's approval of `capabilities` only.
+fn approve_only(w: &World, request: &Verified<Request>, capabilities: &[&str]) -> Signed {
+    let mut body = w.phone.body(request, Verb::Approve, w.clock_now());
+    body.constraints = Some(Constraints {
+        capabilities: Some(capabilities.iter().map(|c| (*c).to_owned()).collect()),
+        ..Constraints::default()
+    });
+    w.phone.sign(&body)
+}
+
+#[tokio::test]
+async fn a_device_approves_in_part() {
+    let w = World::new();
+    let (g, id) = w.ask(word()).await;
+    let request = w.request(&id.unwrap());
+    let required = &request.subject.partial.as_ref().unwrap().required;
+    assert_eq!(
+        required.as_slice(),
+        [APP_META, "github:acme/lib#metadata=read"]
+    );
+    let decision = approve_only(&w, &request, &[APP_META, APP_CODE]);
+    w.hub.deliver(&request.id, &decision);
+    w.sync().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Approved);
+    assert_eq!(grant.request.capabilities, [APP_CODE, APP_META]);
+    assert_eq!(grant.request.repos, ["acme/app"]);
+    // The hub hears of it with the grant.
+    let grants = w.hub.last().grants;
+    let snapshot = grants.iter().find(|s| s["id"] == g.as_str()).unwrap();
+    let names = |field: &str| -> Vec<String> {
+        let items = snapshot[field].as_array().unwrap().iter();
+        items
+            .map(|c| c["capability"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names("capabilities"), [APP_CODE, APP_META]);
+    assert_eq!(names("refused").len(), 6);
+    assert_eq!(snapshot["refused"][0]["verdict"], "auto");
+    assert_eq!(snapshot["decided_at"], w.clock_now());
+    assert_eq!(snapshot["mode"], "app-bot");
+    // The same decision again, also for another request, gives nothing more.
+    w.hub.deliver(&request.id, &decision);
+    w.sync().await;
+    assert_eq!(w.audited("grant.approved").len(), 1);
+    let (other, id) = w.ask(word()).await;
+    let other_request = w.request(&id.unwrap());
+    w.hub.deliver(&other_request.id, &decision);
+    let refused = w.sync().await.refused;
+    assert!(refused[0].contains(&other_request.id), "{refused:?}");
+    assert_eq!(w.grant(&other).state, State::Pending);
+}
+
+#[tokio::test]
+async fn a_list_that_does_not_fit_leaves_the_request_pending() {
+    let w = World::new();
+    let (g, id) = w.ask(word()).await;
+    let request = w.request(&id.unwrap());
+    for list in [
+        &[][..],
+        &[APP_CODE],
+        &[APP_CODE, APP_META, "github:acme/app#administration=write"],
+        &["github:other/site#contents=write"],
+        &[APP_CODE, APP_CODE, APP_META],
+    ] {
+        w.hub
+            .deliver(&request.id, &approve_only(&w, &request, list));
+        assert!(
+            w.sync().await.refused[0].ends_with("constraints"),
+            "{list:?}"
+        );
+        assert_eq!(w.grant(&g).state, State::Pending);
+    }
+    // A list that was changed after it was signed.
+    let mut forged = approve_only(&w, &request, &[APP_CODE, APP_META]);
+    let body = String::from_utf8(forged.body_bytes().unwrap()).unwrap();
+    let body = body.replace("contents=write", "issues=write");
+    forged.body_b64 = cylinder_approval::b64_encode(body.as_bytes());
+    w.hub.deliver(&request.id, &forged);
+    assert!(w.sync().await.refused[0].ends_with("signature"));
+    assert_eq!(w.grant(&g).state, State::Pending);
+}
+
+#[tokio::test]
+async fn a_request_without_the_offer_takes_no_list() {
+    let w = World::new();
+    // One capability, and one whose App cannot give a part.
+    let (one, first) = w.strong().await;
+    assert!(first.subject.partial.is_none());
+    w.env.fake.state().installations.clear();
+    let (two, id) = w.ask(word()).await;
+    let second = w.request(&id.unwrap());
+    let body: serde_json::Value = serde_json::from_slice(second.bytes()).unwrap();
+    assert!(body["subject"].get("partial").is_none());
+    for (g, request, list) in [
+        (&one, &first, &["deploy:web#run"][..]),
+        (&two, &second, &[APP_CODE, APP_META]),
+    ] {
+        w.hub.deliver(&request.id, &approve_only(&w, request, list));
+        assert!(w.sync().await.refused[0].ends_with("constraints"));
+        assert_eq!(w.grant(g).state, State::Pending);
+    }
+}
+
+#[tokio::test]
+async fn the_owner_key_signs_the_list() {
+    let w = World::new();
+    let (g, id) = w.ask(word()).await;
+    let request = id.unwrap();
+    let choice = Choice {
+        scope: None,
+        only: Some(vec![APP_CODE.to_owned(), APP_META.to_owned()]),
+    };
+    let key = &w.owner.key;
+    approval::owner::decide(&w.app, key, &request, Verb::Approve, &choice, None).unwrap();
+    assert_eq!(w.grant(&g).request.capabilities, [APP_CODE, APP_META]);
+    assert_eq!(
+        w.decision(&request).0["constraints"],
+        json!({ "capabilities": [APP_CODE, APP_META] })
+    );
 }
 
 /// `cy approve` and `cy deny` with the owner key in a Keychain root: a throwaway keychain file that
@@ -1168,7 +1327,7 @@ mod keychain {
         approve::approve_strong(&w.app, &parent).unwrap();
         grant::resume(&w.app, &parent).await.unwrap();
         let (g, id) = w.ask(child_of(&parent, word())).await;
-        let report = approve::approve_here(&w.app, &g, Some(Scope::Job)).unwrap();
+        let report = approve::approve_here(&w.app, &g, Some(Scope::Job).into()).unwrap();
         assert_eq!(report.json["scope"], "job");
         let asked = yes.asked().pop().unwrap();
         let prompt = format!("approve grant {g} until the job ends: ");
@@ -1177,6 +1336,21 @@ mod keychain {
             w.decision(&id.unwrap()).0["constraints"],
             json!({ "scope": "job" })
         );
+
+        // Only a part: the prompt says which, and what is refused.
+        let (g, _) = w.ask(word()).await;
+        let choice = Choice {
+            scope: None,
+            only: Some(vec![APP_CODE.to_owned()]),
+        };
+        approve::approve_here(&w.app, &g, choice).unwrap();
+        assert_eq!(w.grant(&g).request.capabilities, [APP_CODE, APP_META]);
+        let asked = yes.asked().pop().unwrap();
+        let prompt = format!(
+            "approve grant {g} only in part: allow {APP_CODE}, {APP_META}; refuse \
+             github:acme/lib#contents=write, "
+        );
+        assert!(asked.starts_with(&prompt), "{asked}");
 
         let (g, _) = w.ask(strong()).await;
         approve::deny_here(&w.app, &g, Some("not today")).unwrap();

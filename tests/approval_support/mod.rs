@@ -154,7 +154,7 @@ impl Phone {
         let mut body = self.body(request, Verb::Approve, now);
         body.constraints = Some(Constraints {
             max_ttl_ms: Some(max_ttl_ms),
-            scope: None,
+            ..Constraints::default()
         });
         self.sign(&body)
     }

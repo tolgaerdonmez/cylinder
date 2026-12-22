@@ -34,6 +34,13 @@ A grant that needs an approval needs `--what` (what you will do with the access)
 - `word`: the orchestrator decides, in its own name: `cy approve <id> --reason "<why>"` or `cy deny <id> --reason "<why>"`. The reason is stored and shown as the orchestrator's. Give your own reason, and never present it as the owner's yes.
 - `strong`: only the owner decides, on a paired device or with `cy approve <id>` at the box. No reason approves it; do not run `cy approve` for the owner.
 - A job approves and denies nothing.
+- An approval can be for a part: `cy approve <id> --only <capability>` (repeatable) allows what it names and refuses the rest.
+
+## When only a part was approved
+
+- `capabilities` of the grant is what you got, `refused` what you did not get, `note` why. Plan with what you got; what was refused does not work, whatever you try.
+- Go on without it if you can. If the task cannot be done without it, ask again with the call in `help[]` and say in `--why` what it is needed for. Do not repeat the same reason.
+- When GitHub access was refused, `mode` is `app-bot`: pushes and pull requests come from the box's App.
 
 ## More access from inside a grant
 

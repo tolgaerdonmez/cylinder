@@ -80,7 +80,7 @@ pub async fn run(app: &App, op: &str, grant_id: &str) -> CyResult<bool> {
         ));
         return Ok(false);
     }
-    let entry = cache::token(app, &journal, &serving, owner).await?;
+    let entry = cache::token(app, &journal, &serving, owner, Some(&repo)).await?;
     output::secret_out(&format!(
         "username={}\npassword={}\n",
         entry.username,

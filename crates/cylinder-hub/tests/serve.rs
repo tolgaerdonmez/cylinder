@@ -8,11 +8,15 @@ use cylinder_hub::dev::Api;
 use cylinder_hub::serve::{Options, start};
 
 #[tokio::test]
-async fn info_names_the_scope_feature() {
+async fn info_names_the_scope_and_partial_features() {
     let dir = tempfile::tempdir().unwrap();
     let world = World::bare(dir, |_| {}).await;
     let info = world.api.call("GET", "/v1/info", &[], vec![]).await;
-    assert_eq!(info.unwrap().body["features"]["scope"], true);
+    let features = info.unwrap().body["features"].clone();
+    assert_eq!(
+        (&features["scope"], &features["partial"]),
+        (&true.into(), &true.into())
+    );
 }
 
 #[tokio::test]

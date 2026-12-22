@@ -514,3 +514,126 @@ fn repository_restricted_token_cannot_reach_organization_endpoint() {
         .unwrap();
     assert_eq!(mint.json()["repositories"], json!(["app"]));
 }
+
+#[test]
+fn a_partial_grant_mints_per_repository() {
+    let env = Env::app_bot();
+    let g = id(&env.grant(&["w1", "--repo", "acme/app", "--repo", "acme/lib"], 3));
+    // Writing to app, only issues on lib; `metadata=read` comes along on both.
+    let (_, v, out) = env.json(&[
+        "approve",
+        &g,
+        "--reason",
+        "enough",
+        "--only",
+        "github:acme/app#contents=write",
+        "--only",
+        "github:acme/app#issues=write",
+        "--only",
+        "github:acme/lib#issues=write",
+    ]);
+    assert_eq!(v["state"], "approved", "{}", show(&out));
+    env.json(&["grant", "resume", &g]);
+    let host = env.fake.url.trim_start_matches("http://").to_owned();
+    let credential = |repo: &str| {
+        let out = env
+            .cy()
+            .args(["git-credential", "get", "--grant", &g])
+            .write_stdin(format!("protocol=http\nhost={host}\npath={repo}.git\n"))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let (app, lib) = (credential("acme/app"), credential("acme/lib"));
+    assert!(app.contains("ghs_") && lib.contains("ghs_"));
+    assert_ne!(app, lib);
+    assert_eq!(credential("acme/app"), app, "cached");
+    assert_eq!(credential("ACME/App"), app, "one entry whatever the case");
+    // A call that names no repository gets what both have.
+    env.fake_bin("gh", "#!/bin/sh\nexit 0\n");
+    let out = env
+        .cy()
+        .current_dir(env.dir.path())
+        .args(["gh-shim", "--grant", &g, "--", "api", "user"])
+        .output()
+        .unwrap();
+    let minted: Vec<_> = {
+        let st = env.fake.state();
+        st.requests
+            .iter()
+            .filter(|r| r.method == "POST" && r.path.ends_with("/access_tokens"))
+            .map(support::fake_github::Req::json)
+            .collect()
+    };
+    assert_eq!(
+        minted,
+        [
+            json!({ "repositories": ["app"],
+                    "permissions": { "contents": "write", "issues": "write", "metadata": "read" } }),
+            json!({ "repositories": ["lib"],
+                    "permissions": { "issues": "write", "metadata": "read" } }),
+            json!({ "repositories": ["app", "lib"],
+                    "permissions": { "issues": "write", "metadata": "read" } }),
+        ],
+        "{}",
+        show(&out)
+    );
+}
+
+#[test]
+fn a_partial_grant_keeps_organization_and_repository_access_apart() {
+    let env = Env::with(&Setup {
+        mode: "app-bot",
+        extra_config: "[profiles.mixed]\ncapabilities = [\"github:{repo}#contents=write\", \
+                       \"github:{repo}#issues=write\", \
+                       \"github:acme#organization-self-hosted-runners=write\"]\n"
+            .to_owned(),
+        ..Setup::default()
+    });
+    std::fs::write(
+        env.config.join("policy.toml"),
+        "[[rule]]\ncapability = \"github:*#*\"\nverdict = \"word\"\n",
+    )
+    .unwrap();
+    let v = env.grant(&["w1", "--profile", "mixed", "--repo", "acme/app"], 3);
+    let g = id(&v);
+    let (_, v, out) = env.json(&[
+        "approve",
+        &g,
+        "--reason",
+        "no issues",
+        "--only",
+        "github:acme/app#contents=write",
+        "--only",
+        "github:acme#organization-self-hosted-runners=write",
+    ]);
+    assert_eq!(v["state"], "approved", "{}", show(&out));
+    env.json(&["grant", "resume", &g]);
+    env.fake_bin("gh", "#!/bin/sh\nexit 0\n");
+    for args in [
+        ["pr", "list", "-R", "acme/app"],
+        ["api", "orgs/acme/actions/runner-groups", "-X", "GET"],
+    ] {
+        let out = env
+            .cy()
+            .args(["gh-shim", "--grant", &g, "--"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    }
+    let st = env.fake.state();
+    let minted: Vec<_> = st
+        .requests
+        .iter()
+        .filter(|r| r.method == "POST" && r.path.ends_with("/access_tokens"))
+        .map(support::fake_github::Req::json)
+        .collect();
+    assert_eq!(
+        minted,
+        [
+            json!({ "repositories": ["app"], "permissions": { "contents": "write" } }),
+            json!({ "permissions": { "organization_self_hosted_runners": "write" } }),
+        ]
+    );
+}

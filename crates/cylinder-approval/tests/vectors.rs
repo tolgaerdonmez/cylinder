@@ -99,8 +99,10 @@ fn positive_cases() {
     for (name, object) in [
         ("request-grant.json", "request"),
         ("request-grant-job.json", "request"),
+        ("request-grant-partial.json", "request"),
         ("decision-approve.json", "decision"),
         ("decision-approve-scope.json", "decision"),
+        ("decision-approve-partial.json", "decision"),
         ("decision-deny.json", "decision"),
         ("command-grant-end.json", "command"),
         ("roster.json", "roster"),

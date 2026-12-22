@@ -53,6 +53,9 @@ pub struct Constraints {
     /// One of the scopes the request offers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
+    /// The capabilities that are allowed, exact strings of the request; the others are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
 }
 
 /// A decision about one request. Unknown fields refuse it. An optional field that is `null`
@@ -96,6 +99,12 @@ impl Decision {
     pub fn scope(&self) -> Option<Scope> {
         self.constraints.as_ref().and_then(|c| c.scope)
     }
+
+    /// The capabilities the decision allows; none means all of them.
+    #[must_use]
+    pub fn capabilities(&self) -> Option<&[String]> {
+        self.constraints.as_ref()?.capabilities.as_deref()
+    }
 }
 
 impl Body for Decision {
@@ -128,8 +137,8 @@ mod tests {
     fn a_scope_round_trips() {
         for (scope, name) in [(Scope::Once, "once"), (Scope::Job, "job")] {
             let constraints = Constraints {
-                max_ttl_ms: None,
                 scope: Some(scope),
+                ..Constraints::default()
             };
             let value = serde_json::to_value(&constraints).unwrap();
             assert_eq!(value, json!({ "scope": name }));

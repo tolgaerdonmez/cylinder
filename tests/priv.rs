@@ -1712,3 +1712,41 @@ fn a_worker_mints_for_an_extension_with_its_own_lease() {
     refused(&b, &mint(&b, &mine, "acme/lib"), "priv.not_covered");
     assert_eq!(b.call(&mint(&b, &mine, "acme/app")).0, 0);
 }
+
+#[test]
+fn a_partial_approval_through_cy_priv_mints_only_what_was_allowed() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let g = pending_word(&b);
+    let code = "github:acme/app#contents=write";
+    let wrong = [
+        "approve",
+        &g,
+        "--reason",
+        "ok",
+        "--only",
+        "github:acme/app#administration=write",
+    ];
+    assert_eq!(b.json(&wrong).1["error"]["code"], "approval.constraints");
+    let (_, v, out) = b.json(&["approve", &g, "--reason", "only app", "--only", code]);
+    assert_eq!(v["state"], "approved", "{}", show(&out));
+    assert_eq!(v["refused"].as_array().unwrap().len(), 6);
+    let (exit, v) = b.call(&json!({ "op": "resume", "grant": g }));
+    assert_eq!((exit, &v["data"]["state"]), (0, &json!("active")), "{v}");
+    let (exit, v) = b.call(&mint(&b, &g, "acme/app"));
+    assert_eq!(exit, 0, "{v}");
+    refused(&b, &mint(&b, &g, "acme/lib"), "priv.not_covered");
+    let st = env.fake.state();
+    let minted = st
+        .requests
+        .iter()
+        .rfind(|r| r.path.ends_with("/access_tokens"))
+        .unwrap();
+    assert_eq!(
+        minted.json(),
+        json!({ "repositories": ["app"], "permissions": { "contents": "write", "metadata": "read" } })
+    );
+}

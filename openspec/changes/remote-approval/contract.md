@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.10, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.11, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -38,6 +38,7 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 10. Take the hub address only from the pairing link or from an owner-signed roster. Do not assume that whatever answers on `127.0.0.1:7717` is the hub: rules 1 to 3 are what make a false hub harmless.
 11. **Offer a scope only when the signed request has `subject.scopes`**, and only the values listed there. Preselect `once`. Send the pick as `constraints.scope`. Without `subject.scopes`, send no scope: the box would refuse the decision.
 12. `subject.command` comes from the agent. Show it as the agent's text (rule 6), in a monospaced face, whole. Where the box is enforced, say next to it that cylinder limits the grant to one run and does not check which command runs.
+13. **Offer a choice of capabilities only when the signed request has `subject.partial`** and `GET /v1/info` says `features.partial`. Start with all of them on. Send `constraints.capabilities` only when the owner switched something off, as the exact strings of `prompt.capabilities[].capability`. Show the ones in `subject.partial.required` as always included with the other capabilities of their resource, not as switches. With nothing left on, offer deny, not approve.
 
 ## 3. Keys and encodings
 
@@ -159,6 +160,15 @@ What the scopes mean, in the words an app may use:
 
 In `user` mode (`subject.mode`) a token is not revoked when a grant ends and reaches further than the grant's repositories; in `app-bot` mode it is revoked and restricted. An app may say so next to the mode.
 
+**A request that can be approved in part** carries one more field in `subject`:
+
+```json
+"partial": { "required": ["github:acme/lib#metadata=read"] }
+```
+
+- Present when at least two capabilities can be picked apart **and** the box could issue a part. With `github:` capabilities that needs its App: the box looks when the request is made, and leaves the field out when the App is not installed on one of the repositories, lacks one of the permissions, or GitHub does not answer. Absent: the box takes all or nothing, and refuses a decision with a list; an app shows the capabilities without switches.
+- `required`: capabilities of this request that come along with others. The *resource* of a capability is everything before its `#`. **A required capability is allowed exactly when another, not required capability of the same resource is**, so a repository that is left out leaves its `metadata=read` out too. Today the list holds only `github:<resource>#metadata=read`, which GitHub adds to every token by itself; read the list, do not assume it. It may be empty.
+
 ### 4.2 Decision (made by a device)
 
 ```json
@@ -177,9 +187,11 @@ In `user` mode (`subject.mode`) a token is not revoked when a grant ends and rea
 
 - `request_digest = "sha256:" + lowercase hex(SHA-256(request body bytes))`, over the decoded `body_b64` bytes, no domain prefix.
 - `decision`: `approve` or `deny`.
-- `constraints` (optional, `approve` only). Version 1 has two constraints, both optional:
+- `constraints` (optional, `approve` only). Version 1 has three constraints, all optional:
   - `max_ttl_ms` shortens the grant's maximum lifetime; at least 300000, at most the request's `subject.max_ttl_ms`.
   - `scope`: `once` or `job` (4.1). The box accepts it only when the request's `subject.scopes` lists it; otherwise the decision is refused (`constraints`) and the request stays pending. No `scope` on a request that offers scopes counts as `once`. With `once`, the grant's maximum lifetime is the smaller of `subject.once_ttl_ms` and `max_ttl_ms`.
+  - `capabilities`: what is allowed, as exact strings of `prompt.capabilities[].capability`, in any order. Absent means all of them; a list with all of them means the same. The rest is refused. The decision is refused (`constraints`) and the request stays pending when the request has no `subject.partial`, or the list is empty, names something twice, names something the request does not have, or breaks the rule for `required` (4.1).
+  - A partial approval does not change the tier. **When it leaves out a `github:` capability of a request with `subject.mode` `user`, the grant is issued in `app-bot` mode**, because GitHub cannot narrow the user token: pushes and pull requests then come from the box's App. Say so next to the switches. When the App turns out not to be able to when the grant is issued, the grant is `failed` and the activity (`grant.failed`) says why; the box never uses the user token instead.
 - `note` (optional): at most 200 characters, one line. The requesting agent sees it as `owner says: …`, so the owner can answer "use the reader profile".
 - A box refuses a decision that has a field or constraint it does not know.
 
@@ -313,12 +325,12 @@ List paging is the same everywhere: results are newest first by `seq` (a number 
 { "protocols": ["cylinder-hub/1"], "approval": ["cylinder-approval/1"],
   "hub_id": "hub_2c7e91d0", "owner_key_fingerprint": "9b1d44c07a2e51f3",
   "time_ms": 1797175400000,
-  "features": { "events": true, "push": false, "scope": true },
+  "features": { "events": true, "push": false, "scope": true, "partial": true },
   "limits": { "max_body_bytes": 65536, "max_wait_s": 300, "max_page": 200, "max_skew_ms": 600000 } }
 ```
 
 `owner_key_fingerprint` is `null` before the hub has its first roster.
-A hub without `features.scope` is older than 1.9 and refuses a decision with a scope as `invalid`.
+A hub without `features.scope` is older than 1.9 and refuses a decision with a scope as `invalid`. A hub without `features.partial` is older than 1.11 and refuses a decision with `constraints.capabilities` the same way.
 
 #### Pairing
 
@@ -414,7 +426,7 @@ The row above with `signed`, plus:
 - `resolution.signed` is the stored signed decision (for `decided_by` `device` and `owner-key`): enough to verify the entry on the device. For `owner-key` the box hands it in; the hub keeps it only if it opens under the pinned owner key and names this request and its digest, else `resolution.signed` is `null`.
 - With `decided_by: "orchestrator"`, `resolution.note` is the orchestrator's reason (one line, at most 200 characters). It is not the owner's note: label it as the orchestrator's. `device` and `signed` are `null`. An app that does not know the value treats it as an open value and shows it as it is.
 - `resolution.decision` is `null` for `expired` and `withdrawn`: nobody decided.
-- `last_refusal`: `{ "code", "message", "at", "device" }` when a box refused a submitted decision; the request is then `pending` again or shows what the box says happened. `code` is `constraints` when a box refused a scope.
+- `last_refusal`: `{ "code", "message", "at", "device" }` when a box refused a submitted decision; the request is then `pending` again or shows what the box says happened. `code` is `constraints` when a box refused a scope or a list of capabilities.
 
 #### `POST /v1/requests/{id}/decision`
 
@@ -451,7 +463,7 @@ Posting the same signed decision again returns the same `200` (safe to retry). T
 ```
 
 - `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by the owner; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by an orchestrator, or before 1.9 by a relayed quote; any denial by an orchestrator; a job got more without the owner being asked; policy denied a request; a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
-- The `title` of `grant.approved` names the scope of what a job asked for ("for one run", "until fix-123 ends"); `detail` does not repeat it. `detail` of an orchestrator's decision carries its reason.
+- The `title` of `grant.approved` names the scope of what a job asked for ("for one run", "until fix-123 ends"); `detail` does not repeat it. After a partial approval the title says "approved in part" and `detail` names what was refused. `detail` of an orchestrator's decision carries its reason.
 - `decided_by` on events: the values of 5.3 `resolution`, plus `policy` (granted or denied by policy alone, that is `auto` and `deny`).
 - Default `level=notable`: `attention` and `notable` events one by one, `routine` only as one rollup per box per hour. `level=routine` lists every event (use `box`, `from`, `to` to open one rollup). `level=attention` lists only those.
 - `box`, `job`, `profile`, `decided_by` and `action` are the stable grouping keys.
@@ -477,7 +489,7 @@ Counts of grants decided that day (hub's local date), per box.
     "decided_by": "device", "device": "dv_3f9c21aa07be4d10",
     "capabilities": [ { "capability": "github:acme/lib#contents=write", "verdict": "strong", "labels": [],
                         "access": "write", "severity": "high", "text": "Change code in acme/lib" } ],
-    "created_at": 1797175000000, "issued_at": 1797175420000, "last_used_at": 1797175900000,
+    "refused": [], "created_at": 1797175000000, "decided_at": 1797175400000, "issued_at": 1797175420000, "last_used_at": 1797175900000,
     "idle_expires_at": 1797262300000, "max_expires_at": 1797780220000, "max_ttl_ms": 604800000,
     "ending": false, "reported_at": 1797175900000 } ],
   "counts": { "auto": 31, "word": 2, "strong": 1 }, "next_before": null }
@@ -488,9 +500,11 @@ Counts of grants decided that day (hub's local date), per box.
 - `explanation`: the same object as in a request (4.1), or `null`: an automatic grant may carry one but does not have to.
 - `state`: `pending`, `approved`, `active`, `ended`, `expired`, `denied`, `failed`.
 - `tier` is `auto`, `word` or `strong`; a grant that policy denied has `deny`.
+- `refused`: what a partial approval left out, in the shape of `capabilities`, which then holds only what was allowed; `repos` and `mode` are what the grant has now. `[]` when nothing was left out, also for a grant that waits or was denied as a whole; `null` from a box older than 1.11.
+- `decided_at`: when it was approved or denied, by a person or by policy; `null` before that, and from a box older than 1.11.
 - `scope`: `once`, `job` or `null`, and `command`: the array or `null` (4.1). `children` lists a grant's extensions and its grants for one run.
 - `max_ttl_ms`: the maximum lifetime the grant was made with, or `null` when the box did not say.
-- Every field above is always there. `explanation`, `job`, `profile`, `harness`, `parent_grant`, `scope`, `command`, `decided_by`, `device`, `issued_at`, `last_used_at`, `idle_expires_at`, `max_expires_at` and `max_ttl_ms` may be `null`.
+- Every field above is always there. `explanation`, `job`, `profile`, `harness`, `parent_grant`, `scope`, `command`, `refused`, `decided_by`, `decided_at`, `device`, `issued_at`, `last_used_at`, `idle_expires_at`, `max_expires_at` and `max_ttl_ms` may be `null`.
 - `ending: true`: a `grant.end` command waits for its box. `reported_at`: when the box last told the hub about this grant.
 
 #### `POST /v1/commands` and `GET /v1/commands/{id}`
@@ -582,7 +596,7 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
 
 ## 7. Test vectors, software keys, reference server
 
-- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `request-grant-job.json` (a job's request with `command`, `scopes` and `once_ttl_ms`), `decision-approve.json`, `decision-approve-scope.json` (one decision per scope for that request), `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`, a scope that was not offered, an unknown scope). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
+- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `request-grant-job.json` (a job's request with `command`, `scopes` and `once_ttl_ms`), `decision-approve.json`, `decision-approve-scope.json` (one decision per scope for that request), `request-grant-partial.json` (requests that can be approved in part), `decision-approve-partial.json` (partial approvals), `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`, a scope that was not offered, an unknown scope, lists of capabilities that break 4.2). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
 - Software keys: every operation works with a plain P-256 key. `presence` is what the device declares; the hub cannot check it.
 - Reference server: `cy-hub serve --dev --dir <empty folder>` runs the real hub with no cylinder state. `cy-hub dev box …` plays a box (creates signed requests, reports grants and activity, applies decisions) and `cy-hub dev device …` plays a device with software keys. Use it instead of a fake once it exists; until then build the fake from this file.
 
@@ -714,3 +728,8 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
 - 2026-12-22, 1.10: the owner has to look at the device when it is paired. In the first real try the prompt was confirmed before the words were compared.
   - The Mac asks for the six words with up to three prompts, some of them wrong on purpose, and shows the right ones nowhere else (5.3 step 3).
   - `words` in the `claimed` line of `cy device pair --json` is empty (5.3). An app takes an empty list as well as six words.
+- 2026-12-22, 1.11: the owner allows only the capabilities he finds necessary; the others count as refused. Additions only.
+  - Request: `subject.partial` with `required` (4.1). Decision: `constraints.capabilities` (4.2). Rule 13 (section 2).
+  - A partial approval that leaves out GitHub access turns `user` mode into `app-bot` mode (4.2).
+  - `features.partial` in `GET /v1/info`; `refused` and `decided_at` on grants; "approved in part" in the activity (5.3).
+  - Vectors `request-grant-partial.json` and `decision-approve-partial.json`, and negative cases (section 7).

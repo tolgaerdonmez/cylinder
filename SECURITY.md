@@ -119,6 +119,16 @@ What a running job asks for can be approved for one run (`once`) or until the jo
 - **In `user` mode the token outlives the run.** It is the box's user token: not revoked at the end, and good for more than the grant's repositories. In `app-bot` mode it is restricted and revoked.
 - `job` limits less: the access lasts as long as the job's own grant, for every command of the job.
 
+### A grant approved in part
+
+Whoever approves can allow some of the capabilities and refuse the rest. The list is part of what a device signs, the box checks it against the request it signed itself, and a list that is empty, names something else or leaves out what comes along is refused with the request still pending.
+
+- **From the approval on, the grant's record holds only the allowed part.** Every token, secret and `cy-priv` call reads that record.
+- **It never uses the box's user token** when GitHub access was left out, because GitHub cannot narrow that token. Each repository gets a token of the App with its own permissions.
+- **It does not take back what the job has otherwise.** A job whose first grant is in `user` mode still holds that token, which reaches every repository the App and the developer share. Use `app-bot` mode where a refusal must bind a running job.
+- On a Mac, and on Linux without the module, this is advisory for other programs of the same user, like everything else there.
+- Capabilities that cylinder only records (`deploy:`, `k8s:` in a grant) have nothing behind them to narrow.
+
 ### Remote approvals
 
 Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices approve grants. What a box accepts rests on signatures alone: the hub in between can drop, delay or repeat messages, and a repeated one fails because it expired or was already decided.
