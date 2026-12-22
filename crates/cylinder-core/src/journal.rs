@@ -466,6 +466,9 @@ fn unique(prefix: &str) -> String {
 }
 
 const LIVE: &str = "('intent', 'open', 'disposing', 'failed')";
+/// What keeps a fiber from being disposed: also the rows this version refused, because nobody
+/// undid what they stand for. A version that understands them finishes the disposal.
+const UNDONE: &str = "('intent', 'open', 'disposing', 'failed', 'refused')";
 
 /// The durable effect journal.
 pub struct Journal {
@@ -1022,7 +1025,7 @@ impl Journal {
         };
         let rows: Vec<EffectRow> = self.store.read(|conn| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT {EFFECT_COLUMNS} FROM effects WHERE fiber_id = ?1 AND state IN {LIVE}
+                "SELECT {EFFECT_COLUMNS} FROM effects WHERE fiber_id = ?1 AND state IN {UNDONE}
                  ORDER BY id DESC"
             ))?;
             let rows = stmt.query_map([fiber], effect_row)?;
@@ -1034,7 +1037,7 @@ impl Journal {
         }
         let remaining: i64 = self.store.read(|conn| {
             Ok(conn.query_row(
-                &format!("SELECT COUNT(*) FROM effects WHERE fiber_id = ?1 AND state IN {LIVE}"),
+                &format!("SELECT COUNT(*) FROM effects WHERE fiber_id = ?1 AND state IN {UNDONE}"),
                 [fiber],
                 |r| r.get(0),
             )?)
@@ -1109,6 +1112,9 @@ impl Journal {
                  WHERE id = ?2",
                 params![reason.0, row.id],
             )?;
+            if row.state == "refused" {
+                return Ok(()); // Tried again: the first refusal is on record.
+            }
             tx.audit(
                 cause,
                 "journal.refused",

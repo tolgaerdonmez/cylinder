@@ -77,7 +77,7 @@ Each effect kind SHALL declare a version and a payload type. The journal SHALL v
 - **THEN** the row is refused and no compensator runs
 
 ### Requirement: Payloads carry no filesystem targets
-A payload, handle or fiber record string that is an absolute path, starts with `~`, contains `$` or a `..` path segment SHALL be refused. A refused row SHALL never reach a compensator and SHALL be reported by diagnostics.
+A payload, handle or fiber record string that is an absolute path, starts with `~`, contains `$` or a `..` path segment SHALL be refused. A refused row SHALL never reach a compensator and SHALL be reported by diagnostics. Its fiber SHALL NOT count as disposed while the row is refused; every later disposal SHALL check the row again, so that a version that accepts it finishes.
 
 #### Scenario: Forged row with a home path
 - **WHEN** an effect row is inserted directly into the database with a payload naming `$HOME/.ssh` or `/Users/someone`

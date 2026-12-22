@@ -1920,9 +1920,11 @@ fn finish_end(
         return Err(CyError::new(
             "grant.end_incomplete",
             format!(
-                "grant `{}` could not be fully undone ({} failed, {} missing compensators, {} busy)",
+                "grant `{}` could not be fully undone ({} failed, {} refused, {} missing \
+                 compensators, {} busy)",
                 grant.id,
                 report.failed,
+                report.refused,
                 report.missing.len(),
                 u8::from(report.busy)
             ),
