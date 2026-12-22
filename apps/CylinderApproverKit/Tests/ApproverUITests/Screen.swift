@@ -56,6 +56,13 @@ struct Screen {
         return seen.count
     }
 
+    /// The picture itself, to compare two of them.
+    var picture: Data? {
+        guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+        host.cacheDisplay(in: host.bounds, to: picture)
+        return picture.tiffRepresentation
+    }
+
     /// Everything VoiceOver reads, in its order.
     var spoken: [String] {
         var found: [String] = []
