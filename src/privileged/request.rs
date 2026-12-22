@@ -46,6 +46,13 @@ pub enum Op {
         /// `user` or `app-bot`.
         #[serde(default)]
         mode: Option<Mode>,
+        /// What the requester wants to do; left out when absent, so that an older `cy-priv`
+        /// still takes the request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what: Option<String>,
+        /// Why it needs the access.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
     },
     /// Issue an approved grant (orchestrator).
     Resume {
@@ -335,6 +342,9 @@ impl Op {
                 harness,
                 max_ttl,
                 mode: _,
+                // Flattened and limited where it is stored, by the same code as `cy grant`.
+                what: _,
+                why: _,
             } => {
                 check_name("subject", subject)?;
                 check_name("profile", profile)?;

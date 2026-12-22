@@ -379,7 +379,18 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
     let out = ok(
         &axi(
             &env,
-            &["grant", "w2", "--repo", "acme/app", "--repo", "acme/lib"],
+            &[
+                "grant",
+                "w2",
+                "--repo",
+                "acme/app",
+                "--repo",
+                "acme/lib",
+                "--what",
+                "Rename the option in both",
+                "--why",
+                "They must change together",
+            ],
         ),
         0,
     );
@@ -422,6 +433,21 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
 }
 
 #[test]
+fn an_unexplained_request_says_what_to_add() {
+    let env = axi_box();
+    // Without an explanation the owner is not asked, and the error says what to add.
+    let out = ok(
+        &axi(
+            &env,
+            &["grant", "w4", "--repo", "acme/app", "--repo", "acme/lib"],
+        ),
+        2,
+    );
+    assert!(out.contains("grant.explanation_missing"), "{out}");
+    assert!(out.contains("--what") && out.contains("--why"), "{out}");
+}
+
+#[test]
 fn denied_requests_are_errors_and_end_is_idempotent() {
     let env = axi_box();
     let gid = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
@@ -458,7 +484,9 @@ fn strong_requests_never_prompt() {
         rules + "[[rule]]\ncapability = \"github:*#contents=write\"\nverdict = \"strong\"\n",
     )
     .unwrap();
-    let out = ok(&axi(&env, &["grant", "w1", "--repo", "acme/app"]), 0);
+    let mut request = vec!["grant", "w1", "--repo", "acme/app"];
+    request.extend(support::EXPLAINED);
+    let out = ok(&axi(&env, &request), 0);
     assert_eq!(field(&out, "state").as_deref(), Some("pending"));
     assert_eq!(field(&out, "needs").as_deref(), Some("strong"));
     assert!(

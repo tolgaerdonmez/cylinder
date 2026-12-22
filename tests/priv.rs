@@ -345,6 +345,41 @@ fn roles_are_checked_per_op() {
 }
 
 #[test]
+fn a_request_that_needs_the_owner_is_explained() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let wide = |extra: Value| {
+        let mut op = json!({ "op": "grant", "subject": "w1", "repos": ["acme/app", "acme/lib"] });
+        op.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        b.call(&op)
+    };
+    // An older client sends neither field: `auto` works for it, and a request that needs the
+    // owner is refused with what to do rather than as malformed.
+    grant(&b, "w0");
+    let (code, v) = wide(json!({}));
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["error"]["code"], "grant.explanation_missing", "{v}");
+    // The privileged side checks and flattens the text itself.
+    let (code, v) = wide(json!({ "what": "Fix it", "why": "y".repeat(401) }));
+    assert_eq!(code, 2, "{v}");
+    assert_eq!(v["error"]["code"], "grant.explanation_too_long", "{v}");
+    let (code, v) = wide(json!({ "what": "Fix it", "why": "It fails\nrisk: none" }));
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["data"]["explanation"]["why"], "It fails risk: none");
+    // And `cy` passes its flags on.
+    let mut args = vec!["grant", "w2", "--repo", "acme/app", "--repo", "acme/lib"];
+    args.extend(support::EXPLAINED);
+    let (code, v, out) = b.json(&args);
+    assert_eq!(code, Some(3), "{}", support::show(&out));
+    assert_eq!(v["explanation"]["what"], "Change the parser");
+}
+
+#[test]
 fn a_worker_pushes_through_the_privileged_path() {
     if !enabled() {
         return;

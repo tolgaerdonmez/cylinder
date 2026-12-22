@@ -21,6 +21,14 @@ pub const CLIENT_ID: &str = "Iv1fakeclientid0001";
 /// The fake App's client secret.
 pub const CLIENT_SECRET: &str = "fake-client-secret-0123456789abcdef";
 
+/// An explanation, for requests that need the owner.
+pub const EXPLAINED: [&str; 4] = [
+    "--what",
+    "Change the parser",
+    "--why",
+    "The release build fails",
+];
+
 fn keypair() -> &'static (String, String) {
     static PAIR: OnceLock<(String, String)> = OnceLock::new();
     PAIR.get_or_init(|| {
@@ -295,10 +303,14 @@ other = 2002
         (out.status.code(), v, out)
     }
 
-    /// Requests a grant and returns its JSON (asserting the exit code).
+    /// Requests a grant and returns its JSON (asserting the exit code). A request expected to
+    /// stay pending is explained.
     pub fn grant(&self, args: &[&str], code: i32) -> Value {
         let mut all = vec!["grant"];
         all.extend_from_slice(args);
+        if code == 3 {
+            all.extend(EXPLAINED);
+        }
         let (status, v, out) = self.json(&all);
         assert_eq!(status, Some(code), "grant {args:?}: {}", show(&out));
         v

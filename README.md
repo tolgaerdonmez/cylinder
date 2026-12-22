@@ -179,13 +179,17 @@ $ cy run --grant g_b685b53ee1188b39 --end-on-exit -- claude
 
 Inside, `git push` and `gh pr create` work for `acme/app` and nothing else, each commit ends with `Agent: fix-123 (claude, laptop)`, and the grant ends when the agent exits.
 
-**8. Approve a wider grant.** Two repositories need your word: the orchestrator relays a summary and a code to you, and your reply must contain the code.
+**8. Approve a wider grant.** Two repositories need your word, so the request must say what it is for and why: the orchestrator relays a summary and a code to you, and your reply must contain the code.
 
 ```console
-$ cy grant wide-1 --repo acme/app --repo acme/lib
+$ cy grant wide-1 --repo acme/app --repo acme/lib \
+    --what "Rename the parser option in both repositories" \
+    --why "The app breaks unless the library changes with it"
 grant g_04993b53f14b0e6a: pending
 …; escalated: writes to 2 repositories
 needs the owner's word: relay the summary and code 9YXUG7; then `cy approve g_04993b53f14b0e6a --quote "<their words>"` and `cy grant resume g_04993b53f14b0e6a`
+to wait for the answer: cy grant wait g_04993b53f14b0e6a
+requester says: "Rename the parser option in both repositories" - why: "The app breaks unless the library changes with it"
 
 $ cy approve g_04993b53f14b0e6a --quote "yes 9YXUG7"
 $ cy grant resume g_04993b53f14b0e6a
@@ -217,7 +221,7 @@ You do not need cylinder:
 
 | Command | What it does |
 |---|---|
-| `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`); `cy grant list\|show\|resume\|end` manage it. |
+| `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`; `--what` and `--why` when it needs your approval); `cy grant list\|show\|wait\|resume\|end` manage it. |
 | `cy approve <grant> [--quote "…"]` | Approve a pending grant: `--quote` with the owner's words for `word`; for `strong`, Touch ID or the account password at a macOS prompt (on Linux, the passphrase at a terminal). |
 | `cy run --grant <grant> [--end-on-exit] -- <cmd>` | Run a command in the grant's workspace: credential helper, `gh` shim, secret files. |
 | `cy bind add\|remove\|list`, `cy exec <owner/repo> <binding>` | Bind secret keys to one program by cdhash, then run it and hand it the secrets on a pipe (macOS). |
