@@ -104,6 +104,7 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 | Keys go when the owner says so or signed a roster without this device. A hub's `device_revoked` only stops the app and asks: `Connection.saysDeviceWasRemoved`, `forgetPairing` | `SessionProviding` |
 
 - **A running job asks for more** (contract 1.9): `RequestModel.scopes` says what the owner may pick, `nil` when there is nothing to pick. Show `DecisionProviding.scope` as picked, change it with `pick`, offer the lifetimes of `lifetimes(for:)`, and approve with `ApprovalOptions(scope: decision.scope)`; "Only this run" is picked at first, and when a request offers only "Until the job ends" nothing is (`readiness` is `noScopePicked`); options that differ from the pick approve nothing. A hub without `features.scope` would refuse a scope, so the offer is then "Only this run" alone (`isSent` false) and the decision names none, which a box takes as one run.
+- **An orchestrator decided** (`decidedBy` `orchestrator`, only for `word`, at any moment): say "Your orchestrator approved this", never that the owner did. Its reason is `orchestratorReason`, an agent's words; `note` and `detail` are then `nil`.
 - **The command** (`RequestContent.command`, `GrantModel.command`) is the agent's text, and nobody checks what runs. `AgentCommand.arguments` has one text for each argument, quoted so that `rm "a b"` never looks like `rm a b`; `text` joins them. Show it whole, never cut.
 - **On screen**: call `setOnScreen(true)` when a request appears and `false` when it goes. Without it approve stays off.
 - **Foreground**: on iPhone, `setForeground(false)` only for the scene phase `background`; Face ID makes a scene `inactive`. On the Mac, `true` once at launch.
@@ -134,6 +135,7 @@ It listens on 127.0.0.1 only. For an app that reaches it under another address, 
 | `two-pending` | A strong and a word request |
 | `strong-only` | One strong request with long texts |
 | `decided-elsewhere` | Every decision comes too late: the device `studio` was first |
+| `orchestrator-first` | An orchestrator decides the `word` requests: one by itself after ten seconds, the other just before any answer to it |
 | `expired` | A request with half a minute left; every decision on it comes too late |
 | `submitted-then-refused` | A decision or command waits two seconds, then the box refuses it |
 | `revoked` | Every call answers `device_revoked` |

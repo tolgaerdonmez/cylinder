@@ -265,6 +265,13 @@ public struct Fixtures: Sendable {
             note: "ok for today")
     }
 
+    /// A `word` request that an orchestrator approved in its own name.
+    public var approvedByOrchestrator: ResolutionModel {
+        ResolutionModel(
+            state: .approved, decision: .approve, decidedBy: .orchestrator, deviceName: nil, at: ago(0.5),
+            note: "The job only reads pull requests, as you asked for in the plan.")
+    }
+
     public var deniedAtTerminal: ResolutionModel {
         ResolutionModel(
             state: .denied, decision: .deny, decidedBy: .ownerKey, deviceName: nil, at: ago(3),
@@ -279,6 +286,7 @@ public struct Fixtures: Sendable {
             ("approved here", .decidedHere(approvedReceipt)), ("denied here", .decidedHere(deniedReceipt)),
             ("waiting for box", .waitingForBox(approvedReceipt, boxLastSeen: ago(4))),
             ("decided elsewhere", .decidedElsewhere(approvedElsewhere, answerDropped: false)),
+            ("decided by orchestrator", .decidedElsewhere(approvedByOrchestrator, answerDropped: false)),
             ("answer dropped", .decidedElsewhere(deniedAtTerminal, answerDropped: true)),
             ("refused by box", .refusedByBox(boxRefusal)), ("expired", .expired), ("withdrawn", .withdrawn),
             ("not found", .notFound), ("unavailable", .unavailable(.hubNotRunning)),
@@ -397,6 +405,12 @@ public struct Fixtures: Sendable {
                 event(
                     10120, .notable, minutesAgo: 95, action: "grant.denied", title: "npm-publisher on acme/lib denied",
                     detail: "by policy", tier: .deny, decidedBy: .policy, job: "release-check")),
+            .event(
+                event(
+                    10110, .notable, minutesAgo: 110, action: "grant.approved",
+                    title: "github-reader on acme/site approved",
+                    detail: "The job only reads pull requests, as you asked for in the plan.", tier: .word,
+                    decidedBy: .orchestrator, job: "weekly-summary")),
             rollup(10101, hoursAgo: 1, count: 187),
             .event(
                 event(

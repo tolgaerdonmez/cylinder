@@ -2,7 +2,7 @@
 # Runs ApproverCore against the real `cy` and `cy-hub`: pairs through `cy device pair --json`,
 # approves, denies, ends a grant and removes the device. When this cy knows scopes, a running job also
 # asks for more, for one run and until it ends, and once behind a hub without scopes. Not part of
-# test.sh or CI, because it needs the two programs.
+# test.sh or CI, because it needs the two programs. An orchestrator decides too, when this cy lets it.
 #
 #   apps/scripts/real-hub.sh                 build them from this checkout (cargo build)
 #   apps/scripts/real-hub.sh --bin <folder>  use the `cy` and `cy-hub` in this folder
@@ -157,9 +157,12 @@ done
 
 SCOPES=0
 if "$T/cy" approve --help | grep -q -- --scope; then SCOPES=1; else say "this cy knows no scopes: that part is left out"; fi
+ORCHESTRATOR=0
+if "$T/cy" approve --help | grep -q -- --reason; then ORCHESTRATOR=1; else say "with this cy only the owner decides: that part is left out"; fi
 
 say "ApproverCore against the real hub"
-APPROVER_REAL_HUB="$T" APPROVER_REAL_SCOPES="$SCOPES" swift test --package-path "$PACKAGE" --filter RealHubTests || {
+APPROVER_REAL_HUB="$T" APPROVER_REAL_SCOPES="$SCOPES" APPROVER_REAL_ORCHESTRATOR="$ORCHESTRATOR" \
+  swift test --package-path "$PACKAGE" --filter RealHubTests || {
   cat "$T/hub.log" >&2
   die "the run failed"
 }

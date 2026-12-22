@@ -118,6 +118,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Approved or denied here | Result, the signed decision's digest and time, link to the grant |
 | Sent, waiting for a remote box | "Sent, waiting for <box>" and when it last checked in |
 | Already decided | Who, which way, when; "your answer was not sent" |
+| Decided by an orchestrator (`word` only) | "Your orchestrator approved this" and its reason as an agent's words |
 | Expired; withdrawn | Nothing was granted; the agent has to ask again |
 | Box refused the decision | The box's reason; whether it can be decided again |
 | Request changed (`digest_mismatch`) | Reloaded from the start; ticks cleared |

@@ -12,6 +12,8 @@ private let realBox = ProcessInfo.processInfo.environment["APPROVER_REAL_HUB"]
 
 /// Whether that `cy` and `cy-hub` know scopes (contract 1.9).
 private let knowsScopes = ProcessInfo.processInfo.environment["APPROVER_REAL_SCOPES"] == "1"
+/// Whether an orchestrator approves `word` in its own name there.
+private let knowsOrchestrators = ProcessInfo.processInfo.environment["APPROVER_REAL_ORCHESTRATOR"] == "1"
 
 /// The whole way with the real `cy` and `cy-hub`. Only the keys and the owner's answers are made up.
 @MainActor
@@ -160,6 +162,40 @@ struct RealHubTests {
         await session.forgetPairing()
         #expect(session.phase == .unpaired(.removedByOwner))
         #expect(try await store.load() == nil)
+    }
+
+    // MARK: An orchestrator decides
+
+    @Test(.enabled(if: knowsOrchestrators, "with this cy only the owner decides")) func orchestratorDecides()
+        async throws
+    {
+        let box = try #require(realBox)
+        let (session, admin) = try await pair("word mac", KeyStores.inMemory { (_) async throws(KeyError) in }, box)
+        for (command, verdict) in [("approve", DecisionVerdict.approve), ("deny", .deny)] {
+            let asked = try await run(
+                "cy", "--json", "grant", "both-\(command)", "--repo", "acme/app", "--repo", "acme/lib", "--what",
+                "Change both", "--why", "They belong together")
+            let fields = try answer(asked.out)
+            let grant = try #require(fields["grant"] as? String)
+            let request = try #require(fields["request"] as? String, "\(asked.out)")
+            let flow = try #require(session.decision(for: request) as? DecisionFlow)
+            flow.setOnScreen(true)
+            await until("it is open") { flow.isSettled && flow.phase == .open }
+            #expect(flow.request?.content?.tier == .word)
+            let decided = try await run("cy", "--json", command, grant, "--reason", "Part of the plan")
+            #expect(decided.code == 0 || decided.code == 3, "\(decided.out)")
+            await until("the screen follows", within: .seconds(60)) {
+                if case .decidedElsewhere = flow.phase { true } else { false }
+            }
+            guard case .decidedElsewhere(let how, false) = flow.phase else {
+                #expect(Bool(false), "\(flow.phase)")
+                continue
+            }
+            #expect(how.decidedBy == .orchestrator && how.decision == verdict && how.note == nil)
+            #expect(how.orchestratorReason?.description == "Part of the plan")
+        }
+        await admin.removeDevice(named: "word mac")
+        #expect(admin.phase == .removed(name: "word mac"))
     }
 
     // MARK: What a running job asks for

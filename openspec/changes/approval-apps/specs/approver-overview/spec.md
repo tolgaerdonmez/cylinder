@@ -32,6 +32,13 @@ The activity view SHALL by default show each `attention` and `notable` event on 
 - **WHEN** the owner opens a rollup
 - **THEN** the events behind it are listed for that box and hour
 
+### Requirement: Lists name the orchestrator where it decided
+In the activity and grant views a decision with `decided_by` `orchestrator` SHALL be named as the orchestrator's, and the `detail` of its event SHALL be shown as the orchestrator's reason, marked as an agent's words.
+
+#### Scenario: Approved by an orchestrator
+- **WHEN** an orchestrator approved a `word` request
+- **THEN** the activity line names the orchestrator with its reason, and the "Asked you" filter does not list that decision
+
 ### Requirement: Lists are shown as reports
 The activity and grant views SHALL state that their content is reported by the hub and not signed by the boxes, and no decision screen SHALL take content from them.
 

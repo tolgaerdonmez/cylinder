@@ -4,7 +4,7 @@ import Testing
 
 @Suite struct InterfaceTests {
     @Test func sceneNamesAreCommandLineWords() {
-        #expect(FakeScene.allCases.count == 15)
+        #expect(FakeScene.allCases.count == 16)
         #expect(FakeScene(rawValue: "submitted-then-refused") == .submittedThenRefused)
         for scene in FakeScene.allCases {
             #expect(scene.rawValue.allSatisfy { $0.isLowercase || $0 == "-" })

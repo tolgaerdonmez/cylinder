@@ -104,6 +104,7 @@ actor FakeHub: FakeHubControlling {
         case boxDecides(request: String)
         case boxEnds(command: String)
         case deviceJoins
+        case orchestratorDecides(request: String)
     }
 
     /// What the `fake-hub` command prints.
@@ -361,6 +362,7 @@ actor FakeHub: FakeHubControlling {
         case .boxDecides(let id): boxDecides(id)
         case .boxEnds(let id): boxEnds(id)
         case .deviceJoins: deviceJoins()
+        case .orchestratorDecides(let id): try? orchestratorDecides(id, .approve, reason: Self.orchestratorsReason)
         }
     }
 
@@ -415,6 +417,20 @@ actor FakeHub: FakeHubControlling {
         case .withdrawn: settle(index, as: .withdrawn, Resolution(decision: nil, decidedBy: .requester, at: now))
         default: throw FakeHubError.notAResolution(state)
         }
+    }
+
+    static let orchestratorsReason = "Part of the plan you agreed to this morning."
+
+    func orchestratorDecides(_ requestID: String, _ verdict: DecisionVerdict, reason: String) throws {
+        sweep()
+        guard
+            let index = requests.firstIndex(where: {
+                $0.row.id == requestID && $0.row.state == .pending && $0.row.tier == .word
+            })
+        else { throw FakeHubError.notPending(requestID) }
+        settle(
+            index, as: verdict == .approve ? .approved : .denied,
+            Resolution(decision: verdict, decidedBy: .orchestrator, at: now, note: reason, confirmedByBox: true))
     }
 
     /// The owner's other device decides, with a real signature.
@@ -543,7 +559,7 @@ actor FakeHub: FakeHubControlling {
         return about(
             request,
             .init(
-                level: how.decision == nil ? .routine : .attention, at: how.at, box: request.box,
+                level: how.decision == nil ? .routine : how.decidedBy == .orchestrator ? .notable : .attention, at: how.at, box: request.box,
                 action: "grant.\(state)", decidedBy: how.decidedBy, device: how.device, title: state.rawValue,
                 detail: detail.isEmpty ? nil : detail))
     }

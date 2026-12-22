@@ -332,6 +332,10 @@ public struct DecidedBy: OpenCode {
     public static let ownerKey = DecidedBy(rawValue: "owner-key")
     public static let localPresence = DecidedBy(rawValue: "local-presence")
     public static let localPassphrase = DecidedBy(rawValue: "local-passphrase")
+    /// An orchestrator in its own name, only for `word` requests (contract 1.9). Not the owner:
+    /// `Resolution.note` and an event's `detail` are then the orchestrator's reason.
+    public static let orchestrator = DecidedBy(rawValue: "orchestrator")
+    /// The owner's word passed on by an orchestrator. Only in records from before contract 1.9.
     public static let quote = DecidedBy(rawValue: "quote")
     public static let requester = DecidedBy(rawValue: "requester")
     public static let system = DecidedBy(rawValue: "system")

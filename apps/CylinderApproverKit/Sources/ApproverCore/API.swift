@@ -219,7 +219,12 @@ public struct ResolutionModel: Hashable, Sendable {
     public let decidedBy: DecidedBy
     public let deviceName: String?
     public let at: Date
+    /// The owner's note.
     public let note: String?
+    /// Why an orchestrator decided this by itself: `decidedBy` is `orchestrator`. An agent's words,
+    /// and nothing the owner said.
+    public let orchestratorReason: AgentText?
+    /// `note` as the hub reports it. It goes to where it belongs by `decidedBy`.
     public init(
         state: RequestState, decision: DecisionVerdict?, decidedBy: DecidedBy, deviceName: String?, at: Date,
         note: String?
@@ -229,7 +234,9 @@ public struct ResolutionModel: Hashable, Sendable {
         self.decidedBy = decidedBy
         self.deviceName = deviceName
         self.at = at
-        self.note = note
+        let isOrchestrators = decidedBy == .orchestrator
+        self.note = isOrchestrators ? nil : note
+        orchestratorReason = isOrchestrators ? note.map(AgentText.init) : nil
     }
 }
 
@@ -564,6 +571,8 @@ public struct ActivityEventModel: Hashable, Sendable, Identifiable {
     public let action: String
     public let title: String
     public let detail: String?
+    /// Why an orchestrator decided this by itself, instead of `detail`. An agent's words.
+    public let orchestratorReason: AgentText?
     public let tier: Tier?
     public let decidedBy: DecidedBy?
     public let deviceName: String?
@@ -572,6 +581,7 @@ public struct ActivityEventModel: Hashable, Sendable, Identifiable {
     public let profile: String?
     public let grant: GrantRef?
     public let requestID: String?
+    /// `detail` as the hub reports it. It goes to where it belongs by `decidedBy`.
     public init(
         id: Int64, level: ActivityLevel, at: Date, box: String, action: String, title: String, detail: String?,
         tier: Tier?, decidedBy: DecidedBy?, deviceName: String?, claimedJob: AgentText?, profile: String?,
@@ -583,7 +593,9 @@ public struct ActivityEventModel: Hashable, Sendable, Identifiable {
         self.box = box
         self.action = action
         self.title = title
-        self.detail = detail
+        let isOrchestrators = decidedBy == .orchestrator
+        self.detail = isOrchestrators ? nil : detail
+        orchestratorReason = isOrchestrators ? detail.map(AgentText.init) : nil
         self.tier = tier
         self.decidedBy = decidedBy
         self.deviceName = deviceName

@@ -390,6 +390,10 @@ extension FakeHub {
             settle(index, as: .expired, Resolution(decision: nil, decidedBy: .system, at: now))
         }
         if requests[index].row.state == .expired { throw Refusal.expired }
+        if scene == .orchestratorFirst, request.row.tier == .word {
+            try orchestratorDecides(id, .deny, reason: "The reader profile is enough for this.")
+            throw decided(index, for: caller)
+        }
         // The other device was faster, by a moment.
         if scene == .decidedElsewhere {
             let approves = request.row.tier == .strong

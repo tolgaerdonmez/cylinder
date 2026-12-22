@@ -176,6 +176,17 @@ The request screen SHALL show a distinct state for each of: approved or denied b
 - **WHEN** a request carries a `last_refusal`
 - **THEN** the screen shows the box's reason and whether the request can be decided again
 
+### Requirement: An orchestrator's decision is not shown as the owner's
+A `word` request may be decided by an orchestrator at any moment, also while it is on the screen. For `decided_by` `orchestrator` the apps SHALL say "Your orchestrator approved this" or "Your orchestrator denied this" and SHALL show `resolution.note` as the orchestrator's reason, marked as an agent's words. They SHALL NOT label it as the owner's note or count it among the owner's decisions. `quote` SHALL be shown only for older records.
+
+#### Scenario: Decided while on the screen
+- **WHEN** an orchestrator approves the request that is open, even under the presence prompt
+- **THEN** the actions are removed, nothing is sent, and the screen says that the orchestrator approved it, with its reason
+
+#### Scenario: The orchestrator was faster
+- **WHEN** the owner's answer gets `409 already_decided` with `decided_by` `orchestrator`
+- **THEN** the screen names the orchestrator, shows its reason, and says that this answer was not sent
+
 ### Requirement: Retrying never signs twice
 After a network failure the apps SHALL resend the same signed decision, and SHALL NOT create a second signature for a request without a new presence step.
 
