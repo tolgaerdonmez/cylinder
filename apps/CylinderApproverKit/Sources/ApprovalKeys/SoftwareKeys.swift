@@ -12,6 +12,9 @@ struct SoftwareKeySource: KeySource {
     /// What keys may declare. An app's debug build: `none` only.
     let presences: Set<DevicePresence>
     let onPresence: PresenceStep
+    /// Tests play an iPhone on a Mac.
+    var platform = DevicePlatform.current
+    var uptime: @Sendable () -> ContinuousClock.Instant = { .now }
 
     func availability() -> PresenceAvailability { .softwareOnly }
 
@@ -36,12 +39,27 @@ struct SoftwareKeySource: KeySource {
         return SoftwareSigner(publicKey: material.publicKeys.auth, blob: material.blobs.auth, presence: nil)
     }
 
-    func decideSigner(for material: KeyMaterial, prompt: PresencePrompt) -> any MessageSigner {
+    func decideSigner(
+        for material: KeyMaterial, prompt: PresencePrompt, memory: PresenceMemory?
+    ) -> any MessageSigner {
         let onPresence = onPresence
         return SoftwareSigner(publicKey: material.publicKeys.decide, blob: material.blobs.decide) {
-            () async throws(KeyError) in try await onPresence(prompt)
+            () async throws(KeyError) in
+            if memory?.evidence != nil { return }
+            let generation = memory?.generation
+            try await onPresence(prompt)
+            try stopIfCancelled()
+            if let memory, let generation { memory.keep(PlayedPresence(), since: generation) }
         }
     }
+
+    func makeMemory(for material: KeyMaterial) -> PresenceMemory? {
+        PresencePolicy.remembers(material.presence, on: platform) ? PresenceMemory(now: uptime) : nil
+    }
+}
+
+private struct PlayedPresence: PresenceEvidence {
+    func cancel() {}
 }
 
 private struct SoftwareSigner: MessageSigner {

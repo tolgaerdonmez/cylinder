@@ -2,18 +2,24 @@ import ApprovalProtocol
 import Foundation
 import Security
 
-/// One prompt. It ends with its signature, its failure or `cancel`, and is never used again.
-protocol PresenceSession: Sendable {
+/// One prompt. It ends with its signature, its failure or `cancel`. Only one that says yes to `keep` may
+/// sign again.
+protocol PresenceSession: PresenceEvidence {
     /// Blocks until the owner has answered.
     func sign(_ message: Data, blob: Data, expected: PublicKey) throws -> Data
     /// Takes the prompt down. `sign` then fails, also when it starts later.
     func cancel()
+    /// After a signature: whether the presence it got counts for further ones. From then on `sign`
+    /// never shows a prompt; it fails when the system wants one.
+    func keep() -> Bool
 }
 
 /// The few calls that only a real chip and a real finger can answer: `SecureEnclaveHardware`. The
 /// rules around them are in `EnclaveKeySource`, where tests can reach them.
 protocol EnclaveHardware: Sendable {
     var platform: DevicePlatform { get }
+    /// Whether a Face ID may count for several signatures here. Never on a Mac.
+    var canRemember: Bool { get }
     func presenceFacts() -> PresenceFacts
     /// `nil` when nothing is enrolled.
     func biometryState() -> Data?
@@ -71,8 +77,15 @@ struct EnclaveKeySource: KeySource {
         return SilentSigner(publicKey: found, blob: material.blobs.auth, hardware: hardware)
     }
 
-    func decideSigner(for material: KeyMaterial, prompt: PresencePrompt) -> any MessageSigner {
-        PresenceSigner(material: material, prompt: prompt, hardware: hardware)
+    func decideSigner(
+        for material: KeyMaterial, prompt: PresencePrompt, memory: PresenceMemory?
+    ) -> any MessageSigner {
+        PresenceSigner(material: material, prompt: prompt, hardware: hardware, memory: memory)
+    }
+
+    func makeMemory(for material: KeyMaterial) -> PresenceMemory? {
+        guard PresencePolicy.remembers(material.presence, on: hardware.platform), hardware.canRemember else { return nil }
+        return PresenceMemory()
     }
 }
 
@@ -94,6 +107,7 @@ private struct PresenceSigner: MessageSigner {
     let material: KeyMaterial
     let prompt: PresencePrompt
     let hardware: any EnclaveHardware
+    let memory: PresenceMemory?
 
     var publicKey: PublicKey { material.publicKeys.decide }
 
@@ -102,25 +116,46 @@ private struct PresenceSigner: MessageSigner {
         let reason = AgentText(prompt.reason).description.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !reason.isEmpty else { throw KeyError.other("a presence prompt without a reason") }
         try stopIfCancelled()
+        if let session = memory?.evidence as? any PresenceSession {
+            do {
+                return try await sign(message, in: session)
+            } catch {
+                // It is not good any more, for whatever reason. Then the owner is asked as always.
+                memory?.forget()
+                try stopIfCancelled()
+            }
+        }
+        let generation = memory?.generation
         let session = hardware.openSession(reason: reason, presence: material.presence)
-        let blob = material.blobs.decide
         do {
-            let signature = try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (answer: CheckedContinuation<Data, any Error>) in
-                    // It waits for the owner, so it must not hold a thread of the task pool.
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        answer.resume(with: Result { try session.sign(message, blob: blob, expected: publicKey) })
-                    }
-                }
-            } onCancel: {
+            let signature = try await sign(message, in: session)
+            if let memory, let generation, session.keep() {
+                memory.keep(session, since: generation)
+            } else {
                 session.cancel()
             }
-            try stopIfCancelled()
             return signature
         } catch {
+            session.cancel()
             try stopIfCancelled()
             throw ErrorMapping.decide(error, biometryChanged: biometryChanged)
         }
+    }
+
+    private func sign(_ message: Data, in session: any PresenceSession) async throws -> Data {
+        let blob = material.blobs.decide
+        let signature = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (answer: CheckedContinuation<Data, any Error>) in
+                // It waits for the owner, so it must not hold a thread of the task pool.
+                DispatchQueue.global(qos: .userInitiated).async {
+                    answer.resume(with: Result { try session.sign(message, blob: blob, expected: publicKey) })
+                }
+            }
+        } onCancel: {
+            session.cancel()
+        }
+        try stopIfCancelled()
+        return signature
     }
 
     private var biometryChanged: Bool {
