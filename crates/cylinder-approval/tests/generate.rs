@@ -16,7 +16,7 @@ use cylinder_approval::soft::{P256Key, ed25519_from_seed, has_high_s, other_s};
 use cylinder_approval::{
     Access, Body, BoxKind, Capability, Command, CommandKind, Constraints, Decision, Device, Domain,
     Explanation, Hub, Kind, OWNER_DEVICE, Observed, ObservedVia, Platform, Presence, Prompt,
-    Request, Requester, Risk, RiskLevel, Role, Roster, RosterBox, Severity, Signed, Signer,
+    Request, Requester, Risk, RiskLevel, Role, Roster, RosterBox, Scope, Severity, Signed, Signer,
     Subject, Tier, Verb, Verdict, Verified, b64_encode, device_id, digest,
 };
 use serde_json::{Value, json};
@@ -148,6 +148,9 @@ fn request() -> Request {
             mode: "user".into(),
             idle_ttl_ms: 86_400_000,
             max_ttl_ms: 604_800_000,
+            command: None,
+            scopes: None,
+            once_ttl_ms: None,
         },
         prompt: Prompt {
             severity: Severity::High,
@@ -196,6 +199,36 @@ fn word_request() -> Request {
     r.prompt.risk.truncate(1);
     r.prompt.explanation.what = "Größe prüfen und \"push\" – 修正 שלום 🚀".into();
     r
+}
+
+/// The request of contract 1.9: a job names a command and the owner picks a scope.
+fn job_request() -> Request {
+    let mut r = request();
+    r.id = "ar_9q0v7c3m1x8d4b6n5h2k".into();
+    r.subject.max_ttl_ms = 18_000_000;
+    r.subject.command = Some(
+        ["git", "push", "origin", "fix-empty-input"]
+            .map(str::to_owned)
+            .to_vec(),
+    );
+    r.subject.scopes = Some(vec!["once".into(), "job".into()]);
+    r.subject.once_ttl_ms = Some(3_600_000);
+    r
+}
+
+fn sealed_job_request() -> Verified<Request> {
+    Signed::seal(&job_request(), &ed25519("box_devbox")).unwrap()
+}
+
+/// An approval of [`job_request`].
+fn scoped(device: &str, constraints: Option<Constraints>) -> Decision {
+    let r = sealed_job_request();
+    Decision {
+        request: r.id.clone(),
+        request_digest: r.digest(),
+        constraints,
+        ..decision(device, Verb::Approve)
+    }
 }
 
 fn sealed_request() -> Verified<Request> {
@@ -293,11 +326,60 @@ fn request_file() -> Value {
     })
 }
 
+fn job_request_file() -> Value {
+    let mut no_command = job_request();
+    no_command.subject.command = None;
+    let mut later = serde_json::to_value(job_request()).unwrap();
+    later["subject"]["scopes"] = json!(["once", "job", "week"]);
+    json!({
+        "description": "Requests from a job, which offer scopes (contract 1.9).",
+        "keys": keys(&["owner", "box_devbox"]),
+        "context": context(),
+        "cases": [
+            body_case("command", "With the command the job names.", "box_devbox", &job_request()),
+            body_case("no_command", "One run of any command.", "box_devbox", &no_command),
+            positive(
+                "unknown_scope", "A scope this version does not know is not offered to the owner.",
+                Domain::Request, "box_devbox", later.to_string().as_bytes()
+            ),
+        ],
+    })
+}
+
+fn approve_scope_file() -> Value {
+    let phone = id("phone");
+    let pick = |scope, max_ttl_ms| Some(Constraints { max_ttl_ms, scope });
+    let mut context = context();
+    context["request"] = json!(sealed_job_request().signed());
+    json!({
+        "description": "Approvals of the job's request in `context`, one per scope. No scope \
+                        counts as `once`.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": context,
+        "cases": [
+            body_case(
+                "once", "Only this run.", "phone_decide",
+                &scoped(&phone, pick(Some(Scope::Once), None))
+            ),
+            body_case(
+                "job", "Until the job ends, two hours at most.", "phone_decide",
+                &scoped(&phone, pick(Some(Scope::Job), Some(7_200_000)))
+            ),
+            body_case("no_scope", "Counts as `once`.", "phone_decide", &scoped(&phone, None)),
+            body_case(
+                "owner_key", "Signed by the owner key.", "owner",
+                &scoped(OWNER_DEVICE, pick(Some(Scope::Job), None))
+            ),
+        ],
+    })
+}
+
 fn approve_file() -> Value {
     let phone = id("phone");
     let mut full = decision(&phone, Verb::Approve);
     full.constraints = Some(Constraints {
         max_ttl_ms: Some(3_600_000),
+        scope: None,
     });
     full.note = Some("ok for today".into());
     let plain = decision(&phone, Verb::Approve);
@@ -875,6 +957,13 @@ fn negative_decisions(n: &mut Negative) {
             b["constraints"] = json!({ "max_ttl_ms": 299_999 });
         },
     );
+    // The request in `context` offers no scopes.
+    case("scope-not-offered", "constraints", decide, &approve, &|b| {
+        b["constraints"] = json!({ "scope": "job" });
+    });
+    case("scope-unknown", "malformed", decide, &approve, &|b| {
+        b["constraints"] = json!({ "scope": "week" });
+    });
     case("constraint_on_deny", "constraints", decide, &deny, &|b| {
         b["constraints"] = json!({ "max_ttl_ms": 3_600_000 });
     });
@@ -1097,6 +1186,29 @@ fn negative_requests(n: &mut Negative) {
     });
 }
 
+fn negative_job_requests(n: &mut Negative) {
+    let mut case = |name, change: &dyn Fn(&mut Value)| {
+        let key = ("malformed", "box_devbox");
+        n.changed("request", (name, key.0, key.1), &job_request(), change);
+    };
+    case("command_empty", &|b| b["subject"]["command"] = json!([]));
+    case("command_with_33_arguments", &|b| {
+        b["subject"]["command"] = json!(vec!["a"; 33]);
+    });
+    case("command_too_long", &|b| {
+        b["subject"]["command"] = json!(["git", "x".repeat(1998)]);
+    });
+    case("command_with_a_line_break", &|b| {
+        b["subject"]["command"] = json!(["git", "a\nb"]);
+    });
+    case("scopes_without_a_parent_grant", &|b| {
+        b["requester"]["parent_grant"] = Value::Null;
+    });
+    case("scopes_without_once_ttl", &|b| {
+        b["subject"].as_object_mut().unwrap().remove("once_ttl_ms");
+    });
+}
+
 fn negative_rosters(n: &mut Negative) {
     let r = "roster";
     let good = || {
@@ -1238,6 +1350,7 @@ fn negative_file() -> Value {
     negative_decisions(&mut n);
     negative_commands(&mut n);
     negative_requests(&mut n);
+    negative_job_requests(&mut n);
     negative_rosters(&mut n);
     negative_box_pairings(&mut n);
     json!({
@@ -1261,7 +1374,9 @@ fn the_vector_files_are_current() {
     let write = std::env::var_os("CYLINDER_WRITE_VECTORS").is_some();
     for (name, made) in [
         ("request-grant.json", request_file()),
+        ("request-grant-job.json", job_request_file()),
         ("decision-approve.json", approve_file()),
+        ("decision-approve-scope.json", approve_scope_file()),
         ("decision-deny.json", deny_file()),
         ("command-grant-end.json", command_file()),
         ("roster.json", roster_file()),

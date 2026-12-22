@@ -22,6 +22,27 @@ pub enum Verb {
     Deny,
 }
 
+/// What an approval of a job's request covers (contract 1.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    /// One run: the grant ends with it.
+    Once,
+    /// Until the job's own grant ends.
+    Job,
+}
+
+impl Scope {
+    /// The name on the wire.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Job => "job",
+        }
+    }
+}
+
 /// How an approval narrows the request.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +50,9 @@ pub struct Constraints {
     /// A shorter maximum lifetime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ttl_ms: Option<i64>,
+    /// One of the scopes the request offers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
 }
 
 /// A decision about one request. Unknown fields refuse it. An optional field that is `null`
@@ -65,6 +89,13 @@ impl Decision {
     pub fn max_ttl_ms(&self) -> Option<i64> {
         self.constraints.as_ref().and_then(|c| c.max_ttl_ms)
     }
+
+    /// The scope the decision names. None on a request that offers scopes counts as
+    /// [`Scope::Once`].
+    #[must_use]
+    pub fn scope(&self) -> Option<Scope> {
+        self.constraints.as_ref().and_then(|c| c.scope)
+    }
 }
 
 impl Body for Decision {
@@ -84,5 +115,40 @@ impl Body for Decision {
             return Err(Refusal::Constraints);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_scope_round_trips() {
+        for (scope, name) in [(Scope::Once, "once"), (Scope::Job, "job")] {
+            let constraints = Constraints {
+                max_ttl_ms: None,
+                scope: Some(scope),
+            };
+            let value = serde_json::to_value(&constraints).unwrap();
+            assert_eq!(value, json!({ "scope": name }));
+            assert_eq!(scope.as_str(), name);
+            assert_eq!(
+                serde_json::from_value::<Constraints>(value).unwrap(),
+                constraints
+            );
+        }
+        // Null is absent, and absent is not written.
+        let none: Constraints = serde_json::from_value(json!({ "scope": null })).unwrap();
+        assert_eq!(none, Constraints::default());
+        assert_eq!(serde_json::to_value(none).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn an_unknown_scope_is_refused() {
+        for bad in [json!("all"), json!("Once"), json!(["once"]), json!(1)] {
+            assert!(serde_json::from_value::<Constraints>(json!({ "scope": bad })).is_err());
+        }
     }
 }

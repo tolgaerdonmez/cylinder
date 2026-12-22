@@ -209,6 +209,28 @@ pub fn try_lock_existing(path: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
+/// Whether another open file holds the exclusive lock on `path`; a missing file is not locked.
+/// The probe takes a shared lock, so that several at once do not take each other for the holder.
+///
+/// # Errors
+///
+/// The path is not a regular file, or the filesystem error.
+pub fn is_locked(path: &Path) -> std::io::Result<bool> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if !meta.file_type().is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    match File::open(path)?.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

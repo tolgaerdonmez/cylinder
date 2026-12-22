@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use crate::app::App;
 use crate::cache;
-use crate::grant::{State, Targets};
+use crate::grant::{self, State, Targets};
 use crate::output::{self, CyError, CyResult};
 use crate::redact::{self, Secret};
 
@@ -211,6 +211,14 @@ struct Job {
 }
 
 async fn job(app: &App, grant_id: &str, args: &[String]) -> CyResult<Job> {
+    let cwd_repo = repo_from_cwd();
+    // The account and repository the call names, if any: the job may have an extension there.
+    let org = org_from_args(args);
+    let repo = org
+        .is_none()
+        .then(|| repo_from_args(args).or_else(|| cwd_repo.clone()))
+        .flatten();
+    let named = org.or_else(|| repo.as_deref()?.split('/').next());
     if let Some(client) = app.client() {
         let shown = client.show(grant_id)?;
         if shown.state != State::Active {
@@ -219,8 +227,19 @@ async fn job(app: &App, grant_id: &str, args: &[String]) -> CyResult<Job> {
                 format!("grant `{grant_id}` is not active"),
             ));
         }
-        let owner = resolve_owner(grant_id, shown.targets(), args, repo_from_cwd())?;
-        let minted = client.mint(grant_id, &owner, None)?;
+        let own = || resolve_owner(grant_id, shown.targets(), args, cwd_repo.clone());
+        let minted = match named {
+            // `cy-priv` knows the extensions; when nothing covers the call, say so as always.
+            Some(owner) => {
+                client
+                    .mint(grant_id, owner, repo.as_deref())
+                    .map_err(|e| match e.code {
+                        "priv.not_covered" | "priv.bad_request" => own().err().unwrap_or(e),
+                        _ => e,
+                    })?
+            }
+            None => client.mint(grant_id, &own()?, None)?,
+        };
         return Ok(Job {
             subject: shown.subject,
             harness: shown.harness,
@@ -230,8 +249,15 @@ async fn job(app: &App, grant_id: &str, args: &[String]) -> CyResult<Job> {
     }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
-    let owner = resolve_owner(grant_id, grant.request.targets(), args, repo_from_cwd())?;
-    let entry = cache::token(app, &journal, &grant, &owner).await?;
+    let serving = match named {
+        None => grant.clone(),
+        Some(owner) => {
+            let now = app.clock.now_ms();
+            grant::covering(&journal, &grant, owner, repo.as_deref(), now)?
+        }
+    };
+    let owner = resolve_owner(&serving.id, serving.request.targets(), args, cwd_repo)?;
+    let entry = cache::token(app, &journal, &serving, &owner).await?;
     Ok(Job {
         subject: grant.subject,
         harness: grant.request.harness,
@@ -364,7 +390,8 @@ pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> Cy
     }
     let journal = app.journal()?;
     let grant = super::live_grant(app, &journal, grant_id)?;
-    if !grant
+    let serving = grant::covering(&journal, &grant, owner, None, app.clock.now_ms())?;
+    if !serving
         .request
         .owners()
         .iter()
@@ -372,7 +399,7 @@ pub async fn token(app: &App, grant_id: &str, owner: &str, for_shim: bool) -> Cy
     {
         return Err(refused());
     }
-    let entry = cache::token(app, &journal, &grant, owner).await?;
+    let entry = cache::token(app, &journal, &serving, owner).await?;
     output::secret_out(&format!("{}\n", entry.token.expose()));
     Ok(())
 }

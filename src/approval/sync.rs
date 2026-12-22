@@ -273,6 +273,8 @@ fn snapshot(journal: &Journal, grant: &Grant, children: &[String]) -> Value {
         "idle_expires_at": idle_expires_at,
         "max_expires_at": grant.max_expires_at,
         "max_ttl_ms": grant.request.max_ttl_ms,
+        "scope": grant.scope,
+        "command": grant.command,
     })
 }
 

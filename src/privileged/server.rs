@@ -23,7 +23,7 @@ use crate::cache;
 use crate::clock::SystemClock;
 use crate::commands;
 use crate::fsutil;
-use crate::grant::{self, Caller, Grant, NewGrant, Via, approve};
+use crate::grant::{self, Caller, Grant, NewGrant, Scope, Via, approve, scope};
 use crate::host::Host;
 use crate::kernel::{Requester, Verdict};
 use crate::output::{self, CyError, CyResult, EXIT_USAGE, Outcome, Report};
@@ -264,11 +264,39 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
                 }),
                 what,
                 why,
+                command: Vec::new(),
             };
             grant::request(app, new).await.map(Reply::Report)
         }
-        Op::Request { parent, lease, .. } => {
-            approvals::request(app, &leased(app, &parent, &lease)?).map(Reply::Report)
+        Op::Request {
+            parent,
+            lease,
+            profile,
+            repos,
+            harness,
+            max_ttl,
+            mode,
+            what,
+            why,
+            command,
+        } => {
+            leased(app, &parent, &lease)?;
+            crate::cli::maintain(app).await?;
+            let asked = approvals::Asked {
+                profile,
+                repos,
+                harness,
+                max_ttl,
+                mode,
+                what,
+                why,
+                command,
+            };
+            // Read again: the grant may just have run out.
+            let parent = leased(app, &parent, &lease)?;
+            approvals::request(app, caller, parent, asked)
+                .await
+                .map(Reply::Report)
         }
         Op::WaitState {
             grant: id,
@@ -296,8 +324,8 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             retry,
         } => {
             let job = parent.as_deref().zip(lease.as_deref());
-            let scope = approvals::scope(app, caller, name, job)?;
-            approvals::sync_out(app, &scope, wait.as_ref(), retry).map(Reply::Exact)
+            let view = approvals::scope(app, caller, name, job)?;
+            approvals::sync_out(app, &view, wait.as_ref(), retry).map(Reply::Exact)
         }
         Op::SyncIn {
             parent,
@@ -306,8 +334,8 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             answer,
         } => {
             let job = parent.as_deref().zip(lease.as_deref());
-            let scope = approvals::scope(app, caller, name, job)?;
-            approvals::sync_in(app, &scope, &sent, answer.as_deref())
+            let view = approvals::scope(app, caller, name, job)?;
+            approvals::sync_in(app, &view, &sent, answer.as_deref())
                 .await
                 .map(Reply::Report)
         }
@@ -347,8 +375,13 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             grant: id,
             lease,
             end_on_exit,
+            start,
+            command,
         } => {
             orchestrator_or_lease(app, caller, name, &id, lease.as_deref())?;
+            if start {
+                return start_run(app, &id, end_on_exit, &command).map(Reply::Exact);
+            }
             run(app, &id, end_on_exit).map(Reply::Report)
         }
         Op::Mint {
@@ -382,12 +415,17 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             let grant = leased(app, &id, &lease)?;
             decrypt(app, &grant, &project).await
         }
-        Op::Approve { grant: id, quote } => match quote {
+        Op::Approve {
+            grant: id,
+            quote,
+            scope,
+        } => match quote {
             Some(quote) => {
                 orchestrator(app, caller, name)?;
-                approve::approve(app, &id, &approve::Evidence::Quote(quote)).map(Reply::Report)
+                approve::approve_with(app, &id, &approve::Evidence::Quote(quote), scope)
+                    .map(Reply::Report)
             }
-            None => approve_strong(app, &id).map(Reply::Report),
+            None => approve_strong(app, &id, scope).map(Reply::Report),
         },
         Op::Accept { project } => {
             redact::disable_core_dumps();
@@ -466,6 +504,7 @@ fn workspace_safe_dir(root: &Path, dir: &Path) -> CyResult<()> {
 fn run(app: &App, id: &str, end_on_exit: bool) -> CyResult<Report> {
     let journal = app.journal()?;
     let grant = commands::live_grant(app, &journal, id)?;
+    scope::unused(&grant)?;
     // Secret delivery writes files the job owns and audits the read; it does not cross cy-priv
     // yet, so a grant with `secret:` keys starts nothing here rather than run without them.
     if !crate::delivery::refs(&grant.request.parsed())?.is_empty() {
@@ -492,14 +531,39 @@ fn run(app: &App, id: &str, end_on_exit: bool) -> CyResult<Report> {
             "env": env,
             "bin": app.workspace_dir(id).join("bin"),
             "lock": lock,
+            "scope": grant.scope,
         }),
         String::new(),
     ))
 }
 
-async fn mint(app: &App, grant: &Grant, owner: &str, repo: Option<&str>) -> CyResult<Reply> {
+/// The last step before the caller starts its command: it holds the run lock, whoever it is, and
+/// the run of a `once` grant is used. Answers with the command to start, which `cy-priv` records
+/// and cannot check.
+fn start_run(app: &App, id: &str, end_on_exit: bool, command: &[String]) -> CyResult<Value> {
     let journal = app.journal()?;
-    grant::live(&journal, grant, app.clock.now_ms())?;
+    let grant = commands::live_grant(app, &journal, id)?;
+    let command = scope::check_run(&grant, command)?;
+    if !fsutil::is_locked(&app.run_dir(id).join("lock")).map_err(CyError::internal)? {
+        return Err(CyError::new(
+            "run.lock",
+            format!("nobody holds the run lock of grant `{id}`"),
+        )
+        .hint("start the command with `cy run`"));
+    }
+    if end_on_exit {
+        grant::mark_end_on_exit(&journal, id)?;
+    }
+    scope::start_run(&journal, &grant, &command, app.clock.now_ms())?;
+    Ok(json!({ "grant": id, "command": command }))
+}
+
+async fn mint(app: &App, leased: &Grant, owner: &str, repo: Option<&str>) -> CyResult<Reply> {
+    let journal = app.journal()?;
+    let now = app.clock.now_ms();
+    grant::live(&journal, leased, now)?;
+    // The job's own grant, or what the owner approved on top of it until the job ends.
+    let grant = &grant::covering(&journal, leased, owner, repo, now)?;
     let covered = match repo {
         Some(repo) => {
             grant.request.covers(repo)
@@ -536,6 +600,7 @@ async fn mint(app: &App, grant: &Grant, owner: &str, repo: Option<&str>) -> CyRe
 async fn decrypt(app: &App, grant: &Grant, project: &str) -> CyResult<Reply> {
     let journal = app.journal()?;
     grant::live(&journal, grant, app.clock.now_ms())?;
+    scope::may_mint(app, grant)?;
     let project = ProjectId::parse(project)
         .map_err(|e| CyError::new("priv.bad_request", e).exit(EXIT_USAGE))?;
     let host = Host::start(app).await?;
@@ -569,7 +634,7 @@ async fn decrypt(app: &App, grant: &Grant, project: &str) -> CyResult<Reply> {
     })))
 }
 
-fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
+fn approve_strong(app: &App, id: &str, scope: Option<Scope>) -> CyResult<Report> {
     let journal = app.journal()?;
     let g = grant::get(&journal, id)?;
     if g.verdict != Verdict::Strong {
@@ -579,7 +644,11 @@ fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
         ));
     }
     redact::disable_core_dumps();
-    let Some(passphrase) = approve::read_tty_passphrase("cylinder owner passphrase: ")? else {
+    let Some(passphrase) = approve::read_tty_passphrase(&format!(
+        "approve grant {id}{}\ncylinder owner passphrase: ",
+        approve::covers(scope)
+    ))?
+    else {
         return Ok(Report::with(
             Outcome::Pending,
             json!({ "grant": id, "state": "pending", "needs": "strong", "reason": "no terminal" }),
@@ -587,7 +656,12 @@ fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
         ));
     };
     let factor = approve::passphrase_factor(app, &passphrase)?;
-    approve::approve(app, id, &approve::Evidence::Factor(factor))
+    // Only now, because this shows what was asked for and anyone may come this far without it.
+    let scope = match scope {
+        None if g.request.parent.is_some() => Some(approve::ask_scope(&g)?),
+        named => named,
+    };
+    approve::approve_with(app, id, &approve::Evidence::Factor(factor), scope)
 }
 
 const NONCES: &str = "CREATE TABLE IF NOT EXISTS priv_nonces (
