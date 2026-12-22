@@ -17,7 +17,7 @@ A behavior this document already lists under "What cylinder does not protect" is
 ## Actors
 
 - **Owner**: the person who sets cylinder up. Holds the owner signing key (on a Mac in the Keychain root, used after a Touch ID or account-password prompt; elsewhere sealed by the owner passphrase), the owner passphrase where one is used, and the owner's age identity (read from 1Password with `op`), and decides policy.
-- **Orchestrator**: the program that asks for grants and starts agent jobs, usually another agent acting for the owner. It relays approvals but is not trusted to invent them for `strong` actions.
+- **Orchestrator**: the program that asks for grants and starts agent jobs, usually another agent acting for the owner. It decides `word` requests in its own name and can never approve `strong` ones.
 - **Job**: one agent process started with `cy run --grant …`, with the workspace of its grant.
 - **Box**: one machine running `cy`, with its own GitHub App, age identity and SSH keys.
 - **Project**: a GitHub repository whose default branch carries `.cylinder/` policy, secrets and a signed manifest.
@@ -30,7 +30,7 @@ What crosses each boundary, and what cylinder checks there:
 
 | Boundary | Checked by cylinder |
 |---|---|
-| Owner to cylinder | `strong` actions need the owner's presence at a macOS prompt (Touch ID or the account password) on a Mac whose owner key is in the Keychain, else the owner passphrase at a terminal (or, on a NixOS box, a request signed with the owner key); `word` actions need a relayed answer that contains a per-request code. |
+| Owner to cylinder | `strong` actions need the owner's presence at a macOS prompt (Touch ID or the account password) on a Mac whose owner key is in the Keychain, else the owner passphrase at a terminal (or, on a NixOS box, a request signed with the owner key); `word` actions need an orchestrator's reason, recorded as its own decision, or the same proof of the owner. On a NixOS box `cy-priv` checks the caller's user before it takes a reason. |
 | Orchestrator to cylinder | Each grant is decided by the kernel against the owner's `policy.toml` and the project's accepted policy (`auto`, `word`, `strong`, `deny`). |
 | Job to cylinder | The credential helper and the `gh` shim answer only for the job's grant and only for the repositories it covers; secrets arrive only for the keys the grant names. |
 | Project repository to cylinder | Policy and secrets are read only from the default branch, fetched by `cy` itself (the caller's checkout, remotes and `GIT_*` variables are ignored). A project policy can loosen a verdict only after the owner accepted its exact content; a secret is read only when a manifest signed by the owner key covers its exact ciphertext. |
@@ -92,10 +92,12 @@ Every manifest carries a serial, and each box remembers the highest serial it ac
 The first serial a box sees is trusted, so a box that never read a project accepts any manifest the owner signed, and deleting that record (on macOS any same-user program can delete the Keychain item) resets the box to first use. Protect the default branch of every project that holds secrets.
 When the default branch cannot be fetched, `cy` uses the last commit it fetched, for policy as well as secrets: `cy run` warns and records `stale`, and `cy exec` refuses.
 
-### Relayed approvals
+### What an orchestrator may approve
 
-`word` approvals bind one answer to one request, but whoever relays the quote could invent it: against a compromised orchestrator `word` is the same as `auto`.
-Use `strong` for actions an orchestrator must not be able to approve alone.
+`word` is the orchestrator's level: it approves or denies such a request itself, and the audit log says `decided_by: orchestrator` with its reason. Nothing claims that the owner agreed, and nothing checks the reason: against a compromised orchestrator `word` is the same as `auto`.
+`strong` is the owner's level: a paired device, Touch ID or the account password, or the passphrase. No reason approves it.
+By default `word` covers a grant that writes to several repositories or asks for a longer lifetime, and a job that asks to read more. Changing workflows (they can read the repository's CI secrets) and reading secrets outside `agent/` are `strong`.
+Use `strong` in `policy.toml` for whatever an orchestrator must not be able to approve alone.
 
 ### Kubernetes reviews cover the checked namespaces only
 

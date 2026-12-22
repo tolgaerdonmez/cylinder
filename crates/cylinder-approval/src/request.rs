@@ -10,7 +10,7 @@ use crate::{Body, Domain, Refusal, Scope};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Tier {
-    /// The owner's word.
+    /// An orchestrator or the owner decides.
     Word,
     /// An owner factor.
     Strong,
@@ -157,7 +157,7 @@ impl Subject {
 pub enum Verdict {
     /// Granted without asking.
     Auto,
-    /// Needs the owner's word.
+    /// An orchestrator or the owner approves it.
     Word,
     /// Needs an owner factor.
     Strong,

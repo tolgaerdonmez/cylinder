@@ -59,7 +59,7 @@ subcommands[3]:
   view <id>, resume <id>, end <id>
 flags{request}:
   --profile <name> (default github-worker), --repo <owner/name> (repeatable), --harness <name>, --max-ttl <duration>, --mode <user|app-bot>, --what <text> (what you will do with the access, at most 160 characters), --why <text> (why the task needs it, at most 400 characters)
-  --what and --why are required when the owner must approve (`word` or `strong`): write them in plain words for a person who has not followed your work
+  --what and --why are required when the grant needs an approval (`word`: an orchestrator, `strong`: the owner): write them in plain words for a person who has not followed your work
 flags{view}:
   --full (the complete summary)
 examples:
@@ -157,8 +157,10 @@ pub fn skill_text() -> String {
     }
     lines.push(String::new());
     lines.push(
-        "A grant the owner must approve needs `--what` (what you will do with the access) and \
-         `--why` (why the task needs it), in plain words; without both it is refused."
+        "A grant that needs an approval needs `--what` (what you will do with the access) and \
+         `--why` (why the task needs it), in plain words; without both it is refused. `word` is \
+         decided by an orchestrator in its own name, with a reason; `strong` only by the owner. \
+         Never write that the owner agreed when he did not."
             .to_owned(),
     );
     lines.push(String::new());

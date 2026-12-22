@@ -76,8 +76,8 @@ let
     try grant cy --json grant w9 --repo acme/app
     try list cy --json grant list
     try resume cy --json grant resume "$other"
-    try approve cy --json approve "$other" --quote "yes ABCDEF"
-    try deny cy --json deny "$other"
+    try approve cy --json approve "$other" --reason "I need it"
+    try deny cy --json deny "$other" --reason "not needed"
     try end-other cy --json grant end "$other"
     if printf 'protocol=http\nhost=127.0.0.1:8080\npath=acme/app.git\n' \
       | cy git-credential get --grant "$CYLINDER_GRANT" | grep -q '^password=ghs_vmtest'; then

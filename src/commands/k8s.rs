@@ -417,7 +417,7 @@ async fn ssh_keys_on(
     };
     let approval = Approval {
         factor: Some(factor),
-        quote: None,
+        reason: None,
     };
     let journal = app.journal()?;
     let regs = keys

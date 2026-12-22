@@ -323,7 +323,7 @@ fn roles_are_checked_per_op() {
     assert_eq!(code, 0, "{v}");
     assert!(v["data"]["token"].as_str().unwrap().starts_with("ghs_"));
     assert_eq!(env.fake.state().mints, mints + 1);
-    // A caller who is not an orchestrator cannot grant, list or approve with a quote, even
+    // A caller who is not an orchestrator cannot grant, list or approve with a reason, even
     // holding a lease; it can still end its own grant with that lease.
     b.write_config(&BoxSetup {
         orchestrators: Some(Vec::new()),
@@ -337,7 +337,7 @@ fn roles_are_checked_per_op() {
     );
     let (code, v) = b.call(&json!({ "op": "list" }));
     assert_eq!(v["error"]["code"], "priv.role", "{code} {v}");
-    let (code, v) = b.call(&json!({ "op": "approve", "grant": g2, "quote": "yes ABCDEF" }));
+    let (code, v) = b.call(&json!({ "op": "approve", "grant": g2, "reason": "yes" }));
     assert_eq!(v["error"]["code"], "priv.role", "{code} {v}");
     let (code, v) = b.call(&json!({ "op": "end", "grant": g2 }));
     assert_eq!(v["error"]["code"], "priv.role", "{code} {v}");
@@ -740,7 +740,7 @@ fn the_worker_is_refused_orchestrator_operations() {
         json!({ "op": "grant", "subject": "w2", "repos": ["acme/app"] }),
         json!({ "op": "list" }),
         json!({ "op": "resume", "grant": g }),
-        json!({ "op": "approve", "grant": g, "quote": "yes ABCDEF" }),
+        json!({ "op": "approve", "grant": g, "reason": "yes" }),
         json!({ "op": "end", "grant": g }),
         json!({ "op": "wait-state", "grant": g }),
         json!({ "op": "sync-out" }),
@@ -986,6 +986,53 @@ fn a_job_asks_only_with_its_own_lease() {
     refused(&b, &ask(&g1), "grant.inactive");
 }
 
+/// A pending `word` grant: two repositories.
+fn pending_word(b: &PrivBox) -> String {
+    let (code, v) = b.call(&json!({
+        "op": "grant", "subject": "w1", "repos": ["acme/app", "acme/lib"],
+        "what": "Change both", "why": "They belong together",
+    }));
+    assert_eq!((code, &v["data"]["needs"]), (3, &json!("word")), "{v}");
+    v["data"]["grant"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn an_orchestrator_decides_word_and_never_strong() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let plain = devbox(&env);
+    let other = support::Env::app_bot();
+    let (roster, _) = approving(&other);
+    for b in [&plain, &roster] {
+        // `quote` is the old name of `reason`.
+        for key in ["reason", "quote"] {
+            let g = pending_word(b);
+            let (code, v) = b.call(&json!({ "op": "approve", "grant": g, key: "release work" }));
+            assert_eq!((code, &v["data"]["state"]), (3, &json!("approved")), "{v}");
+            assert_eq!(v["data"]["decided_by"], "orchestrator");
+            assert_eq!(v["data"]["note"], "release work");
+        }
+        let g = pending_word(b);
+        let (code, v) = b.call(&json!({ "op": "deny", "grant": g }));
+        assert_eq!(
+            (code, v["error"]["code"].as_str()),
+            (2, Some("approval.reason_missing"))
+        );
+        let (code, v) = b.call(&json!({ "op": "deny", "grant": g, "note": "one is enough" }));
+        assert_eq!((code, &v["data"]["state"]), (0, &json!("denied")), "{v}");
+        assert_eq!(v["data"]["decided_by"], "orchestrator");
+    }
+    let strong = pending(&roster);
+    let (code, v) = roster.call(&json!({ "op": "approve", "grant": strong, "reason": "yes" }));
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (3, Some("approval.insufficient")),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_worker_cannot_approve_or_deny() {
     if !enabled() {
@@ -998,7 +1045,7 @@ fn a_worker_cannot_approve_or_deny() {
     b.adopt(&parent, &child);
     b.become_worker();
     for request in [
-        json!({ "op": "approve", "grant": child, "quote": "yes ABCDEF" }),
+        json!({ "op": "approve", "grant": child, "reason": "yes" }),
         json!({ "op": "deny", "grant": child }),
         json!({ "op": "deny", "grant": child, "note": "no" }),
     ] {
@@ -1174,7 +1221,7 @@ fn the_syncer_only_syncs() {
         json!({ "op": "grant", "subject": "w2", "repos": ["acme/app"] }),
         json!({ "op": "list" }),
         json!({ "op": "show", "grant": g }),
-        json!({ "op": "approve", "grant": g, "quote": "yes ABCDEF" }),
+        json!({ "op": "approve", "grant": g, "reason": "yes" }),
         json!({ "op": "approve", "grant": g }),
         json!({ "op": "deny", "grant": g }),
         json!({ "op": "end", "grant": g }),

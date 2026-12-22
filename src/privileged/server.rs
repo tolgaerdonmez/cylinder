@@ -25,7 +25,7 @@ use crate::commands;
 use crate::fsutil;
 use crate::grant::{self, Caller, Grant, NewGrant, Via, approve};
 use crate::host::Host;
-use crate::kernel::{Requester, Verdict};
+use crate::kernel::Requester;
 use crate::output::{self, CyError, CyResult, EXIT_USAGE, Outcome, Report};
 use crate::project::ProjectId;
 use crate::redact;
@@ -383,10 +383,10 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             let grant = leased(app, &id, &lease)?;
             decrypt(app, &grant, &project).await
         }
-        Op::Approve { grant: id, quote } => match quote {
-            Some(quote) => {
+        Op::Approve { grant: id, reason } => match reason {
+            Some(reason) => {
                 orchestrator(app, caller, name)?;
-                approve::approve(app, &id, &approve::Evidence::Quote(quote)).map(Reply::Report)
+                approve::approve(app, &id, &approve::Evidence::Reason(reason)).map(Reply::Report)
             }
             None => approve_strong(app, &id).map(Reply::Report),
         },
@@ -573,18 +573,12 @@ async fn decrypt(app: &App, grant: &Grant, project: &str) -> CyResult<Reply> {
 fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
     let journal = app.journal()?;
     let g = grant::get(&journal, id)?;
-    if g.verdict != Verdict::Strong {
-        return Err(CyError::new(
-            "approval.quote_missing",
-            format!("grant `{id}` needs the owner's word: pass --quote with their answer"),
-        ));
-    }
     redact::disable_core_dumps();
     let Some(passphrase) = approve::read_tty_passphrase("cylinder owner passphrase: ")? else {
         return Ok(Report::with(
             Outcome::Pending,
-            json!({ "grant": id, "state": "pending", "needs": "strong", "reason": "no terminal" }),
-            format!("grant {id} stays pending: a `strong` approval needs the owner at a terminal"),
+            json!({ "grant": id, "state": "pending", "needs": g.verdict, "reason": "no terminal" }),
+            approve::no_terminal(id, g.verdict),
         ));
     };
     let factor = approve::passphrase_factor(app, &passphrase)?;

@@ -217,14 +217,14 @@ pub enum Op {
         /// The project (`owner/repo`).
         project: String,
     },
-    /// Approve a pending grant: with a quote (orchestrator) or the owner's passphrase at the
+    /// Approve a pending grant: with a reason (orchestrator) or the owner's passphrase at the
     /// terminal.
     Approve {
         /// The grant.
         grant: String,
-        /// The owner's relayed words.
-        #[serde(default)]
-        quote: Option<String>,
+        /// Why the orchestrator approves a `word` grant, in its own name.
+        #[serde(default, alias = "quote")]
+        reason: Option<String>,
     },
     /// Accept a project's policy (owner's passphrase at the terminal).
     Accept {

@@ -79,7 +79,7 @@ A child grant with scope `job`, exactly as `remote-approval` D8 builds it: its o
 5. The pick goes into the decision as `constraints.scope`; the lifetime presets are hidden for `once`. Changing the pick restarts the one second in which approve is inactive.
 6. A grant row and the result screen show "one run" or "extends <job>"; an extension is listed under its parent (`children`).
 7. In the inbox list, a request from a job says "asks for more" (`requester.parent_grant`); nothing else changes there.
-8. With D6 option 1, no screen changes: `word` requests look and work as designed; `decided_by: quote` appears only for boxes without a roster.
+8. A `word` request can disappear while it is on the screen, because an orchestrator decided it; the resolution then says `orchestrator` with its reason, which must not be shown as the owner's note (D6).
 
 ## Design Decisions
 
@@ -103,19 +103,25 @@ Alternative: preselect by tier or by whether a command was named. A fixed presel
 
 Alternatives: a roster field per box (needs a new roster for a `cy` update), or the hub's info (the hub is not the box). Chosen: `subject.scopes` in the request. The app reads it from the bytes it verified.
 
-### D6: The relayed word (the owner decides; recommended: option 1)
+### D6: `word` is the orchestrator's level (decided by the owner on 2026-12-22)
 
-Today a `word` approval can be a quote: the orchestrator runs `cy approve <id> --quote "…"` with the owner's answer from the chat. Whoever relays can invent the quote, so against a wrong orchestrator `word` equals `auto` (the code says so itself). `remote-approval` D6 added device decisions for `word` and kept the quote.
+Until now a `word` approval was a quote: the orchestrator ran `cy approve <id> --quote "…"` with the owner's answer from the chat. Whoever relays can invent the quote, so the record claimed something nobody could check. The options first planned here (refuse quotes where approvals are on, keep them and make them loud, keep them as they were) all tried to repair that claim. The owner chose something simpler: an orchestrator may give access up to a level by itself, and above that level only he does.
 
-- **Option 1 (recommended): where approvals are on, the word is the owner's own answer.** On a box with a roster a quote approves nothing. `word` is decided on a paired device, or by `cy approve <id>` at the box: Touch ID on a Mac that holds the owner key, the passphrase at a terminal elsewhere. Boxes without a roster keep the quote, so nothing changes for a setup without the apps.
-- **Option 2: keep the quote and make it loud.** A quote still approves; the feed lists it as `attention`, and the apps notify and offer End.
-- **Option 3: keep 1.8 as it is.**
+- **`word`: the orchestrator decides**, approving or denying in its own name with a short reason. No code, no quote. `decided_by` is `orchestrator`; the reason is stored as the grant's note and as `reason` in the audit record, and shown as `orchestrator says:`.
+- **`strong`: only the owner decides**, on a paired device or with `cy approve` (Touch ID, account password or passphrase).
+- **The owner may still decide a `word` request**, on a device or with `cy approve <id>` without a reason. The first decision counts.
+- **A job decides nothing**, as before. In `cy-priv` the caller's user settles who is an orchestrator; elsewhere it is advisory, like everything there.
+- **The same on every box**, with or without a roster.
 
-Why option 1: it turns `word` into something a box can check, with no new mechanism, since device and owner-key decisions for `word` are already built. On a Mac it is still advisory, like everything there.
+**The flag is `--reason`**, on `cy approve` and `cy deny`. Alternatives: `--as-orchestrator` (longer, and the reason would need a second flag), `--why` (already means the requester's reason). `--quote` stays as a hidden name of it, so old scripts keep working and are recorded truthfully. `cy deny --note` stays the owner's note where he confirms the denial; where nobody asks him it is taken as the orchestrator's reason, because that is who denies. A denial without either is refused, so the requester always learns why.
 
-What then separates `word` from `strong`, stated plainly: not the factor. Both are a signed answer from the owner. The differences are who may give it and how hard the app makes it: a device without a presence check may decide `word` only; the owner can pair a device for `word` only; a `strong` request has deny preselected and every risk line must be ticked; and policy uses the two tiers to sort reads from writes. **(assumption)** an `approve` keeps needing Face ID or Touch ID for both tiers, as contract rule 4 says; a `word` approval without it on the phone would be one rule in the check and one in the app, and can be decided later.
+**The line moves with it.** `word` used to mean that the owner had said yes, so two entries of the orchestrator's table no longer fit and become `strong`: `github:*#workflows=write` (a workflow can read the repository's CI secrets) and secrets outside the agents' own folder. The grant floor (several repositories, a long lifetime) and a job's reads stay `word`. An owner rule moves any of them; an owner's own rule that says `word` now lets the orchestrator decide alone.
 
-Cost of option 1: with the hub or the Mac away, a read that needs the owner waits (up to `pending_ttl`) until he is at a device or a terminal. It no longer flows through the chat.
+What this gives up: nothing makes the owner see a `word` request before it is granted. He sees it afterwards, in the feed as `notable`, with who decided and why, and can end the grant from the app. A denial by an orchestrator is `notable` too; `attention` stays for what the owner did or has to do.
+
+An orchestrator may also deny a `strong` request, as before: that only takes access away.
+
+**Order of updates:** a hub from before this change does not know the value `orchestrator` and refuses the sync that carries it. Update `cy-hub` before the boxes, or together with them.
 
 ## Risks / Trade-offs
 
@@ -124,7 +130,8 @@ Cost of option 1: with the hub or the Mac away, a read that needs the owner wait
 - [A job keeps its one run open to keep the token] → the grant ends after `once_ttl` whatever the run does; default one hour, set by the owner in `[grants] once_ttl`.
 - [The newest extension is used for every call to its repositories, also for reads the parent could do] → intended: it is what the owner approved for that repository, and one rule is easier to predict than a choice per call.
 - [An agent asks for a harmless command and wants a broad profile] → the capabilities and risk lines are cylinder's and stay on the screen; the command is marked as the agent's text.
-- [Option 1 of D6 makes reads wait when no device is reachable] → stated above; `cy approve` at the box always works.
+- [A wrong orchestrator approves every `word` request] → that is what the level means, and the docs say so; what reaches secrets is `strong`, and an owner rule can make more so.
+- [An owner rule that says `word` was written when it meant asking him] → the guide says what it means now; it has to be read once after the update.
 
 ## Open Questions
 

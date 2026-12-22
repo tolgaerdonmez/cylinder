@@ -606,7 +606,20 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
     Ok(request.id.clone())
 }
 
-/// Five days of history: routine work every few hours, one relayed word a day, and one of each
+/// A grant that could not be issued.
+fn failed_grant(state: &mut BoxState, name: &str, scenario: &Scenario, at: i64) -> DevResult<()> {
+    let failed = format!("g_{}", hex(4)?);
+    state.hold(grant_body(name, scenario, &failed, "nightly", at));
+    state.change(
+        &failed,
+        &json!({ "state": "failed", "decided_by": "policy" }),
+    );
+    let more = json!({ "code": "github.unreachable", "error": "GitHub did not answer in time" });
+    state.record(at, "grant.failed", &failed, &more);
+    Ok(())
+}
+
+/// Five days of history: routine work every few hours, one orchestrator's approval a day, and one of each
 /// thing the owner should notice.
 pub(super) fn fill(world: &mut World, name: &str, at: i64) -> DevResult<()> {
     let state = world.state(name)?;
@@ -645,8 +658,8 @@ pub(super) fn fill(world: &mut World, name: &str, at: i64) -> DevResult<()> {
             let grant = id()?;
             state.hold(grant_body(name, scenario, &grant, scenario.job, start));
             state.record(start, "grant.pending", &grant, &json!({}));
-            let quote = json!({ "quote": "yes, go ahead K7QX2M" });
-            state.issue(&grant, start + 240_000, "quote", None, &quote);
+            let why = json!({ "reason": "part of the planned release" });
+            state.issue(&grant, start + 240_000, "orchestrator", None, &why);
             state.end(&grant, start + 2 * HOUR_MS, &json!({ "reason": "done" }));
         }
     }
@@ -666,21 +679,7 @@ pub(super) fn fill(world: &mut World, name: &str, at: i64) -> DevResult<()> {
     );
     let more = json!({ "decided_by": "policy", "reason": "jobs may not administer clusters" });
     state.record(start, "grant.denied", &denied, &more);
-    let failed = id()?;
-    let start = at - 27 * HOUR_MS;
-    state.hold(grant_body(
-        name,
-        scenario("app-work")?,
-        &failed,
-        "nightly",
-        start,
-    ));
-    state.change(
-        &failed,
-        &json!({ "state": "failed", "decided_by": "policy" }),
-    );
-    let more = json!({ "code": "github.unreachable", "error": "GitHub did not answer in time" });
-    state.record(start, "grant.failed", &failed, &more);
+    failed_grant(state, name, scenario("app-work")?, at - 27 * HOUR_MS)?;
     state.audit(
         at - 5 * HOUR_MS,
         "approval.waiting",
@@ -688,9 +687,11 @@ pub(super) fn fill(world: &mut World, name: &str, at: i64) -> DevResult<()> {
         &json!({ "kind": "policy.accept", "what": "the policy of acme/app",
                  "where": format!("run `cy policy accept` at a terminal on {name}") }),
     );
-    for (scenario_name, by, minutes) in
-        [("workflow", "local-presence", 170), ("issues", "quote", 95)]
-    {
+    let two = [
+        ("workflow", "local-presence", 170),
+        ("issues", "orchestrator", 95),
+    ];
+    for (scenario_name, by, minutes) in two {
         let grant = id()?;
         let start = at - minutes * 60_000;
         let scenario = scenario(scenario_name)?;

@@ -375,7 +375,7 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
     );
     assert!(reader.starts_with("existing: false\n"), "{reader}");
     assert_ne!(field(&reader, "id"), Some(gid.clone()));
-    // The owner's word: a normal result with the code and what to do.
+    // `word`: a normal result with what to do.
     let out = ok(
         &axi(
             &env,
@@ -397,11 +397,10 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
     assert_eq!(field(&out, "state").as_deref(), Some("pending"));
     assert_eq!(field(&out, "needs").as_deref(), Some("word"));
     let pending = field(&out, "id").unwrap();
-    let code = field(&out, "code").unwrap();
     assert!(field(&out, "summary").is_some(), "{out}");
     assert!(
         out.contains(&format!(
-            "Run `cy approve {pending} --quote \\\"<their words>\\\"`, then `cy axi grant resume {pending}`"
+            "Run `cy approve {pending} --reason \\\"<why>\\\"`, then `cy axi grant resume {pending}`"
         )),
         "{out}"
     );
@@ -413,8 +412,8 @@ fn grant_requests_are_idempotent_and_pending_is_a_result() {
         0,
     );
     assert!(again.starts_with("existing: true\n"), "{again}");
-    // Approved by the orchestrator relaying the owner's words, then resumed through cy axi.
-    let (status, _, o) = env.json(&["approve", &pending, "--quote", &format!("ok {code}")]);
+    // Approved by the orchestrator in its own name, then resumed through cy axi.
+    let (status, _, o) = env.json(&["approve", &pending, "--reason", "fine"]);
     assert_eq!(status, Some(3), "{}", show(&o));
     let out = ok(&axi(&env, &["grant", "view", &pending]), 0);
     assert_eq!(field(&out, "state").as_deref(), Some("approved"));
@@ -490,7 +489,7 @@ fn strong_requests_never_prompt() {
     assert_eq!(field(&out, "state").as_deref(), Some("pending"));
     assert_eq!(field(&out, "needs").as_deref(), Some("strong"));
     assert!(
-        out.contains("The owner approves at a terminal with `cy approve g_"),
+        out.contains("Only the owner approves this: on a paired device or with `cy approve g_"),
         "{out}"
     );
 }

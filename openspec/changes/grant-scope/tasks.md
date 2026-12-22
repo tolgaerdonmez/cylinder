@@ -1,7 +1,7 @@
 # Tasks
 
 Each group is one build step of `implementation-plan.md`. Times are agent time.
-Order: 1 first. 2 after 1 and after task 2.5 of `remote-approval` is merged. 3 after 2 and after task 8.1 of `remote-approval`. 4 after 1, next to 2. 5 after 3 and 4. 6 only after the owner chose option 1 of design D6; it touches `src/grant/approve.rs`, so it runs after 2.
+Order: 1 first. 2 after 1 and after task 2.5 of `remote-approval` is merged. 3 after 2 and after task 8.1 of `remote-approval`. 4 after 1, next to 2. 5 after 3 and 4. 6 after 2, because both touch `src/grant/approve.rs`; its last task after 3.
 In sequence about three hours, with 4 next to 2 about two and a half, plus 20 to 40 minutes of waiting for CI and the VM test. Run only the named tests on a Mac; the full suite and the VM test run in CI.
 
 ## 1. Objects (`crates/cylinder-approval`), about 20 minutes
@@ -37,11 +37,16 @@ In sequence about three hours, with 4 next to 2 about two and a half, plus 20 to
 - [ ] 5.2 Apply `contract-1.9.md` to `openspec/changes/remote-approval/contract.md` and `docs/approval-contract.md` (status, sections, change list); verify the two files are identical and say 1.9
 - [ ] 5.3 Describe both scopes in `docs/guide.md`, and in `SECURITY.md` what a grant for one run does not limit (the command is recorded and not checked, the `user` mode token, every limit on a Mac); verify the commands shown match `cy --help` and each row of the table under "What only this run means" in `design.md` is stated
 
-## 6. The owner's word (after his answer), about 30 minutes
+## 6. Approval levels (design D6), about 40 minutes
 
-- [ ] 6.1 Refuse `cy approve --quote` with `approval.quote_off` on a box that holds a roster and keep it elsewhere; verify `a_quote_does_not_approve_where_approvals_are_on` and `a_quote_still_approves_without_a_roster` pass
-- [ ] 6.2 Let `cy approve <id>` approve a `word` grant with the passphrase on a box without the owner key, locally and through `cy-priv`, and give a pending `word` grant no code and the new help where approvals are on; verify `a_passphrase_approves_a_word_grant` and `a_word_request_names_no_code_where_approvals_are_on` pass
-- [ ] 6.3 Limit the scenario "The quote path still works" in `remote-approval` to boxes without a roster, update `remote-approval` design D6, the guide, `SECURITY.md` and the `cy axi` skill text; verify `openspec validate remote-approval --strict` is valid
+- [ ] 6.1 Let `cy approve --reason` approve a `word` grant as `decided_by: orchestrator`, without a code, with `--quote` as its old name, and refuse a reason for `strong`; verify `an_orchestrator_approves_a_word_grant_in_its_own_name`, `quote_is_recorded_as_the_orchestrators`, `strong_request_stays_pending_without_a_terminal_and_checks_the_passphrase` and `a_reason_is_not_enough_for_strong` pass
+- [ ] 6.2 Record an orchestrator's denial the same way, with a reason; verify `an_orchestrator_denies_in_its_own_name` passes
+- [ ] 6.3 Let the owner approve a `word` grant with `cy approve <id>` on every box; verify `the_owner_decides_a_word_grant_too` passes
+- [ ] 6.4 Take the reason in `cy-priv` from orchestrators only; verify `an_orchestrator_decides_word_and_never_strong` and `a_worker_cannot_approve_or_deny` pass in `cargo test --test priv`
+- [ ] 6.5 Move `workflows=write` and secrets outside `agent/` to `strong`; verify `orchestrator_defaults` passes in `cargo test --test policy`
+- [ ] 6.6 Add the value `orchestrator` to the wire format, the hub's levels and its development tools; verify `an_orchestrators_approval_closes_the_request` and `an_orchestrators_decisions_are_notable` pass
+- [ ] 6.7 Use `--reason` in every hint, `cy axi`, the guide, `README.md` and `SECURITY.md`, and update the requirements about quotes in the other changes; verify `cargo test --test axi` passes and `openspec validate --strict` is valid for each changed change
+- [ ] 6.8 Let an orchestrator pick `--scope` for a `word` request through `cy-priv`, once group 3 is merged; verify `an_orchestrator_picks_the_scope_through_cy_priv` passes in `cargo test --test priv`
 
 ## 7. Integration
 

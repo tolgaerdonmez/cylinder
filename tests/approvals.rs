@@ -10,7 +10,9 @@ use cylinder::clock::{HOUR, MINUTE};
 use cylinder::grant::{self, DecidedBy, NewGrant, State, approve};
 use cylinder::kernel::{FactorRecord, Requester};
 use cylinder_approval::soft::ed25519_from_seed;
-use cylinder_approval::sync::{Acked, CommandState, RefusedRequest, ResolutionState, SyncScope};
+use cylinder_approval::sync::{
+    Acked, CommandState, DecidedBy as Told, RefusedRequest, ResolutionState, SyncScope,
+};
 use cylinder_approval::{Presence, Signed, Tier, Verb};
 use serde_json::json;
 
@@ -207,7 +209,7 @@ async fn a_device_approves_a_strong_request() {
 }
 
 #[tokio::test]
-async fn a_device_approves_a_word_request_without_a_quote() {
+async fn a_device_approves_a_word_request() {
     let w = World::new();
     let (g, request) = w.word().await;
     assert_eq!(request.tier, Tier::Word);
@@ -421,19 +423,20 @@ async fn a_constraint_shortens_the_lifetime() {
 // Decided at the box
 
 #[tokio::test]
-async fn a_quote_closes_the_request() {
+async fn an_orchestrators_approval_closes_the_request() {
     let w = World::new();
     let (g, request) = w.word().await;
-    let code = w.grant(&g).code.unwrap();
-    let quote = approve::Evidence::Quote(format!("yes {code}"));
-    approve::approve(&w.app, &g, &quote).unwrap();
+    let reason = approve::Evidence::Reason("part of the release".into());
+    approve::approve(&w.app, &g, &reason).unwrap();
     assert_eq!(
         w.closed(&request.id),
-        ("approved".into(), Some("quote".into()))
+        ("approved".into(), Some("orchestrator".into()))
     );
     w.sync().await;
     let told = &w.hub.last().resolutions[0];
     assert_eq!(told.state, ResolutionState::Approved);
+    assert_eq!(told.decided_by, Some(Told::Orchestrator));
+    assert_eq!(told.note.as_deref(), Some("part of the release"));
     assert_eq!(told.device, None);
 }
 
@@ -839,7 +842,7 @@ async fn a_grant_the_hub_refuses_is_shown_until_it_is_taken() {
     assert_eq!(approval::sync::undelivered(&w.app).unwrap(), expected);
     // The grant changes and its next snapshot is taken.
     w.hub.with(|s| s.refused.clear());
-    grant::deny(&w.app, &g, DecidedBy::Quote, None).unwrap();
+    grant::deny(&w.app, &g, DecidedBy::Orchestrator, Some("no")).unwrap();
     w.sync().await;
     assert_eq!(approval::sync::undelivered(&w.app).unwrap(), [""; 0]);
 }
@@ -934,7 +937,7 @@ mod keychain {
         let roster = approval::owner::init(&w.app, &owner, &options).unwrap();
         assert_eq!(yes.asked().len(), 1);
 
-        // Both tiers, without a quote.
+        // Both tiers, without a reason.
         for new in [strong(), word()] {
             let (g, id) = w.ask(new).await;
             let asked = yes.asked().len();

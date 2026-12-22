@@ -50,21 +50,20 @@ fn id_of(g: &Node) -> String {
 fn grant_help(g: &Node, job: bool) -> Vec<String> {
     let id = id_of(g);
     let job = job || g.str("requester") == Some("job");
-    let code = Node::text(g.get("code"));
     match (g.str("state"), g.str("needs")) {
         (Some("pending"), Some("word")) if job => vec![
-            format!("Tell your orchestrator: grant {id} needs the owner's word (code {code})"),
+            format!("Tell your orchestrator: grant {id} waits for its decision"),
             format!("Run `cy axi grant view {id}` to see whether it was approved"),
         ],
         (Some("pending"), Some("word")) => vec![
-            format!("Relay the summary and code {code} to the owner and wait for their reply"),
-            format!(
-                "Run `cy approve {id} --quote \"<their words>\"`, then `cy axi grant resume {id}`"
-            ),
+            "You decide this one, in your own name: check the summary and what the requester says"
+                .to_owned(),
+            format!("Run `cy approve {id} --reason \"<why>\"`, then `cy axi grant resume {id}`"),
+            format!("Or refuse it with `cy deny {id} --reason \"<why>\"`"),
         ],
         (Some("pending"), _) => vec![
             format!(
-                "The owner approves at a terminal with `cy approve {id}`; wait, or tell your \
+                "Only the owner approves this: on a paired device or with `cy approve {id}`; wait, or tell your \
                  orchestrator"
             ),
             format!("Then run `cy axi grant resume {id}`"),
@@ -93,18 +92,20 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
         "mode",
         "box",
         "needs",
-        "code",
         "pending_until",
         "expires_in",
         "expires_at",
         "max_expires_at",
         "workspace",
         "env",
+        "decided_by",
+        "note",
         "error",
     ] {
         let value = match key {
             "id" => g.get("grant").cloned(),
             "expires_in" => expires(g).map(Node::Str),
+            "decided_by" | "note" => g.get(key).filter(|v| v.truthy()).cloned(),
             _ => g.get(key).cloned(),
         };
         if let Some(value) = value
@@ -843,9 +844,8 @@ mod tests {
             ("grant", "g_1".into()),
             ("state", "pending".into()),
             ("needs", "word".into()),
-            ("code", "K7".into()),
         ]);
-        assert!(grant_help(&g, false)[0].starts_with("Relay the summary and code K7"));
+        assert!(grant_help(&g, false)[0].starts_with("You decide this one"));
         assert!(grant_help(&g, true)[0].starts_with("Tell your orchestrator: grant g_1"));
     }
 }
