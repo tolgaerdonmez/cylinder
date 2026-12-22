@@ -92,9 +92,14 @@ impl World {
 
     /// Asks for a `strong` grant as the orchestrator: its id and its request's.
     async fn ask(&self) -> (String, String) {
+        self.ask_as(None).await
+    }
+
+    /// [`World::ask`], or as the job that runs under a grant.
+    async fn ask_as(&self, job: Option<&str>) -> (String, String) {
         let mut args = vec!["grant", "w1", "--profile", "deployer"];
         args.extend(EXPLAINED);
-        let (code, v, out) = self.cy(&args).await;
+        let (code, v, out) = parsed(self.command(job, &args).output().await.unwrap());
         assert_eq!(code, Some(3), "{}", show(&out));
         (text(&v, "grant"), text(&v, "request"))
     }
@@ -230,11 +235,9 @@ async fn a_job_waits_for_its_own_answer_and_sees_no_other() {
     }
     let w = World::new().await;
     let (mine, other) = (w.job("fix-1").await, w.job("fix-2").await);
-    let (child, request) = w.ask().await;
-    let (foreign, foreign_request) = w.ask().await;
-    w.devbox.adopt(&mine, &child);
-    w.devbox.adopt(&other, &foreign);
     w.devbox.become_worker();
+    let (child, request) = w.ask_as(Some(&mine)).await;
+    let (_, foreign_request) = w.ask_as(Some(&other)).await;
     // The owner answers the other job first; that waits at the hub for the box.
     let note = Some("only for the second job");
     let answer = w

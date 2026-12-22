@@ -267,8 +267,33 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             };
             grant::request(app, new).await.map(Reply::Report)
         }
-        Op::Request { parent, lease, .. } => {
-            approvals::request(app, &leased(app, &parent, &lease)?).map(Reply::Report)
+        Op::Request {
+            parent,
+            lease,
+            profile,
+            repos,
+            harness,
+            max_ttl,
+            mode,
+            what,
+            why,
+        } => {
+            leased(app, &parent, &lease)?;
+            crate::cli::maintain(app).await?;
+            let asked = approvals::Asked {
+                profile,
+                repos,
+                harness,
+                max_ttl,
+                mode,
+                what,
+                why,
+            };
+            // Read again: the grant may just have run out.
+            let parent = leased(app, &parent, &lease)?;
+            approvals::request(app, caller, parent, asked)
+                .await
+                .map(Reply::Report)
         }
         Op::WaitState {
             grant: id,
