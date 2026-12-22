@@ -471,7 +471,8 @@ final class DecisionFlow: DecisionProviding {
                 // Perhaps an older hub runs now, which does not know scopes.
                 if sent.scope != nil {
                     await link.askAboutScope()
-                    rebuild()
+                    // Not only `rebuild`: after a restart of the hub there is no row to build from.
+                    await reload()
                 }
             }
         }

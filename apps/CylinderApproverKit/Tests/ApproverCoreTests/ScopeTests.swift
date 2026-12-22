@@ -120,14 +120,20 @@ extension CoreTests {
             #expect(flow.request?.scopes?.isSent == true)
             await rig.hub.enter(.jobAsksOldHub)
             _ = try await rig.hub.addRequest(request)
-            await until("it is open again") { flow.phase == .open && rig.session.connection == .live && flow.isSettled }
+            await flow.reload()
             flow.tickAll()
-            let shown = try #require(flow.request)
-            await flow.approve(shown, ApprovalOptions(scope: .once))
+            await until("it can be approved") { flow.readiness == .ready }
+            // The hub says that it started again just while it is asked what it can do.
+            rig.wire.handle { (request, _) async throws(TransportError) in
+                if request.path.hasSuffix("/info") { await flow.forgetOrder() }
+                return nil
+            }
+            await flow.approve(try #require(flow.request), ApprovalOptions(scope: .once))
             guard case .refused = flow.notice else { return #expect(Bool(false), "\(String(describing: flow.notice))") }
             #expect(flow.phase == .open && flow.request?.scopes?.isSent == false)
-            await until("the first second is over") { flow.isSettled }
-            try await flow.tickAndApprove()
+            flow.tickAll()
+            await until("it can be approved again") { flow.readiness == .ready }
+            await flow.approve(try #require(flow.request), ApprovalOptions(scope: .once))
             #expect(receipt(flow)?.scope == .once)
         }
 
