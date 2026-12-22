@@ -122,7 +122,7 @@ Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices ap
 
 **A stolen, unlocked phone** can read everything, deny requests and end grants. It cannot approve without your face, finger or passcode, as declared when it was paired. Remove it with `cy device remove`; a box refuses it as soon as it has the new roster.
 
-**Requests can flood you.** The hub keeps at most fifty open requests per box and announces each once, but many real requests can still tire you into approving. How many requests one job may have open is not limited yet.
+**Requests can flood you.** The hub keeps at most fifty open requests per box and announces each once, but many real requests can still tire you into approving. One job may have three open requests, and a grant it asked for cannot ask for more; an orchestrator has no such limit.
 
 **The hub runs where you run it.** While that Mac sleeps or is off the tailnet, devices see nothing, and decisions and `end` commands do not reach other boxes; requests wait at their box, where you can still decide. A decision takes effect at the box's next sync, so an ended grant can go on for up to a minute on a box with the timer, and until the next `cy` command on one without.
 
