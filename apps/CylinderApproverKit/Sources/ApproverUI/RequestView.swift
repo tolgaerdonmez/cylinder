@@ -121,7 +121,7 @@ struct RequestPage: View {
                         }
                         .padding(Metrics.pad)
                     }
-                    .frame(width: 340)
+                    .frame(minWidth: 240, maxWidth: 340)
                     Divider()
                     column {
                         VStack(alignment: .leading, spacing: Metrics.gap) {

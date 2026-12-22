@@ -85,6 +85,22 @@ struct Screen {
         return isEnabled
     }
 
+    /// What reaches into the left or right margin or beyond it. A band over the whole width may.
+    func inTheMargin(_ margin: CGFloat) -> [String] {
+        var found: [String] = []
+        let all = window.convertToScreen(host.convert(host.bounds, to: nil))
+        let edges = all.insetBy(dx: margin, dy: 0)
+        visit { element, texts in
+            let question = NSSelectorFromString("accessibilityFrame")
+            guard let text = texts.first, element.responds(to: question) else { return }
+            typealias Answer = @convention(c) (NSObject, Selector) -> NSRect
+            let frame = unsafeBitCast(element.method(for: question), to: Answer.self)(element, question)
+            if frame.minX == all.minX, frame.maxX == all.maxX { return }
+            if frame.minX < edges.minX - 0.5 || frame.maxX > edges.maxX + 0.5 { found.append("\(text): \(frame) in \(edges)") }
+        }
+        return found
+    }
+
     private func visit(_ body: (NSObject, [String]) -> Void) {
         func visit(_ element: NSObject) {
             // Not every element answers every question.

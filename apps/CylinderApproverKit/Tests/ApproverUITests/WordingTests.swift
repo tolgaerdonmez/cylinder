@@ -114,4 +114,28 @@ import Testing
         }
         #expect(contrast(rgb(.good), background) >= 3)
     }
+
+    /// The hub answers on this Mac, so the warning about the phone never says that it does not.
+    @Test func thePhoneWarningDoesNotContradictItself() {
+        for (name, problem) in Fixtures.fixed.allHubProblems {
+            let message = Wording.phoneCannotReach(problem, now: Fixtures.fixed.now)
+            let text = message.lines.joined(separator: " ")
+            #expect(message.lines.count == 1 && !text.isEmpty, "\(name)")
+            for wrong in ["not running", "cannot be used", "Your Mac does not answer"] {
+                #expect(!text.contains(wrong), "\(name)")
+            }
+        }
+    }
+
+    #if os(macOS)
+    @Test @MainActor func theMenuBarItemIsSpoken() {
+        func spoken(_ pending: Int, _ hasDangerous: Bool) -> String {
+            MenuBarLabel.spoken(MenuBarState(pending: pending, hasDangerous: hasDangerous))
+        }
+        #expect(spoken(0, false) == "Cylinder Approver, nothing waits")
+        #expect(spoken(1, false) == "Cylinder Approver, 1 request waiting")
+        #expect(spoken(1, true) == "Cylinder Approver, 1 strong request waiting")
+        #expect(spoken(3, true) == "Cylinder Approver, 3 requests waiting, at least one of them strong")
+    }
+    #endif
 }

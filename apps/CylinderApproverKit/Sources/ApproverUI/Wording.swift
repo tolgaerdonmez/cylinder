@@ -280,6 +280,22 @@ enum Wording {
         }
     }
 
+    /// On the Mac, whose hub answers here: so never "the hub is not running" or "your Mac does not answer".
+    static func phoneCannotReach(_ problem: HubProblem, now: Date) -> Message {
+        var message = Message(
+            look: .caution, symbol: "iphone.slash", title: "Your phone cannot reach this Mac")
+        switch problem {
+        case .tailnetOff:
+            message.lines = ["Tailscale is off on this Mac. Open the Tailscale app and connect."]
+        case .hubMachineSilent, .hubNotRunning, .other:
+            message.lines = ["The hub runs, but nothing answers at its Tailscale address. See what Tailscale passes on:"]
+            message.command = "tailscale serve status"
+        case .clockWrong, .appTooOld, .deviceRevoked:
+            message.lines = ["The hub runs, but its Tailscale address answers: \(Self.problem(problem, now: now).title)."]
+        }
+        return message
+    }
+
     static func age(_ asOf: Date?, now: Date) -> String {
         asOf.map { "What you see is from \(ago($0, now: now))." } ?? "Nothing was loaded yet."
     }

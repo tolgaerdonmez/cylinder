@@ -36,6 +36,17 @@ import Testing
         }
     }
 
+    /// In the smallest window the page is 590 wide: 780 without the sidebar. Whatever is wider pushes
+    /// both columns out of it.
+    @Test func everyRequestFitsInTheSmallestWindow() async {
+        for (name, request) in fixtures.allRequests {
+            let screen = Screen(page(request), width: 590, height: 440)
+            #expect(screen.inTheMargin(Metrics.pad).isEmpty, "\(name): \(screen.inTheMargin(Metrics.pad))")
+            #expect(screen.spoken.contains("Deny") == request.canDeny, "\(name)")
+            await letOthersRun()
+        }
+    }
+
     @Test func everyPhaseAndNotice() async {
         for (name, phase) in fixtures.allDecisionPhases where phase != .loading {
             await draws(page(fixtures.strongRequest) { $0.phase = phase }, name, width: 720)
