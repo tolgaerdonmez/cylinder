@@ -1,7 +1,7 @@
 //! The grants view.
 mod common;
 
-use common::{World, grant};
+use common::{Log, World, grant};
 use serde_json::json;
 
 #[tokio::test]
@@ -143,4 +143,54 @@ async fn a_bad_snapshot_is_named_and_changes_nothing() {
         assert!(before.get(field).is_some(), "{field}");
     }
     assert_eq!(before["children"], json!([]));
+}
+
+#[tokio::test]
+async fn a_grant_reports_its_scope() {
+    let world = World::new().await;
+    let mut once = grant("g_1", "strong", "active", "fix-123");
+    once["parent_grant"] = json!("g_0");
+    once["scope"] = json!("once");
+    once["command"] = json!(["git", "push", "origin", "fix"]);
+    let mut job = grant("g_2", "strong", "active", "fix-123");
+    job["parent_grant"] = json!("g_0");
+    job["scope"] = json!("job");
+    let mut log = Log::default();
+    let at = world.now();
+    let records = [("g_1", "once"), ("g_2", "job")].map(|(id, scope)| {
+        let data = json!({ "verdict": "strong", "decided_by": "owner-key", "scope": scope });
+        log.add(at, "grant.approved", id, &data)
+    });
+    let mut unknown = once.clone();
+    unknown["scope"] = json!("week");
+    let mut broken = once.clone();
+    broken["command"] = json!(["git", "push\nrm"]);
+    let answer = world
+        .sync("devbox", |b| {
+            b.grants = vec![once.clone(), job];
+            b.grants.push(grant("g_0", "word", "active", "fix-123"));
+            b.grants.extend([unknown, broken]);
+            b.audit.records = records.to_vec();
+        })
+        .await;
+    assert_eq!(answer["refused"].as_array().unwrap().len(), 2);
+
+    let get = async |id: &str| world.get(&format!("/v1/grants/devbox/{id}")).await;
+    let shown = get("g_1").await;
+    assert_eq!(
+        (&shown["scope"], &shown["command"]),
+        (&once["scope"], &once["command"])
+    );
+    let shown = get("g_2").await;
+    assert_eq!(shown["scope"], "job");
+    assert_eq!(shown.get("command"), Some(&json!(null)));
+    let parent = get("g_0").await;
+    assert_eq!(parent.get("scope"), Some(&json!(null)));
+    assert_eq!(parent["children"], json!(["g_1", "g_2"]));
+
+    let feed = world.get("/v1/activity?box=devbox").await;
+    let text = feed["items"].to_string();
+    for words in ["approved for one run", "approved until fix-123 ends"] {
+        assert!(text.contains(words), "{words}: {text}");
+    }
 }

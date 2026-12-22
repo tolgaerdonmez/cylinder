@@ -9,9 +9,9 @@ use cylinder_approval::sync::{
 };
 use cylinder_approval::{
     CommandContext, Decision, DecisionContext, Explanation, JsonText, Kind, OWNER_DEVICE, Observed,
-    ObservedVia, Prompt, PublicKey, Refusal, Request, Requester, Role, Roster, Severity, Signed,
-    SignedBy, Signer, Subject, Tier, Verb, Verified, accept_roster, b64_decode, check_command,
-    check_decision, digest,
+    ObservedVia, Prompt, PublicKey, Refusal, Request, Requester, Role, Roster, Scope, Severity,
+    Signed, SignedBy, Signer, Subject, Tier, Verb, Verified, accept_roster, b64_decode,
+    check_command, check_decision, digest, validate_command,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,6 +21,8 @@ use super::scenarios::{self, Scenario};
 use super::{DevResult, hex, now, text};
 
 const HOUR_MS: i64 = 3_600_000;
+/// The longest life of a grant for one run, as `[grants] once_ttl` by default.
+const ONCE_TTL_MS: i64 = HOUR_MS;
 /// Audit records per call, as in the design.
 const BATCH: usize = 500;
 
@@ -105,6 +107,15 @@ impl World {
         self.boxes
             .get_mut(name)
             .ok_or_else(|| format!("no box `{name}` here"))
+    }
+
+    /// The box that has the active grant `id`.
+    pub(super) fn box_of(&self, id: &str) -> DevResult<String> {
+        self.boxes
+            .iter()
+            .find(|(_, held)| held.grant_text(id, "state") == "active")
+            .map(|(name, _)| name.clone())
+            .ok_or_else(|| format!("no active grant `{id}` here"))
     }
 
     /// What `cy approve` and `cy deny` sign on the owner's Mac.
@@ -208,7 +219,7 @@ impl BoxState {
         self.audit(at, action, grant, &data);
     }
 
-    /// Approves and issues a grant.
+    /// Approves and issues a grant. What a job asked for is for one run unless `more` says so.
     pub(super) fn issue(
         &mut self,
         grant: &str,
@@ -225,18 +236,33 @@ impl BoxState {
                 .and_then(|g| g.body.get("max_ttl_ms")?.as_i64())
                 .unwrap_or(7 * idle)
         });
+        let from_job = !self.grant_text(grant, "parent_grant").is_empty();
+        let scope = from_job.then(|| {
+            let named = more.get("scope").and_then(Value::as_str);
+            if named == Some(Scope::Job.as_str()) {
+                Scope::Job
+            } else {
+                Scope::Once
+            }
+        });
+        let max = if scope == Some(Scope::Once) {
+            max.min(ONCE_TTL_MS)
+        } else {
+            max
+        };
         self.change(
             grant,
             &json!({
                 "state": "active", "decided_by": by, "device": device, "issued_at": at,
                 "last_used_at": at, "idle_expires_at": at + idle.min(max),
-                "max_expires_at": at + max,
+                "max_expires_at": at + max, "scope": scope,
             }),
         );
         let mut data = json!({ "decided_by": by, "device": device });
         if let (Some(data), Some(more)) = (data.as_object_mut(), more.as_object()) {
             data.extend(more.clone());
         }
+        data["scope"] = json!(scope);
         self.record(at, "grant.approved", grant, &data);
         self.record(
             at,
@@ -386,7 +412,8 @@ pub(super) fn grant_body(name: &str, scenario: &Scenario, id: &str, job: &str, a
         "job": job, "profile": scenario.profile, "repos": scenario.repos, "mode": "user",
         "harness": scenario.harness,
         "requester": if scenario.job_asks { "job" } else { "orchestrator" },
-        "parent_grant": null, "children": [], "decided_by": null, "device": null,
+        "parent_grant": null, "children": [], "scope": null, "command": null,
+        "decided_by": null, "device": null,
         "capabilities": scenario.capabilities(), "created_at": at, "issued_at": null,
         "last_used_at": null, "idle_expires_at": null, "max_expires_at": null,
         "max_ttl_ms": scenario.max_ttl_h * HOUR_MS,
@@ -437,6 +464,47 @@ pub(super) fn prompt(scenario: &Scenario, explanation: Explanation) -> Prompt {
     }
 }
 
+/// The active grant of a job that is about to ask for more.
+fn first_grant(
+    state: &mut BoxState,
+    name: &str,
+    scenario: &Scenario,
+    job: &str,
+    at: i64,
+) -> DevResult<String> {
+    let id = format!("g_{}", hex(4)?);
+    let first = scenarios::find("app-work").ok_or("no parent scenario")?;
+    let mut body = grant_body(name, first, &id, job, at);
+    body["harness"] = json!(scenario.harness);
+    state.hold(body);
+    state.issue(&id, at, "policy", None, &json!({}));
+    Ok(id)
+}
+
+/// The subject of a request. `left` is what remains of the grant of the job that asks, if one does.
+fn asked_subject(
+    scenario: &Scenario,
+    grant: &str,
+    ask: &Ask,
+    left: Option<i64>,
+) -> DevResult<Subject> {
+    let mut subject = subject(scenario, grant);
+    if let Some(left) = left {
+        subject.max_ttl_ms = subject.max_ttl_ms.min(left);
+        let scopes = [Scope::Once, Scope::Job].map(|s| s.as_str().to_owned());
+        subject.scopes = Some(scopes.to_vec());
+        subject.once_ttl_ms = Some(ONCE_TTL_MS);
+    }
+    if !ask.command.is_empty() {
+        if left.is_none() {
+            return Err("only a request from a job names a command; add `--parent`".to_owned());
+        }
+        validate_command(&ask.command).map_err(text)?;
+        subject.command = Some(ask.command.clone());
+    }
+    Ok(subject)
+}
+
 pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) -> DevResult<String> {
     let scenario = scenarios::find(&ask.scenario)
         .ok_or_else(|| format!("no scenario `{}`; see `dev box scenarios`", ask.scenario))?;
@@ -447,19 +515,25 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
     let tier: Tier = serde_json::from_value(json!(tier)).map_err(text)?;
     let version = world.roster()?.version;
     let state = world.state(name)?;
-    let job = ask.job.as_deref().unwrap_or(scenario.job);
+    let own_job;
+    let job = if let Some(parent) = &ask.parent {
+        own_job = state.grant_text(parent, "job");
+        &own_job
+    } else {
+        ask.job.as_deref().unwrap_or(scenario.job)
+    };
     let grant = format!("g_{}", hex(4)?);
-    let parent = if scenario.job_asks {
-        let id = format!("g_{}", hex(4)?);
-        let parent = scenarios::find("app-work").ok_or("no parent scenario")?;
-        let mut body = grant_body(name, parent, &id, job, at - 600_000);
-        body["harness"] = json!(scenario.harness);
-        state.hold(body);
-        state.issue(&id, at - 600_000, "policy", None, &json!({}));
-        Some(id)
+    let parent = if ask.parent.is_some() {
+        ask.parent.clone()
+    } else if scenario.job_asks {
+        Some(first_grant(state, name, scenario, job, at - 600_000)?)
     } else {
         None
     };
+    let ends = parent
+        .as_ref()
+        .map(|id| state.grants[id].body["max_expires_at"].as_i64());
+    let subject = asked_subject(scenario, &grant, ask, ends.map(|e| e.unwrap_or(at) - at))?;
     let mut explanation = scenario.explanation();
     if let Some(what) = &ask.what {
         explanation.what.clone_from(what);
@@ -501,7 +575,7 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
         tier,
         title: scenario.title(),
         requester,
-        subject: subject(scenario, &grant),
+        subject,
         prompt: prompt(scenario, explanation.clone()),
         created_at: at,
         expires_at: at + ask.seconds * 1000,
@@ -514,6 +588,8 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
     body["tier"] = json!(tier);
     body["parent_grant"] = json!(parent);
     body["explanation"] = json!(explanation);
+    body["command"] = json!(request.subject.command);
+    body["max_ttl_ms"] = json!(request.subject.max_ttl_ms);
     state.hold(body);
     let more = json!({ "request": request.id });
     state.record(at, "grant.pending", &grant, &more);
@@ -851,6 +927,7 @@ pub(super) fn apply(
         if let Some(max) = decision.max_ttl_ms() {
             more["max_ttl_ms"] = json!(max);
         }
+        more["scope"] = json!(decision.scope());
         state.issue(&grant, at, &by, device.as_deref(), &more);
     } else {
         more["decided_by"] = json!(by);

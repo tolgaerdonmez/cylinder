@@ -137,6 +137,15 @@ fn decided_by(action: &str, data: &Value, tier: Option<&str>) -> Option<String> 
     Some(by.to_owned())
 }
 
+/// What an approval covers, in words, when it has a scope.
+fn covers(scope: &str, job: Option<&str>) -> Option<String> {
+    match scope {
+        "once" => Some("for one run".to_owned()),
+        "job" => Some(format!("until {} ends", job.unwrap_or("the job"))),
+        _ => None,
+    }
+}
+
 fn title(action: &str, what: Option<&str>, subject: &str) -> String {
     if action == "approval.waiting" {
         return format!("{} waits for the owner", what.unwrap_or(subject));
@@ -193,18 +202,28 @@ fn entry(conn: &Connection, name: &str, record: &Record<'_>) -> ApiResult<Entry>
         data,
         &["note", "detail", "where", "message", "error", "reason"],
     );
-    let detail = match (device_name, more) {
-        (Some(name), Some(more)) => Some(format!("by {name}: {more}")),
-        (Some(name), None) => Some(format!("by {name}")),
-        (None, more) => more,
-    };
     let job = text(&about, &["job"])
         .or_else(|| text(data, &["job"]))
         .or_else(|| grant_event.then(|| text(data, &["subject"])).flatten());
+    let covers = (record.action == "grant.approved")
+        .then(|| text(data, &["scope"]).or_else(|| text(&about, &["scope"])))
+        .flatten()
+        .and_then(|scope| covers(&scope, job.as_deref()));
+    let mut title = title(record.action, what.as_deref(), record.subject);
+    if let Some(covers) = &covers {
+        title = format!("{title} {covers}");
+    }
+    let by = device_name.map(|name| format!("by {name}"));
+    let how: Vec<String> = by.into_iter().chain(covers).collect();
+    let detail = match (how.join(", "), more) {
+        (how, more) if how.is_empty() => more,
+        (how, Some(more)) => Some(format!("{how}: {more}")),
+        (how, None) => Some(how),
+    };
     Ok(Entry {
         at: record.at,
         action: record.action.to_owned(),
-        title: title(record.action, what.as_deref(), record.subject),
+        title,
         detail,
         device,
         profile: text(&about, &["profile"]).or_else(|| text(data, &["profile"])),
