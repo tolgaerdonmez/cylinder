@@ -1,4 +1,4 @@
-//! The home view, `grants`, `grant`, `whoami`, `doctor` and `secrets`.
+//! The home view, `grants`, `grant`, `request`, `whoami`, `doctor` and `secrets`.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +23,9 @@ const FIELDS: [&str; 7] = [
 const DEFAULT_FIELDS: [&str; 4] = ["id", "state", "subject", "expires_in"];
 const DEFAULT_LIMIT: i64 = 20;
 const SUMMARY_LIMIT: usize = 300;
+/// How long one `--wait` waits. `cy` gives a plugin command 30 seconds, and issuing an approved
+/// grant takes a few of them.
+const WAIT: &str = "15s";
 const REQUEST_HINT: &str =
     "Run `cy axi grant <subject> --profile github-worker --repo <owner/name>`";
 
@@ -46,29 +49,54 @@ fn id_of(g: &Node) -> String {
     Node::text(g.get("grant"))
 }
 
-/// The `help[]` lines for a grant in its state; `job` when a job (not the orchestrator) asks.
+/// How to wait for an answer to the grant `id`.
+fn wait_help(id: &str) -> String {
+    format!(
+        "Run `cy axi grant {id} --wait` to wait {WAIT} for an answer (again if it is still \
+         pending), or `cy grant wait {id} --timeout 10m` to wait longer"
+    )
+}
+
+/// The `help[]` lines for a grant in its state; `job` when the caller is in a
+/// grant, and so may decide nothing.
 fn grant_help(g: &Node, job: bool) -> Vec<String> {
     let id = id_of(g);
-    let job = job || g.str("requester") == Some("job");
     match (g.str("state"), g.str("needs")) {
         (Some("pending"), Some("word")) if job => vec![
+            wait_help(&id),
             format!("Tell your orchestrator: grant {id} waits for its decision"),
-            format!("Run `cy axi grant view {id}` to see whether it was approved"),
         ],
-        (Some("pending"), Some("word")) => vec![
-            "You decide this one, in your own name: check the summary and what the requester says"
-                .to_owned(),
-            format!("Run `cy approve {id} --reason \"<why>\"`, then `cy axi grant resume {id}`"),
-            format!("Or refuse it with `cy deny {id} --reason \"<why>\"`"),
-        ],
+        (Some("pending"), Some("word")) => {
+            let mut help = vec![
+                "You decide this one, in your own name: check the summary and what the requester \
+                 says"
+                    .to_owned(),
+                format!(
+                    "Run `cy approve {id} --reason \"<why>\"`, then `cy axi grant resume {id}`"
+                ),
+                format!("Or refuse it with `cy deny {id} --reason \"<why>\"`"),
+            ];
+            if g.str("requester") == Some("job") {
+                help.push(
+                    "A running job asked: your approval is for one run; add `--scope job` to let \
+                     it last until the job ends"
+                        .to_owned(),
+                );
+            }
+            help
+        }
         (Some("pending"), _) => vec![
+            wait_help(&id),
             format!(
-                "Only the owner approves this: on a paired device or with `cy approve {id}`; wait, or tell your \
-                 orchestrator"
+                "Only the owner approves this: on a paired device or with `cy approve {id}`; if \
+                 nobody answers, tell your orchestrator"
             ),
-            format!("Then run `cy axi grant resume {id}`"),
         ],
         (Some("approved"), _) => vec![format!("Run `cy axi grant resume {id}` to issue it")],
+        // How to use what a job asked for depends on its scope, and `cy` says it.
+        (Some("active"), _) if g.has("scope") && g.has("help") => {
+            vec![Node::text(g.get("help"))]
+        }
         (Some("active"), _) => vec![
             format!("Run `cy run --grant {id} -- <command>` to work with it"),
             format!("Run `cy axi grant end {id}` when the job is done"),
@@ -92,6 +120,8 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
         "mode",
         "box",
         "needs",
+        "scope",
+        "command",
         "pending_until",
         "expires_in",
         "expires_at",
@@ -105,7 +135,9 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
         let value = match key {
             "id" => g.get("grant").cloned(),
             "expires_in" => expires(g).map(Node::Str),
-            "decided_by" | "note" => g.get(key).filter(|v| v.truthy()).cloned(),
+            "decided_by" | "note" | "scope" | "command" => {
+                g.get(key).filter(|v| v.truthy()).cloned()
+            }
             _ => g.get(key).cloned(),
         };
         if let Some(value) = value
@@ -133,8 +165,13 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
     out
 }
 
+/// Whether the caller works inside a grant.
+fn in_job(ctx: &Ctx) -> bool {
+    ctx.env.get("CYLINDER_GRANT").is_some_and(|g| !g.is_empty())
+}
+
 /// A request, resume or show result: pending is a result, denied and failed are errors.
-fn outcome(g: &Node, existing: Option<bool>) -> Result<Node> {
+fn outcome(ctx: &Ctx, g: &Node, existing: Option<bool>) -> Result<Node> {
     let id = id_of(g);
     match g.str("state") {
         Some("denied") => {
@@ -142,6 +179,23 @@ fn outcome(g: &Node, existing: Option<bool>) -> Result<Node> {
                 .str("error")
                 .filter(|e| !e.is_empty())
                 .map(|e| format!(": {e}"));
+            if reason.is_none() {
+                let who = if g.str("decided_by") == Some("orchestrator") {
+                    "orchestrator"
+                } else {
+                    "owner"
+                };
+                let note = g.str("note").map(|n| format!("; {who} says: {n}"));
+                return Err(AxiError::new(
+                    format!("the {who} denied grant {id}{}", note.unwrap_or_default()),
+                    "denied",
+                )
+                .help(vec![
+                    "Do not ask for the same access again; go on without it, or say in your \
+                     result what you could not do"
+                        .to_owned(),
+                ]));
+            }
             return Err(AxiError::new(
                 format!("grant {id} is denied{}", reason.unwrap_or_default()),
                 "denied",
@@ -172,7 +226,7 @@ fn outcome(g: &Node, existing: Option<bool>) -> Result<Node> {
     if let (Node::Map(out), Node::Map(view)) = (&mut out, view) {
         out.extend(view);
     }
-    out.set("help", grant_help(g, false));
+    out.set("help", grant_help(g, in_job(ctx)));
     Ok(out)
 }
 
@@ -187,8 +241,56 @@ fn sorted_repos(g: &Node) -> Vec<String> {
     repos
 }
 
+/// `cy axi request`: a job asks for a grant of its own. What a job may ask for, and how often,
+/// is for `cy` to decide; its refusals are passed on.
+pub fn request(ctx: &Ctx, args: &[String]) -> Result<Node> {
+    let flags = [
+        Flag::value("--profile"),
+        Flag::repeated("--repo"),
+        Flag::value("--what"),
+        Flag::value("--why"),
+    ];
+    let split = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let (args, command) = args.split_at(split);
+    let (opts, _) = parse("request", args, &flags, (0, Some(0)))?;
+    let needed = |flag: &str| {
+        opts.one(flag)
+            .filter(|v| !v.trim().is_empty())
+            .ok_or_else(|| usage("request", format!("cy axi request needs {flag}")))
+    };
+    let (profile, what, why) = (needed("--profile")?, needed("--what")?, needed("--why")?);
+    let Some(parent) = ctx.env.get("CYLINDER_GRANT").filter(|g| !g.is_empty()) else {
+        return Err(AxiError::new(
+            "cy axi request asks for more access from inside a grant, and this is not in one",
+            "request.no_grant",
+        )
+        .help(vec![format!("{REQUEST_HINT} to request a grant for a job")]));
+    };
+    let cy = ctx.cy()?;
+    // The new grant is for the same job.
+    let subject = Node::text(grant_show(cy, parent)?.get("subject"));
+    let mut call = vec!["grant", subject.as_str(), "--profile", profile];
+    for repo in opts.all("--repo") {
+        call.extend(["--repo", repo.as_str()]);
+    }
+    call.extend(["--what", what, "--why", why]);
+    // With its `--`; which command may be named is for `cy` to say.
+    call.extend(command.iter().map(String::as_str));
+    let (_, g) = cy.run(&call)?;
+    outcome(ctx, &g, None)
+}
+
 pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
     let cy = ctx.cy();
+    if args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--wait")
+    {
+        let (_, pos) = parse("grant", args, &[Flag::switch("--wait")], (1, Some(1)))?;
+        let (_, g) = cy?.run(&["grant", "wait", &pos[0], "--timeout", WAIT])?;
+        return outcome(ctx, &g, None);
+    }
     match args.first().map(String::as_str) {
         Some("view" | "show") => {
             let (opts, pos) = parse(
@@ -199,13 +301,13 @@ pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
             )?;
             let g = grant_show(cy?, &pos[0])?;
             let mut out = grant_view(&g, opts.has("--full"));
-            out.set("help", grant_help(&g, false));
+            out.set("help", grant_help(&g, in_job(ctx)));
             return Ok(out);
         }
         Some("resume") => {
             let (_, pos) = parse("grant resume", &args[1..], &[], (1, Some(1)))?;
             let (_, g) = cy?.run(&["grant", "resume", &pos[0]])?;
-            return outcome(&g, None);
+            return outcome(ctx, &g, None);
         }
         Some("end") => {
             let (_, pos) = parse("grant end", &args[1..], &[], (1, Some(1)))?;
@@ -250,7 +352,7 @@ pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
         if g.str("subject") == Some(subject) && is_live(&g) && sorted_repos(&g) == repos {
             let full = grant_show(cy, &id_of(&g))?;
             if full.str("profile") == Some(profile) {
-                return outcome(&full, Some(true));
+                return outcome(ctx, &full, Some(true));
             }
         }
     }
@@ -264,7 +366,7 @@ pub fn grant(ctx: &Ctx, args: &[String]) -> Result<Node> {
         }
     }
     let (_, g) = cy.run(&call)?;
-    outcome(&g, Some(false))
+    outcome(ctx, &g, Some(false))
 }
 
 fn selected_fields(opts: &crate::cli::Opts) -> Result<Vec<&'static str>> {
@@ -846,6 +948,8 @@ mod tests {
             ("needs", "word".into()),
         ]);
         assert!(grant_help(&g, false)[0].starts_with("You decide this one"));
-        assert!(grant_help(&g, true)[0].starts_with("Tell your orchestrator: grant g_1"));
+        let job = grant_help(&g, true);
+        assert!(job[0].starts_with("Run `cy axi grant g_1 --wait`"));
+        assert!(job[1].starts_with("Tell your orchestrator: grant g_1"));
     }
 }

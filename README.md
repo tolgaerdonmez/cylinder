@@ -41,6 +41,8 @@ Today there are two common answers, and both are bad:
 
 - **Modular.** Each kind of access comes from a provider: GitHub access is itself a built-in plugin, and Kubernetes kubeconfigs (view-only or owner-declared roles) and per-box SSH keys sit beside it. Plugins add providers and commands, in any language that speaks the `cylinder-plugin/1` protocol (SDKs for Rust, TypeScript and Python); each is pinned by content hash and installed only with your approval.
 
+- **Approve from your phone or Mac.** Pair a device, and requests that need you show up there; the box checks the device's signature itself, and the hub that carries it cannot approve anything. The apps are still in development ([guide](docs/guide.md#remote-approvals), [protocol](docs/approval-contract.md)).
+
 It also honors per-project policy and provisions remote boxes over SSH. The [guide](docs/guide.md) covers each.
 
 ## How it works
@@ -56,7 +58,7 @@ It also honors per-project policy and provisions remote boxes over SSH. The [gui
 One token request, start to finish:
 
 1. The orchestrator (the agent or script that hands out work) asks for a grant: `cy grant fix-123 --repo acme/app`.
-2. cylinder's kernel decides each capability against your `policy.toml`. `auto` is granted at once; `word` and `strong` wait for you.
+2. cylinder's kernel decides each capability against your `policy.toml`. `auto` is granted at once; `word` waits for your orchestrator's decision, `strong` for yours.
 3. The orchestrator starts the agent inside the grant: `cy run --grant g_… --end-on-exit -- claude`. Any secrets the grant names are decrypted from the project's default branch and written into the job's workspace.
 4. The agent runs `git push`. git asks cylinder's credential helper, which checks that the grant is live and covers `acme/app`.
 5. cylinder answers with a token from the box's GitHub App: in `user` mode your user token for that App, in `app-bot` mode an installation token restricted to the grant.
@@ -223,6 +225,8 @@ You do not need cylinder:
 |---|---|
 | `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`; `--what` and `--why` when it needs your approval); `cy grant list\|show\|wait\|resume\|end` manage it. |
 | `cy approve <grant> [--reason "…"]` | Approve a pending grant: with `--reason`, an orchestrator approves a `word` grant in its own name; without it you approve, `word` or `strong`, with Touch ID or the account password at a macOS prompt (on Linux, the passphrase at a terminal). |
+| `cy deny <grant> [--note "…"\|--reason "…"]` | Deny a pending grant; the agent sees the note. With `--reason`, an orchestrator denies it in its own name. |
+| `cy approvals init\|off\|status\|sync\|enable-box`, `cy device pair\|list\|remove`, `cy-hub serve` | Approve from paired devices: the roster of boxes and devices, pairing, and the hub between them ([guide](docs/guide.md#remote-approvals)). |
 | `cy run --grant <grant> [--end-on-exit] -- <cmd>` | Run a command in the grant's workspace: credential helper, `gh` shim, secret files. |
 | `cy bind add\|remove\|list`, `cy exec <owner/repo> <binding>` | Bind secret keys to one program by cdhash, then run it and hand it the secrets on a pipe (macOS). |
 | `cy keychain init\|migrate\|trust\|status` | Keep the box's age identity and owner key in a Keychain item only this `cy` can read: `init` on a fresh Mac, `migrate [--owner-key]` for one set up with files and passphrases; re-trust after a `cy` update. |
@@ -254,6 +258,7 @@ What it does not protect today:
 - **The owner key in the Keychain has no backup.** It never leaves the item; if the item is lost, create a new owner key and sign each project's secrets again.
 - **A job can read its own grant's token.** The credential helper answers anyone inside the workspace. In `user` mode that token is your user token for the box's App: valid for up to 8 hours on every repository the App is installed on and you can reach, and ending a grant cannot revoke it. Use `app-bot` mode when a job must hold no more than its repositories.
 - **`word` is the orchestrator's own decision.** You are not asked, only told: the record names the orchestrator and its reason. Against a compromised orchestrator `word` is the same as `auto`; use `strong` for what only you may approve.
+- **Pairing a phone does not make a Mac safer.** Agents that run as your user do not need it to approve themselves there; on a separated box, a device's approval counts only for what it showed you. Compare the six words when you pair: whoever you confirm can approve on every box. [SECURITY.md](SECURITY.md#remote-approvals) has the details.
 - **Jobs on a NixOS box share one worker user**, so a job can read another grant's lease and act under it.
 - **Plugins run with your user's rights.** Installs are pinned by content hash and run no plugin code, but there is no sandbox.
 - **Rollback protection is per box.** Each box refuses a manifest older than the newest it accepted, but the first one a box sees is trusted, and deleting the box's record (on macOS any same-user program can delete the Keychain item) resets it. Protect the default branch.
@@ -272,7 +277,8 @@ Planned:
 - Keeping delivered secret files off disk on macOS.
 - Per-program secret binding on Linux, and allowing only approved code to start a bound program.
 - A plugin sandbox.
-- Approvals in a pop-up on Linux too (macOS already uses a Touch ID prompt), and `cy axi request` / `cy axi audit` for agents.
+- Approvals in a pop-up on Linux too (macOS already uses a Touch ID prompt), and `cy axi audit` for agents.
+- The approver apps for iPhone and Mac, and notifications while they are closed.
 - A central audit server across boxes.
 
 ## Development

@@ -17,7 +17,7 @@ This change builds on `remote-approval` (child grants, signed decisions, `cy-pri
 - **The choice is signed:** `constraints.scope` in the decision. An approval without a scope means `once`. A box refuses a scope it did not offer.
 - **`cy approve <id> --scope once|job`** at a terminal; without the flag it asks, and without a terminal it takes `once`.
 - **Two levels (design D6):** an orchestrator decides `word` requests in its own name, with a reason (`--reason`; `--quote` stays as an old name of it), recorded as `decided_by: orchestrator`. Only the owner approves `strong`. **BREAKING:** `workflows=write` and secrets outside `agent/` move from `word` to `strong`, and an owner rule that says `word` no longer asks the owner.
-- **Contract 1.9** (`contract-1.9.md` in this folder) lists the additions for the apps. `contract.md` of `remote-approval` is not edited until the owner agrees.
+- **Contract 1.9** (`contract-1.9.md` in this folder) lists the additions for the apps. It is applied to `contract.md` of `remote-approval` and to `docs/approval-contract.md`.
 - Not in this change: widening a grant that is already approved, scopes for a job's first grant, a limit per command that a box checks (design D2 says why it cannot), the app screens (change `approval-apps`).
 
 ## Capabilities

@@ -1,6 +1,6 @@
-# Approval contract 1.9 (proposal)
+# Approval contract 1.9: additions
 
-Status: **proposed, not frozen** (2026-12-22). It is a list of additions to `contract.md` 1.8 in the change `remote-approval`. That file stays as it is until the owner agrees; task 5.2 of this change then applies the text below to it and to `docs/approval-contract.md`.
+Status: **applied** (2026-12-22). The owner agreed; `contract.md` in the change `remote-approval` and `docs/approval-contract.md` are at 1.9 and hold this text. This file is the list of what was added to 1.8.
 
 Nothing in 1.8 is removed or renamed. An app built against 1.8 keeps working: it shows no choice, sends no scope, and the box takes the narrow one.
 
@@ -75,7 +75,7 @@ New files: `request-grant-job.json` (a job's request with `command`, `scopes`, `
 
 ## Change list entry
 
-- 2026-12-22, 1.9 (proposed): the owner picks the scope of what a job asks for. Additions only.
+- 2026-12-22, 1.9: the owner picks the scope of what a job asks for. Additions only.
   - Request: `subject.command`, `subject.scopes`, `subject.once_ttl_ms` (4.1).
   - Decision: `constraints.scope`; no scope on a request that offers scopes means `once` (4.2).
   - Rules 11 and 12 (section 2).
