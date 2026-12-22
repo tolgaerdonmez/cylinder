@@ -6,11 +6,19 @@ import SwiftUI
 /// filled symbol when a dangerous request is among it.
 public struct MenuBarLabel: View {
     private let state: MenuBarState
-    public init(_ state: MenuBarState) { self.state = state }
+    private let symbol: Image
+    private let strongSymbol: Image
+
+    /// The app passes its own template images, which are in its catalog. Without them: system symbols.
+    public init(_ state: MenuBarState, symbol: Image? = nil, strongSymbol: Image? = nil) {
+        self.state = state
+        self.symbol = symbol ?? Image(systemName: "shield")
+        self.strongSymbol = strongSymbol ?? Image(systemName: "exclamationmark.shield.fill")
+    }
 
     public var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: state.hasDangerous ? "exclamationmark.shield.fill" : "shield")
+            state.hasDangerous ? strongSymbol : symbol
             if state.pending > 0 { Text(verbatim: "\(state.pending)") }
         }
         .accessibilityElement(children: .ignore)

@@ -159,7 +159,9 @@ private struct ItemLabel: View {
     let setWidth: (CGFloat) -> Void
 
     var body: some View {
-        MenuBarLabel(app.session.menuBar)
+        MenuBarLabel(
+            app.session.menuBar, symbol: Image("MenuBarSymbol"), strongSymbol: Image("MenuBarSymbolStrong")
+        )
             .font(.system(size: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .medium))
             .fixedSize()
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { setWidth($0 + 14) }

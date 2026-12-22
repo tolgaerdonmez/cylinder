@@ -1,6 +1,7 @@
 {
   "images": [
     {
+      "filename": "MenuBarSymbol.pdf",
       "idiom": "mac"
     }
   ],
@@ -9,6 +10,7 @@
     "version": 1
   },
   "properties": {
+    "preserves-vector-representation": true,
     "template-rendering-intent": "template"
   }
 }

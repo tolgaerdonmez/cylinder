@@ -174,7 +174,7 @@ Nothing in it is real: software keys in memory, a dialog that plays Touch ID, a 
 | `-dark YES` or `NO` | The look, whatever the system has |
 | `-background YES` | What `--background` does |
 
-**The icon** has an empty place in `ApproverMac/Assets.xcassets`: `AppIcon`, and `MenuBarSymbol` for a template image. The menu bar item shows system symbols until then.
+**The icon and the menu bar symbols** are in `ApproverMac/Assets.xcassets`. `MenuBarSymbol` and `MenuBarSymbolStrong` are template images of 18 by 18 points: the system colours them, and they are not scaled. Keep the icon's outline and margins, because macOS 27 puts any other shape into a frame of its own.
 
 **Release build without an Apple account:** `apps/scripts/mac-build.sh adhoc`, then `apps/scripts/mac-install.sh`. It uses the Secure Enclave and one item in your login keychain. What only you can check is in [docs/manual-checks.md](docs/manual-checks.md).
 
