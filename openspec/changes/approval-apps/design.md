@@ -1,0 +1,223 @@
+# Design
+
+## Context
+
+See proposal.md - Why.
+The protocol is not designed here. The `remote-approval` change owns it, and its contract (version 1.2, frozen for milestone 1) is what the apps build against:
+
+- **`cylinder-approval/1`**: signed objects. A box signs a request (ed25519). A device signs a decision or a command (P-256). The owner key signs the roster: who may approve, which boxes exist, where the hub is.
+- **`cylinder-hub/1`**: the HTTP API of `cy-hub`, a separate program on the owner's Mac that listens on loopback (or a Unix socket) and is published to the tailnet by Tailscale Serve. The hub carries and lists; only a box decides whether a decision counts.
+- A device has three keys in the Secure Enclave: an auth key (no prompt; API calls, deny, commands), a decide key (Face ID or Touch ID for every signature; approve) and a kem key (unused in milestone 1).
+- Milestone 1 has no push, no end-to-end envelope and only `kind: grant`.
+
+Facts checked on 2026-12-22 that shape the design:
+
+- Xcode 27.3 with the iOS 27.3 SDK is installed; no simulator runtime is. A SwiftUI package that uses the glass APIs compiles for macOS and for an iOS device target without a simulator and without signing.
+- Every glass API this plan names (`glassEffect`, `GlassEffectContainer`, the `.glass` and `.glassProminent` button styles, `safeAreaBar`, `scrollEdgeEffectStyle`, `tabBarMinimizeBehavior`, `tabViewBottomAccessory`, `ToolbarSpacer`) is marked iOS 26.0 and macOS 26.0 in the installed SDK (`tabViewBottomAccessory` is iOS only).
+- Apple's capability table: a free personal team has App Groups, Keychain Sharing, Background Modes and Data Protection, and has no Push Notifications, Time Sensitive Notifications or Associated Domains. Its app IDs, devices and profiles expire after 7 days.
+- Apple's technote on local network privacy: a VPN interface is not a local network, so tailnet traffic needs no local network permission.
+- WidgetKit gives a frequently viewed widget about 40 to 70 reloads a day. A Live Activity must be started in the foreground and lasts 8 hours at most.
+- A Secure Enclave key blob made by one program can be used by any other program of the same user (measured by the Mac separation design). So a blob is never put in a file.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- One client, two apps: the Mac app and the iPhone app are the same kind of device to the hub and share all protocol, state and most view code.
+- The owner cannot approve by habit: a dangerous request has a different place, look, default action and one extra step.
+- An app that is nearly always empty of requests is still worth opening: it shows what agents hold right now and what they were given, without a line per automatic grant.
+- Every state the owner can meet has a screen that says what happened and what to do.
+- The apps are buildable and testable before `cy-hub` exists, and without the owner's phone for everything except the device checks.
+- Moving to another Apple team costs a rebuild and a new pairing, never a code change.
+- Nothing an agent running as the same user can write changes what a decision screen shows or which keys are pinned.
+
+**Non-Goals:**
+
+- Protecting a Mac whose agents run as the owner's user. The apps label such boxes "advisory"; the fix is the Mac separation work.
+- Push delivery, Live Activities, an Apple Watch app, App Store distribution.
+- Deciding anything from a notification, a widget or the lock screen.
+- Holding the owner key. Room is kept for it (see Design Decisions), nothing is built.
+
+## Approach
+
+```text
+            apps/CylinderApproverKit (one Swift package)
+ ┌───────────────────────────────────────────────────────────────────────┐
+ │ ApprovalProtocol   signed objects, encodings, digest, verification,   │  Foundation + CryptoKit
+ │                    six words, auth header bytes                       │
+ │ ApprovalKeys       key roles; Secure Enclave, Keychain backends,      │  + Security, LocalAuthentication
+ │                    software keys                                      │
+ │ HubClient          calls, errors, event stream, URL and socket        │  + URLSession, Network
+ │                    transports, reachability diagnosis                 │
+ │ ApproverCore       pairing, session, pending, decision flow, grants,  │  observable state, no UI
+ │                    activity, roster, cache, notification policy       │
+ │ ApproverUI         request screen, rows, danger header, state views   │  SwiftUI, both platforms
+ │ FakeHub            the hub in process and as a loopback server        │  tests, previews, development
+ └───────────────────────────────────────────────────────────────────────┘
+        ▲                         ▲                          ▲
+ apps/ApproverMac          apps/ApproverIOS           apps/ApproverWidget
+ menu bar panel,           tabs, QR scanner,          count + age,
+ windows, runs             background refresh,        opens the app
+ `cy device pair`          badge, links
+```
+
+Data flow for one approval: the event stream says a request changed → `ApproverCore` fetches it with its signed bytes → `ApprovalProtocol` verifies the roster under the pinned owner key and the request under the box key from the roster → `ApproverUI` renders the parsed signed body → the owner acts → `ApprovalKeys` signs the decision whose digest `ApprovalProtocol` computed from those same bytes → `HubClient` posts it and maps the answer to a state.
+
+### What is shown first, and the structure
+
+**iPhone**: four tabs in a standard tab view. A `cylinder-approver://request/<id>` link opens that request; otherwise the app always opens on Now.
+
+| Tab | Content |
+|---|---|
+| **Now** (first) | "Needs you": pending requests, dangerous first. With none: one row "Nothing needs you" and when the owner was last asked. Then "Running now": active grants a person approved (`strong`, `word`), automatic ones as one line. Then "Today": one line and a bar from the hub's daily statistics. Connection state under the title. |
+| **Activity** | Default "Notable": each attention and notable event, routine events as the hub's hourly rollups. Filters "Asked you" and "Everything", a box filter. A note says the list is a report from the hub. |
+| **Grants** | Active grants grouped Strong, Word, Automatic (folded per profile); each with job, box, who approved, idle and hard end; End. |
+| **Boxes** | Boxes (kind, enforced or advisory, fingerprint, last seen, fresh, counts), approver devices (presence, tiers, last decision), this device, unpair. |
+
+Settings sit behind the toolbar button: notifications and their detail level, the hub address and owner key fingerprint (read only), the late-notification notice, about.
+
+**Mac**: one menu bar item. Its panel is the Now view (needs you, running now, today) at 360 points wide; a request opens inside the panel. Activity, Grants, Devices and Settings open in a normal window with a sidebar, because lists of this length do not belong in a menu bar panel. The Devices pane pairs a phone and removes devices by running `cy device pair --json` and `cy device remove`.
+
+### Request screen
+
+Built only from the verified signed body, in the contract's fixed order:
+
+1. Header: title, box, requester. What the box observed (`requester.observed`) is plain text; what the agent claims (`job`, `harness`) is marked "claims". The advisory label when the box is not enforced.
+2. Tier and time left.
+3. Capabilities: the canonical string in a monospaced face, never truncated, with verdict, access and the owner's labels.
+4. Risk lines, as cylinder wrote them.
+5. Lifetime and mode.
+6. "Requester says (agent text)": quoted, one line, last.
+7. Actions in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint.
+
+Optional on approve: a shorter lifetime (presets up to the request's maximum) and a one-line note for the agent. Deny takes a note too.
+
+### Harmless and dangerous
+
+Danger is read from the signed request only: `tier` is `strong`, or `prompt.severity` is `high`.
+
+| | Harmless | Dangerous |
+|---|---|---|
+| In lists | normal row, key symbol | first, opaque red-outlined card, warning symbol, the word "Strong" |
+| Header | neutral | red danger header |
+| Capabilities | plain | the `high` ones marked |
+| Default action | Approve (prominent) | Deny (prominent) |
+| Before approve | nothing | tick each `warn` or `danger` risk line; approve is disabled until then |
+| Presence prompt | names title and box | the same |
+| Both | approve only on this screen, inactive for the first second, one request at a time, Face ID or Touch ID every time | |
+
+### States
+
+| State | What the owner sees |
+|---|---|
+| Not paired | Pairing start: scan or paste a link |
+| Pairing: key check | Six words, the owner key fingerprint, "confirm on your Mac"; countdown of the offer |
+| Pairing rejected, expired, fingerprint mismatch | What happened; keys deleted; start again |
+| Approved or denied here | Result, the signed decision's digest and time, link to the grant |
+| Sent, waiting for a remote box | "Sent, waiting for <box>" and when it last checked in |
+| Already decided | Who, which way, when; "your answer was not sent" |
+| Expired; withdrawn | Nothing was granted; the agent has to ask again |
+| Box refused the decision | The box's reason; whether it can be decided again |
+| Request changed (`digest_mismatch`) | Reloaded from the start; acknowledgements cleared |
+| Not verified | Which check failed; deny only |
+| Not decidable on this device | Read only; which devices can decide it |
+| Unknown kind or version | "Update the app to decide this"; deny only |
+| Tailnet off on this device | "Tailscale is off"; Try again |
+| Hub machine does not answer | "Your Mac does not answer: asleep, offline, or off the tailnet"; cached content dimmed with its age; actions off |
+| Hub not running | The command that starts it |
+| Clock wrong | Device time next to hub time |
+| App too old | Update needed |
+| Device removed | Keys deleted; pairing start with the reason |
+| Biometry changed | Reading still works; pair again to approve |
+| New approver device | Attention notice on Now and one notification |
+
+The mockups of the main screens are outside the repository; the report of this planning task names them.
+
+### Liquid Glass
+
+Apple's guidance ("Adopting Liquid Glass", the Human Interface Guidelines page on materials, "Applying Liquid Glass to custom views") says: glass is the layer of controls and navigation that floats above content; standard components adopt it by themselves; do not use it in the content layer; use custom effects sparingly; do not stack glass on glass; the clear variant is for media backgrounds only.
+
+| Free from system components (use these) | Never glass (content layer) |
+|---|---|
+| The tab bar and its minimise-on-scroll behaviour | Capabilities, risk lines, requester text |
+| Navigation bars and toolbar items, with `ToolbarSpacer` to group them | The danger header: opaque, so its contrast never depends on what is behind |
+| Sheets, menus, alerts, confirmation dialogs, popovers | List rows and cards, the offline banner |
+| `Button` with `.glass` and `.glassProminent`: the decision bar | The six key-check words |
+| `safeAreaBar` for the decision bar, with the scroll edge effect | Anything inside a sheet or the Mac panel that is content |
+| The Mac menu bar window, the window sidebar, the Settings scene | |
+| On iPhone, the tab view's bottom accessory: "2 requests need you" while on another tab | |
+
+- **Custom `glassEffect`: none planned.** The decision bar is two system glass buttons in one `GlassEffectContainer`. An allowlist file names where a custom effect may appear; it starts empty, and a check script enforces it. (If the owner picks "hold to approve", that one control goes on the list.)
+- **Tint** only on the prominent action; red only on the danger header and destructive actions.
+- **No custom backgrounds** on bars, sheets or the tab bar; no clear variant.
+- **Widget**: `containerBackground(for: .widget)`, `widgetAccentable` for the count, a layout for the accented rendering mode.
+- **Minimum OS: iOS 26.0 and macOS 26.0.** These are the first versions with the glass components, so the code needs no second, older design. The owner's devices run 27.x; nothing was tested on 26.
+
+Accessibility: semantic text styles only; rows and the action bar stack vertically at accessibility sizes; capability and risk text wraps and is never truncated; colours come from an asset catalog with light, dark and high-contrast variants; Reduce Transparency and Increase Contrast are handled by the system components (and checked for the danger header and the widget); Reduce Motion turns transitions into cross-fades; VoiceOver reads the fixed order with one element per capability; danger is also a symbol, a word and a position.
+
+### Before push, and where push plugs in
+
+| Situation | What happens | How fast |
+|---|---|---|
+| App open | Event stream | At once |
+| App in the background or closed | Background app refresh fetches the summary; a local notification and the badge for a new request | When iOS chooses: often 15 minutes to hours, never if the app was force-quit |
+| Home or Lock Screen widget | Count, nearest expiry, "as of" time | About every 15 to 60 minutes |
+| Owner at the Mac | The Mac app is live while it runs, with a notification | At once |
+| Optional | The hub's `on_pending` hook sends a content-free nudge through an app the owner already has, with the link `cylinder-approver://pending` | As that app delivers |
+
+One thing to try, not to rely on: a background `URLSession` task that holds `GET /v1/summary?since=&wait=` open with `Cy-Valid-Until`, so iOS wakes the app when a request arrives. iOS delays such tasks when they are started from the background, so at best this gives one prompt wake-up after the app is left. It is a spike with a pass mark; if it fails it is removed.
+
+Live Activities are left out: one must be started in the foreground, lives 8 hours, and without push it is updated only when iOS runs the app.
+
+Push later: `ApproverCore` already has the registrar. When `GET /v1/info` reports `features.push` and the build has the push entitlement, the app registers its token with `PUT /v1/devices/self/push`. A notification service extension fetches and verifies the request and only then replaces the generic text. The hub sends to APNs with the team's key. No app screen changes.
+
+### Reaching the Mac over Tailscale
+
+- **Address**: one `https://<machine>.<tailnet>.ts.net:<port>` URL from the pairing link, later from the owner-signed roster. Tailscale Serve terminates TLS with a publicly trusted certificate and forwards to the hub on loopback, so the hub never listens on a network interface.
+- **App Transport Security**: satisfied with no exception. The iOS app refuses `http://`. The Mac app talks to `unix:<path>` or loopback.
+- **Local network permission**: not needed and not declared; the app does not discover anything.
+- **TLS is not the trust**: the certificate proves a name. What the owner decides on is box-signed, and who may approve is owner-signed.
+- **Tailscale off on the phone**: the name does not resolve and the device has no tailnet address → "Tailscale is off".
+- **Mac asleep, offline or off the tailnet**: the name resolves and the connection times out. The phone cannot tell these apart and says so. A Mac that is awake but off the tailnet is a real case (another VPN app running next to Tailscale). The Mac app therefore asks its own hub through the tailnet URL every few minutes; when loopback answers and the tailnet URL does not, it warns "your phone cannot reach this Mac" in the panel and on the menu bar item.
+- **Running another VPN next to Tailscale** is the owner's setup, not the apps'. The supported way to combine the two that both vendors document is to use the other provider's exit nodes inside Tailscale instead of its own app; the apps only report the state.
+- **A hosted relay later** removes the need for the Mac to be reachable: the kem key is registered at pairing for that, and `roster.hub.urls` moves the apps without pairing again.
+
+### The Mac app and the owner's other menu bar app
+
+The approver is a separate app. Reasons: it holds approval keys, so it must be a small, hardened, separately signed program with its own keychain group; the other app runs shell commands and many unrelated modules and is signed ad hoc; and this app belongs in a public repository for other cylinder users. No code is shared. What is taken over as a pattern: a `MenuBarExtra` with the window style, a tab-less single panel, notifying once per item, and a script that builds the bundle.
+
+## Design Decisions
+
+- **One package, thin apps.** Alternative: two apps with copied protocol code, or the Mac app first and a later extraction. A shared package is the only way the vectors gate both apps, and it lets six agents work in separate directories. The apps hold only entry points, platform glue and plists.
+- **The Mac app is a device with its own keys.** Alternative: ask `cy` to run its presence prompt. That path writes cylinder's state as the owner's user and stops working when the Mac becomes a separated box; the contract and the Mac separation design both choose device keys. Approve needs Touch ID for `word` as well.
+- **Key storage behind one interface with three backends, never a file.** Data protection keychain when the build has a keychain access group (a signed team build); a Keychain item that trusts only this build otherwise (ad hoc); software keys for tests and debug builds (a debug Mac build declares presence `none`, which the real `cy device pair` accepts only with `--allow-no-presence`). The backend is chosen at run time from the signature, so the same source serves all signing modes. The pinned owner key, the highest roster version and the hub address are stored in the same item as the key blobs.
+- **Presence: `biometryCurrentSet` by default.** Alternative: also allow the passcode or password. Biometry-only means a Mac with the lid closed cannot approve (the phone can), and a changed fingerprint means pairing again; in return the factor cannot be typed by a program. The passcode variant exists for a device with no biometry and is declared as such in the roster.
+- **Danger comes only from signed fields.** Alternative: the app classifies capability strings. The owner's policy already says what is `strong`, and cylinder computes severity; an app heuristic would drift and could be gamed by a capability name.
+- **An extra step by acknowledging each risk line, not by holding a button.** Holding is a motor habit and is hard with assistive input; ticking each line puts the eyes on the text that matters and works with VoiceOver and Switch Control unchanged. The alternative is kept as a mockup for the owner's choice.
+- **No approval outside the request screen.** A notification action or a swipe would be faster and is exactly the reflex to prevent.
+- **Lists are reports.** Activity and grants are labelled as reported by the hub. The model reserves the box-signed summary the contract reserves, unused.
+- **A pairing link is only a proposal.** Any program can open `cylinder-approver://pair`. A paired app ignores it until the owner unpairs; an unpaired app asks first. The Mac app starts "add an approver device" only from a click, and every app announces a new approver device.
+- **Not sandboxed on the Mac in this milestone.** The Mac app runs `cy device pair` and `cy device remove`, which a sandboxed app cannot do. In exchange nothing trust-relevant is read from files or preferences: cache files and settings are display-only input. When the owner key moves into the app, sandboxing is decided again.
+- **Room for the owner key.** `ApprovalKeys` has key roles, not key names, so an owner role can be added; the Mac app is already hardened and uses the data protection keychain in team mode; signing for `cy` would be a small local service of the app. None of it is built.
+- **XcodeGen, not a committed Xcode project.** A project file is hard for agents to edit and merge. `project.yml` is small, the generated project is ignored, and almost all code is in the package where the project is not involved.
+- **A Swift fake hub now, the real dev hub later.** The apps must not wait for `cy-hub`. The in-process fake stays for unit tests; the end-to-end task swaps the loopback fake for `cy-hub serve --dev`.
+
+## Risks / Trade-offs
+
+- [The phone hears about a request late, or not at all after a force-quit] → stated in the app; the Mac app is the live notifier; the nudge hook exists; push follows when a paid team is confirmed.
+- [The Mac is asleep or off the tailnet, so the phone sees nothing] → distinct screens; the Mac app's own tailnet check; requests stay pending on the box and can still be approved there.
+- [The owner ticks the lines without reading] → cannot be excluded. The step is short, different from the harmless path, and happens at most a few times a week.
+- [On an advisory box an approval is a convenience, not a guard] → labelled on the box and on each of its requests.
+- [Ad hoc Mac build: one Keychain prompt per update, and a same-user program can delete the key item] → nothing can be forged; the owner pairs again. Team mode removes both.
+- [Free personal team on iOS: the app stops after 7 days] → a reinstall keeps the keys; no push; stated in the install script's output.
+- [A team-signed binary carries the team's name] → builds are local; publishing binaries is a separate decision.
+- [The simulator runtime is not installed] → compile-only checks and package tests run without it; screenshot and UI tests need either the download or the phone.
+- [Server-sent events or long waits through Tailscale Serve may be buffered or cut] → first check of the end-to-end task; the summary long-poll is the fallback transport for live updates.
+- [XcodeGen may lag behind a new Xcode project format] → the scaffold task proves it first; the fallback is a minimal committed project with folder references.
+- [The contract changes] → it is frozen at 1.2 and only grows; models ignore unknown fields; the vectors gate the package.
+
+## Open Questions
+
+- Does the Tailscale iOS app offer a link the approver can open to switch the tailnet on? If not, the "Tailscale is off" screen keeps its text instruction.
+- Do notifications work from an ad hoc signed Mac app? Checked in the device task; the panel and the menu bar count do not depend on it.
+- Should the Mac app later offer a global shortcut to open the panel? Not needed for milestone 1.
