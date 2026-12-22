@@ -574,13 +574,12 @@ public struct Fixtures: Sendable {
             ("offer", .offer(link: link, expiresAt: later(9))),
             (
                 "claimed",
-                .claimed(name: "phone", platform: .ios, presence: .biometry, words: Self.words, replaces: nil)
+                .claimed(name: "phone", platform: .ios, presence: .biometry, replaces: nil)
             ),
             (
                 "claimed, replaces",
                 .claimed(
-                    name: "phone", platform: .ios, presence: .biometry, words: Self.words,
-                    replaces: "dv_90abcdef12345678")
+                    name: "phone", platform: .ios, presence: .biometry, replaces: "dv_90abcdef12345678")
             ), ("confirmed", .confirmed(deviceID: "dv_3f9c21aa07be4d10")), ("removing", .removing(name: "old phone")),
             ("removed", .removed(name: "old phone")), ("rejected", .rejected(reason: "declined")),
             ("expired", .expired), ("failed", .failed("cy ended with status 1")),

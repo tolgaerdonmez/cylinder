@@ -124,7 +124,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | State | What the owner sees |
 |---|---|
 | Not paired | Pairing start: scan or paste a link |
-| Pairing: key check | Six words, the owner key fingerprint, "confirm on your Mac"; countdown of the offer |
+| Pairing: key check | The device's six words, large, the owner key fingerprint, "confirm on your Mac only when they are exactly these"; countdown of the offer |
 | Pairing rejected, expired, fingerprint mismatch | What happened; keys deleted; start again |
 | Approved or denied here | Result, the signed decision's digest and time, link to the grant |
 | Sent, waiting for a remote box | "Sent, waiting for <box>" and when it last checked in |

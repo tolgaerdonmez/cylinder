@@ -290,7 +290,7 @@ Total: 11 to 15 hours of agent time, about 5 to 7 hours of wall time with up to 
 | Copy `Signing.example.xcconfig` to `Signing.local.xcconfig` and fill it in | once per team | knows the team id and picks a bundle prefix |
 | Unlock the iPhone and keep it connected during install; trust the developer profile on the phone (personal team only) | each install | none |
 | Allow notifications, the camera (QR code) and Face ID on first use | first start | none |
-| Pair each device: compare six words, confirm with Touch ID on the Mac | once per device and per team | the owner key on the Mac |
+| Pair each device: confirm with Touch ID on the Mac only the six words the device shows | once per device and per team | the owner key on the Mac |
 | Register the iPhone and the Mac in the team | team mode, once | Add devices: Account Holder, Admin, App Manager or Developer |
 | App IDs for the Mac app, the iOS app, the widget and the app group | team mode, once | Register App IDs: the same four roles (a Developer needs access to Certificates, Identifiers & Profiles) |
 | Development certificate and development profiles for the Mac and the iPhone (valid a year) | team mode | the same four roles |
@@ -338,7 +338,7 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Words match the vector | `ApprovalProtocolTests/VectorTests.testPairingWords` |
 | Owner rejects on the Mac; Fingerprint mismatch | `PairingFlowTests` |
 | Link opened while paired | `ApproverCoreTests/LaunchRouteTests.testPairLinkWhilePaired` |
-| Pair a phone; cy not found | `ApproverCoreTests/CyDeviceCommandTests` (a stub script as `cy`) |
+| Pair a phone; A cy that still reports the words; cy not found | `ApproverCoreTests/CyDeviceCommandTests` (a stub script as `cy`) |
 | New device | `ApproverCoreTests/RosterTests.testNewDeviceNotice` |
 | Revoked; The owner agrees; Unpair while offline | `PairingFlowTests` |
 | It was not the hub | `ApproverCoreTests/HostileHubTests` |

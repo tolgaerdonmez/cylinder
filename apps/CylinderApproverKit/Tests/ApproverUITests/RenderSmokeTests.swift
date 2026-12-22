@@ -423,6 +423,23 @@ import Testing
     }
 
     /// Each kind of key declares what it is. A debug build has keys without a lock, says so and can pair.
+    /// The words are on the device alone. Both sides say that wrong ones will come.
+    @Test func wordsToCompare() {
+        let session = FixtureSession.unpaired(.fresh, fixtures)
+        session.fixturePairing.phase = .keyCheck(
+            words: Fixtures.words, ownerFingerprint: fixtures.offer.ownerFingerprint, expiresAt: fixtures.offer.expiresAt)
+        let device = Screen(PairingView(session: session, reason: .fresh, deviceName: "phone")).spoken.joined(separator: "\n")
+        for word in Fixtures.words { #expect(device.contains(word)) }
+        #expect(device.contains("wrong on purpose") && device.contains("up to three times"))
+
+        for (name, phase) in fixtures.allDeviceAdminPhases where name.hasPrefix("claimed") {
+            let mac = Screen(AddDeviceView(admin: FixtureDeviceAdmin(fixtures, phase: phase)), width: 460).spoken
+                .joined(separator: "\n")
+            #expect(mac.contains("confirm only the words you see there"))
+            for word in Fixtures.words { #expect(!mac.contains(word)) }
+        }
+    }
+
     @Test func pairingDeclaresWhatTheKeysAre() {
         let old = fixtures.offer
         func session(_ make: (OfferModel) -> OfferModel) -> (FixtureSession, OfferModel) {

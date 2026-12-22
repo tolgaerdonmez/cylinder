@@ -70,11 +70,13 @@ final class CyDeviceCommand: DeviceAdminProviding {
                 phase = .offer(link: link, expiresAt: end.date)
             case "claimed":
                 guard let name = step.name, let platform = step.platform, let presence = step.presence,
-                    let words = step.words, words.count == 6
+                    // None from a `cy` that asks with several sets, the right ones from an older one.
+                    // They are dropped: the owner compares with the device and not with this Mac.
+                    let words = step.words, words.isEmpty || words.count == 6
                 else { return false }
                 phase = .claimed(
                     name: PlainLine.clean(name), platform: platform, presence: presence,
-                    words: words.map(PlainLine.clean), replaces: step.replaces)
+                    replaces: step.replaces)
             case "confirmed":
                 guard let id = step.deviceId else { return false }
                 phase = .confirmed(deviceID: id)

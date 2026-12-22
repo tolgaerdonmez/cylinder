@@ -73,7 +73,7 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 
 - [ ] 9.1 Create `ApproverMacApp` with the menu bar item (symbol, count, danger mark) and the panel (needs you, running now, today, request inside the panel); verify a debug build shows the fake hub's `two-pending` scene and approves with software keys
 - [ ] 9.2 Add the window with Activity, Grants, Devices and Settings; verify ending a grant and the report note against the fake hub
-- [ ] 9.3 Add the Devices pane: "Add an approver device" with QR code and six words from `cy device pair --json`, remove with `cy device remove`, the terminal command when `cy` is missing; verify with the stub `cy` of `CyDeviceCommandTests`
+- [ ] 9.3 Add the Devices pane: "Add an approver device" with QR code from `cy device pair --json` and the advice to compare on the device, remove with `cy device remove`, the terminal command when `cy` is missing; verify with the stub `cy` of `CyDeviceCommandTests`
 - [ ] 9.4 Add notifications, start at login, pairing by link with the confirmation sheet, and the tailnet self-check warning; verify the warning appears when the roster's tailnet URL is unreachable and loopback answers
 - [ ] 9.5 Write `Info.plist` and the entitlements (hardened runtime, no debugging or library exceptions, keychain group in team mode); verify `apps/scripts/check-bundle.sh` on an ad hoc release build
 - [ ] 9.6 Add the Mac section to `apps/README.md`; verify the documented ad hoc build and run work
@@ -105,7 +105,7 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 - [ ] 13.1 Point `VectorTests` at `crates/cylinder-approval/vectors/v1/` and delete the provisional vectors; verify `swift test` passes and fails when one vector is altered
 - [ ] 13.2 Run both apps against `cy-hub serve --dev` with `cy-hub dev box`; verify a request is approved from each app and the box applies the decision signed by CryptoKit
 - [ ] 13.3 Publish the dev hub with Tailscale Serve on a free port without replacing an entry; verify the event stream delivers within two seconds and a 300-second summary wait survives
-- [ ] 13.4 Pair through the real `cy device pair --json`; verify the six words agree on the Mac prompt, the Mac app and the phone
+- [ ] 13.4 Pair through the real `cy device pair --json`; verify that one of the sets in the Mac's prompts is the one on the phone, and that the Mac app shows none
 
 ## 14. Release signing (later, blocks nothing)
 

@@ -181,8 +181,15 @@ public struct PairingView<Scanner: View>: View {
     }
 
     @ViewBuilder private func keyCheck(_ words: [String], _ owner: String, _ expiresAt: Date) -> some View {
-        head("eye", "Compare these six words", "Your Mac shows six words too. Say yes there only if all of them are the same.")
+        head("eye", "The words of this device")
         SixWords(words: words)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Your Mac asks up to three times, each time with six words. Confirm only when they are exactly these.")
+                .fontWeight(.medium)
+            Text("Some of the Mac's words are wrong on purpose. Cancel those, and it asks again.")
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
         fact("Owner key", Fingerprint.grouped(owner))
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
@@ -283,7 +290,8 @@ extension PairingView where Scanner == EmptyView {
     }
 }
 
-/// The words of the key check, numbered, in two columns.
+/// The words of the key check, numbered, in two columns. Large: the owner reads them from here while he
+/// looks at another screen.
 struct SixWords: View {
     let words: [String]
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -295,7 +303,7 @@ struct SixWords: View {
             ForEach(Array(words.enumerated()), id: \.offset) { index, word in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: "\(index + 1)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                    Text(verbatim: word).font(.title3.weight(.semibold))
+                    Text(verbatim: word).font(.title.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.6)
                 }
                 .accessibilityElement(children: .combine)
             }
