@@ -16,8 +16,12 @@ final class AppModel {
     /// `nil`: the Info.plist was not filled in, or this build may hold no keys.
     static func make() -> AppModel? {
         guard let identity = AppIdentity(info: Bundle.main.infoDictionary),
-            let keyStore = try? KeyStores.forThisBuild(identity.keyStore)
+            let ownKeys = try? KeyStores.forThisBuild(identity.keyStore)
         else { return nil }
+        var keyStore = ownKeys
+        #if DEBUG
+        keyStore = DebugOptions.keyStore() ?? ownKeys
+        #endif
         return AppModel(identity, keyStore)
     }
 

@@ -2,6 +2,7 @@
 # Builds the iPhone app for a simulator, installs it and starts it: no Apple account, no iPhone.
 #
 #   apps/scripts/ios-simulator.sh                the app; pair it with the link of `hub`
+#   apps/scripts/ios-simulator.sh -faceid YES    the same with a pretended Face ID, to approve strong
 #   apps/scripts/ios-simulator.sh hub [option]…  the fake hub under an address the app accepts
 #
 # The app takes `https` addresses only, so `hub` puts a small TLS proxy before the fake hub, with a
@@ -17,6 +18,7 @@ SIMULATOR=${APPROVER_SIMULATOR:-booted}
 PORT=7728
 APP=$BUILD/DerivedData-simulator/Build/Products/Debug-iphonesimulator/ApproverIOS.app
 
+# app [argument of the app]…
 app() {
   local log=$BUILD/logs/ios-simulator.log id
   mkdir -p "$BUILD/logs"
@@ -32,7 +34,7 @@ app() {
   "$APPS/scripts/check-bundle.sh" --plist-only "$APP"
   id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")
   xcrun simctl install "$SIMULATOR" "$APP"
-  xcrun simctl launch --terminate-running-process "$SIMULATOR" "$id"
+  xcrun simctl launch --terminate-running-process "$SIMULATOR" "$id" "$@"
 }
 
 hub() {
@@ -50,7 +52,7 @@ hub() {
 }
 
 case ${1:-} in
-  '') app ;;
+  '' | -*) app "$@" ;;
   hub)
     shift
     hub "$@"
