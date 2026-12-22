@@ -6,7 +6,7 @@ import Synchronization
 struct StreamPace: Sendable {
     /// The hub pings every 20 seconds, so this long without a byte means that nobody is there.
     var silence: Duration = .seconds(50)
-    /// The pause before try number `n`, counted from 0 since the last event.
+    /// The pause before try number `n`, counted from 0 since a connection last held.
     var pause: @Sendable (_ n: Int) -> Duration = { .seconds(min(30, 1 << min($0, 5))) }
     /// The most a hub can ask us to wait.
     var longestPause: Duration = .seconds(300)
@@ -33,6 +33,8 @@ private final class EventFollower: Sendable {
         var seq: Int64?
         var failures = 0
         var wasConnected = false
+        /// Pings on this connection.
+        var pings = 0
         var lastByte = ContinuousClock.now
     }
 
@@ -74,6 +76,7 @@ private final class EventFollower: Sendable {
             let missedUnknown = state.withLock { state in
                 defer { state.wasConnected = true }
                 state.lastByte = .now
+                state.pings = 0
                 return state.wasConnected && state.seq == nil
             }
             yield(.connected)
@@ -104,7 +107,9 @@ private final class EventFollower: Sendable {
     private func handle(_ event: ServerSentEvent) {
         let id = event.id.flatMap { Int64($0) }
         let update: HubUpdate? = state.withLock { state in
-            state.failures = 0
+            // The hub pings as soon as it opens a stream. That alone does not show that it lasts.
+            if event.name == "ping" { state.pings += 1 }
+            if event.name != "ping" || state.pings > 1 { state.failures = 0 }
             switch event.name {
             case "change":
                 guard

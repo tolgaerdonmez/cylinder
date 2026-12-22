@@ -161,16 +161,17 @@ import Testing
         }
     }
 
-    /// The pause grows while nothing arrives and starts again after an event.
+    /// The pause grows until a connection holds. The ping every stream opens with is not enough.
     @Test func thePauseGrows() async {
         let pace = StreamPace(pause: { .microseconds($0 + 1) })
         let transport = ScriptedTransport(streams: [
-            .failed(.timedOut), .answer(.events([])), .failed(.timedOut), .answer(.events([Self.ping])),
+            .failed(.timedOut), .answer(.events([])), .answer(.events([Self.ping])),
+            .answer(.events([Self.ping, Self.ping])), .answer(.events([Self.change(2)])),
         ])
-        let pauses = await updates(transport, after: 1, count: 6, pace: pace).compactMap { update in
+        let pauses = await updates(transport, after: 1, count: 10, pace: pace).compactMap { update in
             if case .disconnected(_, let pause) = update { pause } else { nil }
         }
-        #expect(pauses == [.microseconds(1), .microseconds(2), .microseconds(3), .microseconds(1)])
+        #expect(pauses == [1, 2, 3, 1, 1].map { .microseconds($0) })
         #expect((0...7).map(StreamPace().pause) == [1, 2, 4, 8, 16, 30, 30, 30].map { .seconds($0) })
     }
 
