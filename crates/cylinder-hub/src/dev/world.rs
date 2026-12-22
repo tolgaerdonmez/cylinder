@@ -420,6 +420,9 @@ pub(super) fn subject(scenario: &Scenario, grant: &str) -> Subject {
         mode: "user".to_owned(),
         idle_ttl_ms: 24 * HOUR_MS,
         max_ttl_ms: scenario.max_ttl_h * HOUR_MS,
+        command: None,
+        scopes: None,
+        once_ttl_ms: None,
     }
 }
 

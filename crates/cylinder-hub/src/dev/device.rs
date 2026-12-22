@@ -342,6 +342,7 @@ impl DevDevice {
             decided_at: now(),
             constraints: max_ttl_ms.map(|ms| Constraints {
                 max_ttl_ms: Some(ms),
+                scope: None,
             }),
             note,
         };
