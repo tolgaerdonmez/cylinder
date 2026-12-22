@@ -283,6 +283,17 @@ The tests run a fake GitHub on 127.0.0.1 and need `git`, `openssl`, `ssh-keygen`
 `nix build` builds and tests the package with the pinned toolchain.
 Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/` (see [AGENTS.md](AGENTS.md)); the [guide](docs/guide.md#development) has the details.
 
+### Approver apps
+
+[`apps/`](apps/README.md) holds a Mac menu bar app and an iPhone app for approving requests. They are in development and not needed to use cylinder.
+
+```sh
+apps/scripts/test.sh               # needs Xcode 26 or newer; no Apple account
+apps/scripts/mac-build.sh adhoc
+```
+
+Who signs is set in a local file that git ignores: [apps/docs/signing.md](apps/docs/signing.md).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
