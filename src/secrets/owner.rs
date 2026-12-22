@@ -38,26 +38,21 @@ use super::{
 };
 use crate::presence::{Presence, SystemPresence};
 
-/// Writes `bytes` to `path` through a temporary file in the same directory and a rename.
+/// The mode of the files cylinder writes to a checkout, less the umask: they are committed and
+/// hold no plaintext, so others may read them but not write them.
+const CHECKOUT_MODE: u32 = 0o644;
+
+/// Writes the checkout file `path` atomically, creating its directory when needed.
 ///
 /// # Errors
 ///
 /// The directory or file cannot be written.
-pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let fail = |e: std::io::Error| Error::Failed(format!("{}: {e}", path.display()));
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir).map_err(fail)?;
-    let tmp = dir.join(format!(
-        ".{}.cy-tmp-{}",
-        path.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, bytes).map_err(fail)?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        fail(e)
-    })
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(fail)?;
+    }
+    crate::fsutil::write_atomic(path, bytes, CHECKOUT_MODE).map_err(fail)
 }
 
 /// What an owner operation needs besides the checkout.
@@ -314,11 +309,11 @@ impl Checkout {
 
     fn write_recipients(&self, recipients: &Recipients) -> Result<()> {
         recipients.validate()?;
-        write_atomic(
+        write_file(
             &self.path(RECIPIENTS_FILE),
             recipients.to_toml()?.as_bytes(),
         )?;
-        write_atomic(
+        write_file(
             &self.path(SOPS_CONFIG_FILE),
             recipients.sops_config().as_bytes(),
         )
@@ -871,8 +866,8 @@ impl Session<'_> {
             }
         }
         let (text, sig) = next.sign(&self.signing);
-        write_atomic(&self.checkout.path(MANIFEST_FILE), text.as_bytes())?;
-        write_atomic(&self.checkout.path(SIGNATURE_FILE), sig.as_bytes())?;
+        write_file(&self.checkout.path(MANIFEST_FILE), text.as_bytes())?;
+        write_file(&self.checkout.path(SIGNATURE_FILE), sig.as_bytes())?;
         self.report.written = self.written.iter().cloned().collect();
         self.report.signed = next.files.keys().cloned().collect();
         self.report.serial = Some(next.serial);
@@ -914,4 +909,25 @@ pub fn owner_key_init(tools: &Tools) -> Result<String> {
         .passphrase
         .read("New owner passphrase (signs secret manifests)", true)?;
     identity::create_owner_key(&tools.state_dir, &passphrase)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    #[test]
+    fn checkout_files_are_replaced_without_group_or_other_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".cylinder/secrets/agent.sops.json");
+        write_file(&path, b"one").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        write_file(&path, b"two").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode & !CHECKOUT_MODE, 0, "{mode:o}");
+        let entries = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(entries, 1, "no temporary file left");
+    }
 }

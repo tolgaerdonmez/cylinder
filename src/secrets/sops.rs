@@ -284,7 +284,7 @@ impl Sops {
             Some(plaintext.expose().as_bytes()),
             scrub,
         )?;
-        super::owner::write_atomic(path, &out)
+        super::owner::write_file(path, &out)
     }
 
     /// Sets `key` in the file at `path` to `value`, passed on stdin.
