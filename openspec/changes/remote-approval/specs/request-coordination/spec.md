@@ -67,12 +67,15 @@ An approved grant that is not issued within `[grants] approved_ttl` (default one
 - **WHEN** a grant was approved two hours ago and never resumed
 - **THEN** `cy grant resume` fails with `grant.expired` and the grant shows as `expired`
 
-### Requirement: A request that needs the owner is explained
-`cy grant … --what <text> --why <text>` SHALL store the requester's explanation with the grant, each part flattened to one line, and include it in the request and in the `grant.pending` audit record. In a terminal prompt it SHALL come last, quoted, as `requester says:`. A grant decided `word` or `strong` SHALL be refused with `grant.explanation_missing` and create nothing when either part is missing or blank; the error SHALL name both flags and say what a good explanation holds. A grant decided `auto` MAY carry an explanation and needs none. Text over the limit SHALL be refused, not cut.
+### Requirement: A request carries the agent's explanation
+`cy grant … --what <text> --why <text>` SHALL store both parts with the grant, each flattened to one line, and include them in the request and in the `grant.pending` audit record. Text over the limit SHALL be refused, not cut. In a terminal prompt the explanation SHALL come last, quoted, as `requester says:`.
 
 #### Scenario: An explained request
 - **WHEN** a `strong` grant is requested with `--what "Push the parser fix" --why "The release build fails"`
 - **THEN** the stored prompt has both and the terminal prompt ends with them, quoted
+
+### Requirement: A request that needs the owner must be explained
+A grant decided `word` or `strong` SHALL be refused with `grant.explanation_missing`, and nothing stored, when `--what` or `--why` is missing or blank. The error SHALL name both flags and say what a good explanation holds. A grant decided `auto` MAY carry an explanation and needs none.
 
 #### Scenario: A request without an explanation
 - **WHEN** a grant that is decided `word` is requested without `--why`
