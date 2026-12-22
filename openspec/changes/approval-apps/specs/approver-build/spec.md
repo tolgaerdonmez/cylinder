@@ -25,7 +25,14 @@ The team identifier, organisation name, bundle identifier prefix, device identif
 - **THEN** the script stops and names the example file to copy
 
 ### Requirement: Four signing modes from the same source
-The build SHALL support `adhoc` (Mac only, no Apple account), `personal` (a free personal team), `team` (development signing in a paid team, for the owner's own registered Mac and iPhone) and `release` (distribution signing in a paid team: Developer ID with notarization on the Mac, Ad Hoc distribution on iOS), chosen in the local file, with no source change between them. Nothing in `adhoc`, `personal` or `team` mode SHALL depend on a Developer ID certificate or on notarization. The running app SHALL choose its key storage from what its signature allows: the data protection keychain when the build has a keychain access group, otherwise a Keychain item that trusts only this build.
+The build SHALL support four modes chosen in the local file, with no source change between them: `adhoc` (Mac only, no Apple account), `personal` (a free personal team), `team` (development signing in a paid team, for the owner's own registered Mac and iPhone) and `release` (Developer ID with notarization on the Mac, Ad Hoc distribution on iOS). Only `release` SHALL depend on a Developer ID certificate or on notarization.
+
+#### Scenario: No Developer ID certificate
+- **WHEN** the paid team has no Developer ID certificate and the Mac app is built in `team` mode
+- **THEN** the build, the install and the pairing succeed
+
+### Requirement: Key storage follows the signature
+The running app SHALL choose its key storage from what its signature allows: the data protection keychain when the build has a keychain access group, otherwise a Keychain item that trusts only this build.
 
 #### Scenario: Ad hoc Mac build
 - **WHEN** the Mac app is built in `adhoc` mode and paired
@@ -35,20 +42,26 @@ The build SHALL support `adhoc` (Mac only, no Apple account), `personal` (a free
 - **WHEN** the Mac or iOS app is built in `team` mode and paired
 - **THEN** its keys are in the data protection keychain under the team's access group
 
-#### Scenario: No Developer ID certificate
-- **WHEN** the paid team has no Developer ID certificate and the Mac app is built in `team` mode
-- **THEN** the build, the install and the pairing succeed
-
 ### Requirement: Release builds are hardened
-A Mac build of the release configuration SHALL be signed with the hardened runtime in every signing mode and SHALL carry no entitlement that allows debugging, loading unsigned libraries or loader environment variables. The build script SHALL verify this after signing and fail otherwise. An iOS build that carries the debugging entitlement (development signing) SHALL be reported as such by the install script. The apps SHALL load no web content and SHALL read nothing that changes a decision screen or a pinned key from a file or a preferences domain.
+A Mac build of the release configuration SHALL be signed with the hardened runtime in every signing mode and SHALL carry no entitlement that allows debugging, loading unsigned libraries or loader environment variables. The build script SHALL verify this after signing and fail otherwise.
 
 #### Scenario: Debug entitlement present
 - **WHEN** a Mac build of the release configuration carries `get-task-allow`
 - **THEN** the build script fails and names the entitlement
 
+### Requirement: A debuggable iPhone build is named as such
+The install script SHALL report an iOS build that carries the debugging entitlement (development signing) and SHALL name `release` mode as the build to rely on.
+
 #### Scenario: Development-signed iPhone build
 - **WHEN** the iOS app is installed in `team` mode
-- **THEN** the install script says that this build can be debugged from the paired Mac and names `release` mode as the build to rely on
+- **THEN** the install script says that this build can be debugged from the paired Mac and names `release` mode
+
+### Requirement: Nothing writable decides what is shown
+The apps SHALL load no web content and SHALL read nothing that changes a decision screen or a pinned key from a file or a preferences domain.
+
+#### Scenario: Edited preferences
+- **WHEN** another program edits the app's preferences and cache files while it is not running
+- **THEN** the next request screen shows the same signed content and the same pinned owner key as before
 
 ### Requirement: Install on the Mac and the iPhone from the command line
 The scripts SHALL install the Mac app and install and start the iOS app on a paired iPhone, and SHALL stop with a message naming the step whenever the owner must act (unlock the phone, trust the developer, sign in to Xcode, allow a profile).

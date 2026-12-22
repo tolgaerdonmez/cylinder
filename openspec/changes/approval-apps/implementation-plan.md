@@ -55,7 +55,7 @@ All agent times are for AI coding agents. What needs the owner is listed separat
   - Permanent `SecKey` items with application tags - works only in the data protection keychain, so the ad hoc Mac build would need a second design.
   - A file in Application Support - a blob in a file is usable by any program of the same user.
 - **Choice**: the single item. Backends behind `KeyStore`: `DataProtectionBackend` (`kSecUseDataProtectionKeychain`, the team's access group), `BuildTrustedBackend` (file-based keychain, access list naming only this build), `SoftwareBackend` (in memory or a test keychain file; debug and tests). `BackendChoice` picks at run time: debug build → software; the process has a `keychain-access-groups` entitlement → data protection; otherwise → build-trusted.
-- **Rationale**: `approver-kit` "Trust state lives only in the Keychain"; `approver-build` "Four signing modes from the same source"; one item makes wipe and replace atomic.
+- **Rationale**: `approver-kit` "Trust state lives only in the Keychain"; `approver-build` "Four signing modes from the same source" and "Key storage follows the signature"; one item makes wipe and replace atomic.
 
 ### D7: Presence
 
@@ -401,6 +401,7 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Identity committed by mistake; No local file | `apps/scripts/check-identity.sh` self-test; `mac-build.sh team` without the file |
 | Ad hoc Mac build; Team build; No Developer ID certificate | Manual (step 12): `security` shows where the item is; the `team` build is made before any Developer ID certificate exists |
 | Debug entitlement present | `apps/scripts/check-bundle.sh` self-test on a debug build |
+| Edited preferences | `ApproverCoreTests/CacheTests.testEditedPreferencesAndCache` |
 | Development-signed iPhone build | `apps/scripts/ios-install.sh --dry-run` self-test on the message; Manual (step 12) |
 | iPhone locked | Manual (step 12) |
 | Notarization check | Manual in step 14, by `mac-build.sh release` itself |
