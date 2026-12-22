@@ -1,0 +1,23 @@
+// Copy this file to apps/Signing.local.xcconfig, which git ignores, and fill it in. Nothing in it
+// may be committed. Then run apps/scripts/gen.sh again.
+
+// adhoc     Mac only, no Apple account (the default without this file)
+// personal  a free personal team: the iPhone app stops after 7 days
+// team      development signing in a paid team, for your own registered Mac and iPhone
+// release   Developer ID and notarization on the Mac, Ad Hoc distribution on the iPhone
+APPROVER_SIGN_MODE = team
+
+// The ten characters of the team, from the membership page of the developer account.
+APPROVER_TEAM_ID =
+
+// A reverse domain that belongs to whoever signs. Another team needs another prefix.
+APPROVER_BUNDLE_PREFIX = com.example
+
+// The iPhone to install on, from `xcrun devicectl list devices`.
+APPROVER_DEVICE_ID =
+
+// release mode on the Mac: the name given to `xcrun notarytool store-credentials`.
+APPROVER_NOTARY_PROFILE =
+
+// YES builds the notification service extension and the push entitlement. Needs a paid team.
+APPROVER_PUSH = NO
