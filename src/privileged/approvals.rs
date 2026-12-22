@@ -4,6 +4,7 @@
 //! `cy-priv` never opens a connection to the hub and never waits for one. It signs what the
 //! unprivileged `cy` carries ([`super::carry`]) and checks everything that comes back.
 
+use cylinder_approval::sync::{SyncBody, SyncScope};
 use cylinder_approval::{PublicKey, Signed, accept_roster, b64_decode};
 use serde_json::{Value, json};
 
@@ -49,19 +50,18 @@ pub fn request(app: &App, parent: &Grant) -> CyResult<Report> {
     .hint("say in your result what you need and why; an orchestrator can request it"))
 }
 
-/// Whose view of the box the caller may carry to the hub.
+/// Whose view of the box the caller may carry to the hub: a job its own requests, orchestrators
+/// and the syncer everything.
 ///
 /// # Errors
 ///
-/// `priv.role` for a caller who is neither an orchestrator nor the syncer, `priv.lease` for a
-/// wrong lease, and `priv.job_sync` for a job: a hub answers with the decisions of the whole box.
+/// `priv.role` for a caller who is neither an orchestrator nor the syncer and names no job,
+/// `priv.lease` for a wrong lease, or a job that is over.
 pub fn scope(app: &App, caller: &Caller, op: &str, job: Option<(&str, &str)>) -> CyResult<Scope> {
     if let Some((parent, lease)) = job {
-        server::leased(app, parent, lease)?;
-        return Err(CyError::new(
-            "priv.job_sync",
-            "a job does not talk to the hub; the box fetches its answers",
-        ));
+        let grant = server::leased(app, parent, lease)?;
+        grant::live(&*app.journal()?, &grant, app.clock.now_ms())?;
+        return Ok(Scope::Job(grant.id));
     }
     if !app.config.privileged.is_syncer(caller.user.as_deref()) {
         server::orchestrator(app, caller, op)?;
@@ -78,21 +78,46 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<&WaitOn>, retry: bool) ->
     if !approval::enabled(app)? {
         return Ok(Value::Null);
     }
-    if retry {
+    // Only for those who speak for the whole box: the hub's absence is everyone's.
+    if retry && *scope == Scope::All {
         sync::retry_hub(app)?;
     }
     let out = approval::sync_out(app, scope, wait.map(|w| (w.request.as_str(), w.seconds)))?;
     serde_json::to_value(out).map_err(CyError::internal)
 }
 
-/// Takes the hub's answer to `sent`; without one the hub is left alone for a while.
+/// Takes the hub's answer to `sent`; without one the hub is left alone for a while. Whoever
+/// carried it can only have changed what is checked here, but a job's word about the hub is not
+/// taken for the whole box, and it hears only about its own grants.
 ///
 /// # Errors
 ///
 /// `sent` is not this box's, the answer is not one, or a database error.
-pub async fn sync_in(app: &App, sent: &Signed, answer: Option<&str>) -> CyResult<Report> {
+pub async fn sync_in(
+    app: &App,
+    scope: &Scope,
+    sent: &Signed,
+    answer: Option<&str>,
+) -> CyResult<Report> {
+    let hub_failed = || match scope {
+        Scope::All => sync::hub_failed(app),
+        Scope::Job(_) => Ok(()),
+    };
+    if matches!(scope, Scope::Job(_)) {
+        // Another body of this box would let a job say that the hub has records it never got.
+        let key = store::ensure_key(app)?.verifying_key();
+        let body = sent
+            .open::<SyncBody>(&PublicKey::Ed25519(key))
+            .map_err(refusal_error)?;
+        if body.scope != Some(SyncScope::Requests) {
+            return Err(CyError::new(
+                "approval.scope",
+                "a job can hand in only the answer to its own sync",
+            ));
+        }
+    }
     let Some(answer) = answer else {
-        sync::hub_failed(app)?;
+        hub_failed()?;
         return Ok(Report::ok(json!({ "reached": false }), ""));
     };
     let answer = b64_decode(answer).map_err(|_| {
@@ -103,10 +128,19 @@ pub async fn sync_in(app: &App, sent: &Signed, answer: Option<&str>) -> CyResult
         .as_ref()
         .is_err_and(|e| e.code == "approval.hub_answer")
     {
-        sync::hub_failed(app)?;
+        hub_failed()?;
+    }
+    let mut done = done?;
+    if let Scope::Job(job) = scope {
+        let journal = app.journal()?;
+        let own = |id: &String| {
+            grant::get(&journal, id).is_ok_and(|g| g.request.parent.as_ref() == Some(job))
+        };
+        done.approved.retain(own);
+        done.denied.retain(own);
     }
     Ok(Report::ok(
-        serde_json::to_value(done?).map_err(CyError::internal)?,
+        serde_json::to_value(done).map_err(CyError::internal)?,
         "",
     ))
 }

@@ -11,112 +11,132 @@ use crate::approval::carrier::{Carrier, Http, TOTAL, WAIT_EXTRA};
 use crate::approval::sync::sync_call;
 use crate::approval::{SyncOut, SyncReport};
 use crate::grant::wait::Syncer;
-use crate::output::{CyError, CyResult};
+use crate::output::{CyError, CyResult, errln};
 
-/// One sync, and a second one when the hub should hear what became of what it handed over.
-/// `None` when there was nothing to call for: approvals are off here, or the hub was away just
-/// now, nothing waits and `retry` is not set.
-///
-/// # Errors
-///
-/// What `cy-priv` refused. A hub that does not answer is not an error.
-pub async fn sync(
-    client: &Client,
-    wait: Option<(&str, u32)>,
-    retry: bool,
-) -> CyResult<Option<SyncReport>> {
-    let started = Instant::now();
-    let Some(mut report) = once(client, wait, retry, TOTAL).await? else {
-        return Ok(None);
-    };
-    if report.reached && report.has_news() {
-        let left = if wait.is_some() {
-            TOTAL
-        } else {
-            TOTAL.saturating_sub(started.elapsed())
-        };
-        if let Some(second) = once(client, None, false, left).await? {
-            report.merge(second);
-        }
-    }
-    Ok(Some(report))
+/// The way of an unprivileged `cy` to the hub and back.
+#[derive(Debug)]
+pub struct Carry<'a> {
+    client: &'a Client,
+    /// The grant this process runs under and its lease, for a job.
+    job: Option<(String, String)>,
 }
 
-async fn once(
-    client: &Client,
-    wait: Option<(&str, u32)>,
-    retry: bool,
-    left: Duration,
-) -> CyResult<Option<SyncReport>> {
-    let answer = client.report(&Op::SyncOut {
-        parent: None,
-        lease: None,
-        wait: wait.map(|(request, seconds)| WaitOn {
-            request: request.to_owned(),
-            seconds,
-        }),
-        retry,
-    })?;
-    let malformed =
-        |e: serde_json::Error| CyError::new("priv.bad_response", format!("cy-priv answered {e}"));
-    let Some(out): Option<SyncOut> = serde_json::from_value(answer.json).map_err(malformed)? else {
-        return Ok(None);
-    };
-    let within = if wait.is_some() {
-        Duration::from_secs(u64::from(out.wait_s)) + WAIT_EXTRA
-    } else {
-        left
-    };
-    let called = Http::new(&out.urls)
-        .call(sync_call(&out.signed, within)?)
-        .await;
-    let take = |answer: Option<&[u8]>| {
-        client.report(&Op::SyncIn {
-            parent: None,
-            lease: None,
-            sent: out.signed.clone(),
-            answer: answer.map(b64_encode),
-        })
-    };
-    let away = |why: String| {
-        Some(SyncReport {
-            hub_error: Some(why),
-            ..SyncReport::default()
-        })
-    };
-    match called {
-        Ok(answer) => match take(Some(&answer)) {
-            Ok(report) => serde_json::from_value(report.json)
+impl<'a> Carry<'a> {
+    /// For the job that runs under the grant `job`, which carries only its own requests, or for
+    /// a user who may speak for the box.
+    ///
+    /// # Errors
+    ///
+    /// `priv.no_lease` when the job's lease cannot be read.
+    pub fn new(client: &'a Client, job: Option<&str>) -> CyResult<Self> {
+        let job = job
+            .map(|grant| Ok::<_, CyError>((grant.to_owned(), client.lease(grant)?)))
+            .transpose()?;
+        Ok(Self { client, job })
+    }
+
+    /// One sync, and a second one when the hub should hear what became of what it handed over.
+    /// `None` when there was nothing to call for: approvals are off here, or the hub was away
+    /// just now, nothing waits and `retry` is not set.
+    ///
+    /// # Errors
+    ///
+    /// What `cy-priv` refused. A hub that does not answer is not an error.
+    pub async fn sync(
+        &self,
+        wait: Option<(&str, u32)>,
+        retry: bool,
+    ) -> CyResult<Option<SyncReport>> {
+        let started = Instant::now();
+        let Some(mut report) = self.once(wait, retry, TOTAL).await? else {
+            return Ok(None);
+        };
+        if report.reached && report.has_news() {
+            let left = if wait.is_some() {
+                TOTAL
+            } else {
+                TOTAL.saturating_sub(started.elapsed())
+            };
+            if let Some(second) = self.once(None, false, left).await? {
+                report.merge(second);
+            }
+        }
+        Ok(Some(report))
+    }
+
+    async fn once(
+        &self,
+        wait: Option<(&str, u32)>,
+        retry: bool,
+        left: Duration,
+    ) -> CyResult<Option<SyncReport>> {
+        let (parent, lease) = self.job.clone().unzip();
+        let answer = self.client.report(&Op::SyncOut {
+            parent: parent.clone(),
+            lease: lease.clone(),
+            wait: wait.map(|(request, seconds)| WaitOn {
+                request: request.to_owned(),
+                seconds,
+            }),
+            retry,
+        })?;
+        let malformed = |e: serde_json::Error| {
+            CyError::new("priv.bad_response", format!("cy-priv answered {e}"))
+        };
+        let out: Option<SyncOut> = serde_json::from_value(answer.json).map_err(malformed)?;
+        let Some(out) = out else {
+            return Ok(None);
+        };
+        let within = if wait.is_some() {
+            Duration::from_secs(u64::from(out.wait_s)) + WAIT_EXTRA
+        } else {
+            left
+        };
+        let called = Http::new(&out.urls)
+            .call(sync_call(&out.signed, within)?)
+            .await;
+        let taken = self.client.report(&Op::SyncIn {
+            parent,
+            lease,
+            sent: out.signed,
+            answer: called.as_ref().ok().map(|a| b64_encode(a)),
+        });
+        let away = |why: String| {
+            Some(SyncReport {
+                hub_error: Some(why),
+                ..SyncReport::default()
+            })
+        };
+        match (called, taken) {
+            (Err(e), Ok(_)) => Ok(away(e.to_string())),
+            (Ok(_), Err(e)) if e.code == "approval.hub_answer" => Ok(away(e.message)),
+            (Ok(_), Ok(report)) => serde_json::from_value(report.json)
                 .map(Some)
                 .map_err(malformed),
-            Err(e) if e.code == "approval.hub_answer" => Ok(away(e.message)),
-            Err(e) => Err(e),
-        },
-        Err(e) => {
-            take(None)?;
-            Ok(away(e.to_string()))
+            (_, Err(e)) => Err(e),
+        }
+    }
+
+    /// The sync after another command; it never fails that command.
+    pub async fn after(&self) {
+        match self.sync(None, false).await {
+            Ok(report) => {
+                for request in report.iter().flat_map(|r| &r.undelivered) {
+                    errln(&format!("cy: the hub did not take request {request}"));
+                }
+            }
+            Err(e) => errln(&format!("cy: approvals did not sync: {}", e.message)),
         }
     }
 }
 
-/// The sync after another command; it never fails that command.
-pub async fn after(client: &Client) {
-    if let Err(e) = sync(client, None, false).await {
-        crate::output::errln(&format!("cy: approvals did not sync: {}", e.message));
-    }
-}
-
-/// The [`Syncer`] of a waiting `cy` on a `cy-priv` box. A job's `cy` has none: the box itself
-/// fetches its answer.
-#[derive(Debug)]
-pub struct ClientSync<'a>(pub &'a Client);
-
-impl Syncer for ClientSync<'_> {
+impl Syncer for Carry<'_> {
     fn sync(&self, wait_on: Option<(&str, u32)>) -> CyResult<bool> {
+        // Without a request there is nothing the hub could answer.
         if wait_on.is_none() {
             return Ok(false);
         }
-        crate::approval::sync::on_a_thread(sync(self.0, wait_on, false))
+        crate::approval::sync::on_a_thread(self.sync(wait_on, false))
             .map(|report| report.is_some_and(|r| r.reached))
     }
 }

@@ -117,7 +117,7 @@ pub enum Op {
         #[serde(default)]
         note: Option<String>,
     },
-    /// Build a signed sync body for the hub (orchestrator or syncer).
+    /// Build a signed sync body for the hub (orchestrator, syncer, or a job for its own requests).
     SyncOut {
         /// The grant the job runs under.
         #[serde(default)]
@@ -132,7 +132,7 @@ pub enum Op {
         #[serde(default)]
         retry: bool,
     },
-    /// Take what the hub answered (orchestrator or syncer).
+    /// Take what the hub answered (orchestrator, syncer, or the job that carried the call).
     SyncIn {
         /// The grant the job runs under.
         #[serde(default)]

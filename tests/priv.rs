@@ -10,6 +10,8 @@ mod support;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
+use cylinder::privileged::signed::{self, Action};
+use cylinder_approval::{BoxKind, Hub, Roster, RosterBox, Signed};
 use priv_support::{BoxSetup, PrivBox, enabled, show, uid};
 use serde_json::{Value, json};
 
@@ -740,6 +742,8 @@ fn the_worker_is_refused_orchestrator_operations() {
         json!({ "op": "resume", "grant": g }),
         json!({ "op": "approve", "grant": g, "quote": "yes ABCDEF" }),
         json!({ "op": "end", "grant": g }),
+        json!({ "op": "wait-state", "grant": g }),
+        json!({ "op": "sync-out" }),
     ] {
         let (code, v) = b.call(&request);
         assert_eq!(
@@ -784,4 +788,447 @@ fn doctor_reports_the_job_split() {
         "{}",
         show(&out)
     );
+}
+
+// Approvals
+
+const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]\n";
+
+/// A pending `strong` grant, asked for by an orchestrator.
+fn pending(b: &PrivBox) -> String {
+    let (code, v) = b.call(&json!({
+        "op": "grant", "subject": "w1", "profile": "deployer",
+        "what": "Deploy the fix", "why": "The site is down",
+    }));
+    assert_eq!(code, 3, "{v}");
+    v["data"]["grant"].as_str().unwrap().to_owned()
+}
+
+fn refused(b: &PrivBox, request: &Value, code: &str) {
+    let (exit, v) = b.call(request);
+    assert_eq!(
+        (exit, v["error"]["code"].as_str()),
+        (1, Some(code)),
+        "{request}: {v}"
+    );
+}
+
+/// A box with approvals on under a test owner key, without a hub.
+fn approving(env: &support::Env) -> (PrivBox, ed25519_dalek::SigningKey) {
+    let owner = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let hex = cylinder::fsutil::hex(owner.verifying_key().as_bytes());
+    let b = PrivBox::new(
+        "devbox",
+        &BoxSetup {
+            owner_key: Some(&hex),
+            extra: DEPLOYER,
+            ..setup(&env.fake.url)
+        },
+    );
+    b.store_app(77, "ada-devbox", support::CLIENT_ID, support::private_pem());
+    let (code, v) = approvals(&b, &owner, None);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["separation"], "cylinder-user");
+    assert!(v["data"]["roster_version"].is_null(), "{v}");
+    let roster = roster(&owner, &v["data"]["key"], 1);
+    let (code, v) = approvals(&b, &owner, Some(roster));
+    assert_eq!((code, &v["data"]["roster_version"]), (0, &json!(1)), "{v}");
+    (b, owner)
+}
+
+/// Sends the owner-signed action `approvals`.
+fn approvals(
+    b: &PrivBox,
+    owner: &ed25519_dalek::SigningKey,
+    roster: Option<Signed>,
+) -> (i32, Value) {
+    let now = jiff::Timestamp::now().as_millisecond();
+    let op = signed::sign(owner, "devbox", now, Action::Approvals { roster }).unwrap();
+    b.call_raw(&mut b.priv_cmd(), &priv_support::request(&op))
+}
+
+fn roster(owner: &ed25519_dalek::SigningKey, box_key: &Value, version: u64) -> Signed {
+    let roster = Roster {
+        v: 1,
+        version,
+        issued_at: 1,
+        owner_key: cylinder_approval::Signer::public_key(owner),
+        hub: Hub {
+            urls: vec!["http://127.0.0.1:9".to_owned()],
+        },
+        boxes: vec![RosterBox {
+            name: "devbox".to_owned(),
+            key: serde_json::from_value(box_key.clone()).unwrap(),
+            kind: BoxKind::Linux,
+            enforced: true,
+        }],
+        devices: Vec::new(),
+    };
+    Signed::seal(&roster, owner).unwrap().signed().clone()
+}
+
+/// The body in a signed object.
+fn opened(signed: &Value) -> Value {
+    let bytes = cylinder_approval::b64_decode(signed["body_b64"].as_str().unwrap()).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn a_roster_from_another_key_is_refused() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, owner) = approving(&env);
+    let stranger = ed25519_dalek::SigningKey::from_bytes(&[8; 32]);
+    let held = std::fs::read(b.state().join("roster.json")).unwrap();
+    assert_eq!(mode(&b.state().join("approval.key")), 0o600);
+    assert_eq!(mode(&b.state().join("roster.json")), 0o600);
+    let (_, v) = approvals(&b, &owner, None);
+    let key = v["data"]["key"].clone();
+    // The request itself is a stranger's.
+    let (code, v) = approvals(&b, &stranger, Some(roster(&stranger, &key, 2)));
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("priv.signature")),
+        "{v}"
+    );
+    // The owner's request with a stranger's roster in it.
+    let (code, v) = approvals(&b, &owner, Some(roster(&stranger, &key, 2)));
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("approval.refused")),
+        "{v}"
+    );
+    // A roster that lists another key for this box.
+    let other = json!(cylinder_approval::Signer::public_key(&stranger));
+    let (code, v) = approvals(&b, &owner, Some(roster(&owner, &other, 2)));
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("approval.box")),
+        "{v}"
+    );
+    assert_eq!(std::fs::read(b.state().join("roster.json")).unwrap(), held);
+    // The same one again is fine, a newer one is taken, and none goes back.
+    let next = roster(&owner, &key, 2);
+    for _ in 0..2 {
+        let (code, v) = approvals(&b, &owner, Some(next.clone()));
+        assert_eq!((code, &v["data"]["roster_version"]), (0, &json!(2)), "{v}");
+    }
+    let (code, v) = approvals(&b, &owner, Some(roster(&owner, &key, 1)));
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("approval.refused")),
+        "{v}"
+    );
+}
+
+#[test]
+fn a_request_records_what_the_box_observed() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    b.write_passwd(&[("orch", uid())]);
+    pending(&b);
+    let (code, v) = b.call(&json!({ "op": "sync-out" }));
+    assert_eq!(code, 0, "{v}");
+    let body = opened(&v["data"]["signed"]);
+    let request = opened(&body["requests"][0]);
+    assert_eq!(
+        request["requester"]["observed"],
+        json!({ "uid": uid(), "user": "orch", "via": "orchestrator" })
+    );
+    assert!(body.get("scope").is_none(), "{body}");
+    assert_ne!(body["audit"]["records"], json!([]));
+}
+
+#[test]
+fn a_job_asks_only_with_its_own_lease() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let (g1, g2) = (grant(&b, "w1"), grant(&b, "w2"));
+    let l1 = lease(&b, &g1);
+    b.become_worker();
+    let ask = |parent: &str| {
+        json!({
+            "op": "request", "parent": parent, "lease": l1, "profile": "github-reader",
+            "repos": ["acme/lib"], "what": "Read the parser", "why": "The bug is there",
+        })
+    };
+    refused(&b, &ask(&g2), "priv.lease");
+    // What a job may ask for is not settled yet, so its own lease gets a clear no.
+    refused(&b, &ask(&g1), "grant.request.unavailable");
+    let mut cmd = b.cy();
+    cmd.env("CYLINDER_GRANT", &g1).args([
+        "--json",
+        "grant",
+        "x",
+        "--profile",
+        "github-reader",
+        "--repo",
+        "acme/lib",
+    ]);
+    let out = cmd.output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        v["error"]["code"],
+        "grant.request.unavailable",
+        "{}",
+        show(&out)
+    );
+    let (_, v) = b.call(&json!({ "op": "end", "grant": g1, "lease": l1 }));
+    assert_eq!(v["data"]["state"], "ended", "{v}");
+    refused(&b, &ask(&g1), "grant.inactive");
+}
+
+#[test]
+fn a_worker_cannot_approve_or_deny() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let parent = grant(&b, "w1");
+    let child = pending(&b);
+    b.adopt(&parent, &child);
+    b.become_worker();
+    for request in [
+        json!({ "op": "approve", "grant": child, "quote": "yes ABCDEF" }),
+        json!({ "op": "deny", "grant": child }),
+        json!({ "op": "deny", "grant": child, "note": "no" }),
+    ] {
+        refused(&b, &request, "priv.role");
+    }
+    // A lease does not help: the operations do not take one.
+    let (code, v) = b.call(&json!({
+        "op": "deny", "grant": child, "parent": parent, "lease": b.lease(&parent),
+    }));
+    assert_eq!((code, &v["error"]["code"]), (2, &json!("priv.bad_request")));
+    let out = b
+        .cy()
+        .env("CYLINDER_GRANT", &parent)
+        .args(["deny", &child])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("priv.role"),
+        "{}",
+        show(&out)
+    );
+}
+
+#[test]
+fn a_job_sees_and_withdraws_only_what_it_asked_for() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let (mine, other) = (grant(&b, "w1"), grant(&b, "w2"));
+    let (child, foreign, orphan) = (pending(&b), pending(&b), pending(&b));
+    b.adopt(&mine, &child);
+    b.adopt(&other, &foreign);
+    b.become_worker();
+    let lease = b.lease(&mine);
+    for op in ["show", "wait-state", "end"] {
+        for id in [&foreign, &orphan, &other, &"g_0123456789abcdef".to_owned()] {
+            let ask = json!({ "op": op, "grant": id, "parent": mine, "lease": lease });
+            refused(&b, &ask, "priv.lease");
+        }
+        // Naming the other job does not help without its lease.
+        let ask = json!({ "op": op, "grant": foreign, "parent": other, "lease": lease });
+        refused(&b, &ask, "priv.lease");
+    }
+    let (code, v) =
+        b.call(&json!({ "op": "wait-state", "grant": child, "parent": mine, "lease": lease }));
+    assert_eq!((code, &v["data"]["state"]), (3, &json!("pending")), "{v}");
+    // Through `cy`, inside the job.
+    let cy = |args: &[&str]| {
+        let out = b
+            .cy()
+            .env("CYLINDER_GRANT", &mine)
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.code(), v)
+    };
+    let (code, v) = cy(&["grant", "show", &mine]);
+    assert_eq!((code, &v["state"]), (Some(0), &json!("active")), "{v}");
+    let (code, v) = cy(&["grant", "wait", &child, "--timeout", "1s"]);
+    assert_eq!((code, &v["state"]), (Some(3), &json!("pending")), "{v}");
+    let (code, v) = cy(&["grant", "end", &child]);
+    assert_eq!((code, &v["ended"]), (Some(0), &json!(true)), "{v}");
+    let (code, v) = cy(&["grant", "wait", &child]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (Some(1), &json!("grant.withdrawn")),
+        "{v}"
+    );
+    let (_, v) = cy(&["grant", "end", &foreign]);
+    assert_eq!(v["error"]["code"], "priv.lease", "{v}");
+}
+
+#[test]
+fn a_job_gets_a_scoped_sync_body() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let (mine, other) = (grant(&b, "w1"), grant(&b, "w2"));
+    let (child, foreign) = (pending(&b), pending(&b));
+    b.adopt(&mine, &child);
+    b.adopt(&other, &foreign);
+    let (_, all) = b.call(&json!({ "op": "sync-out" }));
+    let requests = opened(&all["data"]["signed"])["requests"].clone();
+    assert_eq!(requests.as_array().unwrap().len(), 2);
+    let id_of = |grant: &str| {
+        requests
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(opened)
+            .find(|r| r["subject"]["grant"] == grant)
+            .unwrap()["id"]
+            .clone()
+    };
+    b.become_worker();
+    let lease = b.lease(&mine);
+    let ask = |more: Value| {
+        let mut op = json!({ "op": "sync-out", "parent": mine, "lease": lease });
+        op.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        op
+    };
+    // With and without a wait, the body the box signs says that a job carries it.
+    for more in [
+        json!({}),
+        json!({ "wait": { "request": id_of(&child), "seconds": 5 } }),
+    ] {
+        let (code, v) = b.call(&ask(more));
+        assert_eq!(code, 0, "{v}");
+        let body = opened(&v["data"]["signed"]);
+        assert_eq!(body["scope"], "requests");
+        assert_eq!(body["requests"].as_array().unwrap().len(), 1, "{body}");
+        assert_eq!(
+            opened(&body["requests"][0])["subject"]["grant"],
+            child.as_str()
+        );
+        for empty in ["grants", "commands", "resolutions"] {
+            assert_eq!(body[empty], json!([]), "{empty}");
+        }
+        assert_eq!(body["audit"]["records"], json!([]));
+        assert!(!body.to_string().contains(&foreign));
+    }
+    refused(
+        &b,
+        &ask(json!({ "wait": { "request": id_of(&foreign), "seconds": 5 } })),
+        "approval.scope",
+    );
+    refused(
+        &b,
+        &json!({ "op": "sync-out", "parent": other, "lease": lease }),
+        "priv.lease",
+    );
+    // A job cannot hand in the answer to a body that spoke for the whole box.
+    refused(
+        &b,
+        &json!({
+            "op": "sync-in", "parent": mine, "lease": lease,
+            "sent": all["data"]["signed"], "answer": "e30",
+        }),
+        "approval.scope",
+    );
+    refused(
+        &b,
+        &json!({ "op": "sync-in", "sent": all["data"]["signed"], "answer": "e30" }),
+        "priv.role",
+    );
+}
+
+#[test]
+fn the_syncer_only_syncs() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let g = pending(&b);
+    b.write_passwd(&[("cysync", uid())]);
+    b.set_priv("syncer = \"cysync\"");
+    let (code, v) = b.call(&json!({ "op": "sync-out", "retry": true }));
+    assert_eq!(code, 0, "{v}");
+    let sent = v["data"]["signed"].clone();
+    assert_eq!(opened(&sent)["requests"].as_array().unwrap().len(), 1);
+    let (code, v) = b.call(&json!({ "op": "sync-in", "sent": sent }));
+    assert_eq!((code, &v["data"]["reached"]), (0, &json!(false)), "{v}");
+    for request in [
+        json!({ "op": "grant", "subject": "w2", "repos": ["acme/app"] }),
+        json!({ "op": "list" }),
+        json!({ "op": "show", "grant": g }),
+        json!({ "op": "approve", "grant": g, "quote": "yes ABCDEF" }),
+        json!({ "op": "approve", "grant": g }),
+        json!({ "op": "deny", "grant": g }),
+        json!({ "op": "end", "grant": g }),
+        json!({ "op": "wait-state", "grant": g }),
+        json!({ "op": "gc" }),
+        json!({ "op": "doctor", "offline": true }),
+        json!({ "op": "identity" }),
+        json!({ "op": "status" }),
+    ] {
+        refused(&b, &request, "priv.role");
+    }
+}
+
+#[test]
+fn a_box_without_a_roster_has_nothing_to_sync() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let (code, v) = b.call(&json!({ "op": "sync-out" }));
+    assert_eq!((code, &v["data"]), (0, &Value::Null), "{v}");
+    let (code, v, _) = b.json(&["approvals", "sync"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (Some(1), &json!("approval.off"))
+    );
+}
+
+#[test]
+fn an_orchestrator_denies_and_waits() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let g = pending(&b);
+    let started = std::time::Instant::now();
+    let (code, v, out) = b.json(&["grant", "wait", &g, "--timeout", "1s"]);
+    assert_eq!(
+        (code, &v["state"]),
+        (Some(3), &json!("pending")),
+        "{}",
+        show(&out)
+    );
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    let (code, v, out) = b.json(&["deny", &g, "--note", "not\u{202e} today"]);
+    assert_eq!(
+        (code, &v["state"]),
+        (Some(0), &json!("denied")),
+        "{}",
+        show(&out)
+    );
+    let (code, v, out) = b.json(&["grant", "wait", &g]);
+    assert_eq!(code, Some(4), "{}", show(&out));
+    assert_eq!(v["note"], "not  today");
 }

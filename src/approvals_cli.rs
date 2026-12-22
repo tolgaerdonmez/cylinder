@@ -13,7 +13,7 @@ use crate::approval::owner::{self, InitOptions, LocalOwner};
 use crate::approval::{SyncReport, enable, store, sync};
 use crate::host::Host;
 use crate::output::{CyError, CyResult, Outcome, Report};
-use crate::privileged::carry;
+use crate::privileged::carry::Carry;
 use crate::privileged::client::Client;
 
 /// How many calls one `cy approvals sync` makes to hand over a long audit log.
@@ -269,7 +269,8 @@ async fn sync_now(app: &App) -> CyResult<Report> {
 ///
 /// What `cy-priv` refused, or approvals are off.
 pub async fn sync_through(client: &Client) -> CyResult<Report> {
-    let mut total = carry::sync(client, None, true).await?.ok_or_else(|| {
+    let carry = Carry::new(client, None)?;
+    let mut total = carry.sync(None, true).await?.ok_or_else(|| {
         CyError::new("approval.off", "this box has no roster")
             .hint("turn remote approvals on with `cy approvals enable-box` on the owner's machine")
     })?;
@@ -277,7 +278,7 @@ pub async fn sync_through(client: &Client) -> CyResult<Report> {
         if !total.reached || !total.more {
             break;
         }
-        match carry::sync(client, None, true).await? {
+        match carry.sync(None, true).await? {
             Some(next) => total.merge(next),
             None => break,
         }

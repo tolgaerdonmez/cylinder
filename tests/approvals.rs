@@ -777,6 +777,7 @@ async fn a_request_the_hub_refuses_is_kept_and_shown() {
         w.hub.with(|s| {
             s.ack = Some(Acked::default());
             s.refused = vec![RefusedRequest {
+                grant: None,
                 request: Some(request.id.clone()),
                 code: code.to_owned(),
                 message: "no".to_owned(),

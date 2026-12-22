@@ -25,7 +25,7 @@ use crate::host::Host;
 use crate::k8s;
 use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
 use crate::plugins;
-use crate::privileged::{self, request::Op};
+use crate::privileged::{self, carry::Carry, request::Op};
 use crate::redact;
 use crate::secret_cli;
 
@@ -755,8 +755,8 @@ async fn client_grants(
         Op::End { .. } => report.json["ended"] == true,
         _ => report.json["request"].is_string(),
     };
-    if news && job.is_none() {
-        privileged::carry::after(client).await;
+    if news {
+        Carry::new(client, job)?.after().await;
     }
     Ok(report)
 }
@@ -768,7 +768,7 @@ async fn client_wait(
     id: &str,
     timeout: i64,
 ) -> CyResult<Report> {
-    use grant::wait::{Look, NoSync, Syncer, wait_with};
+    use grant::wait::{Look, wait_with};
     let (parent, lease) = client.proof(job, id)?;
     let op = match (parent, lease) {
         // Its own grant was decided before the job started.
@@ -793,11 +793,10 @@ async fn client_wait(
             _ => Look::Decided(report),
         })
     };
-    let hub = privileged::carry::ClientSync(client);
-    let syncer: &dyn Syncer = if job.is_some() { &NoSync } else { &hub };
-    let report = wait_with(look, timeout, syncer).await?;
-    if job.is_none() && report.json["request"].is_string() && report.json["state"] != "pending" {
-        privileged::carry::after(client).await;
+    let hub = Carry::new(client, job)?;
+    let report = wait_with(look, timeout, &hub).await?;
+    if report.json["request"].is_string() && report.json["state"] != "pending" {
+        hub.after().await;
     }
     Ok(report)
 }

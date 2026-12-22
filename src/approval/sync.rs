@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use cylinder_approval::sync::{
     Audit, AuditRecord, CommandResult, CommandState, MAX_WAIT_SECONDS, RefusedRequest, Resolution,
-    SyncAnswer, SyncBody, Wait,
+    SyncAnswer, SyncBody, SyncScope, Wait,
 };
 use cylinder_approval::{JsonText, PublicKey, Refusal, Signed, Verb, Verified};
 use cylinder_core::{Cause, Journal, Tx};
@@ -434,6 +434,8 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<(&str, u32)>) -> CyResult
         audit: found.audit,
         commands: found.commands,
         wait,
+        // A job carries the answer, and may not learn what anyone else asked for.
+        scope: matches!(scope, Scope::Job(_)).then_some(SyncScope::Requests),
     };
     let signed = Signed::seal(&body, &me.key).map_err(refusal_error)?;
     Ok(Some(SyncOut {

@@ -306,8 +306,8 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             answer,
         } => {
             let job = parent.as_deref().zip(lease.as_deref());
-            approvals::scope(app, caller, name, job)?;
-            approvals::sync_in(app, &sent, answer.as_deref())
+            let scope = approvals::scope(app, caller, name, job)?;
+            approvals::sync_in(app, &scope, &sent, answer.as_deref())
                 .await
                 .map(Reply::Report)
         }
