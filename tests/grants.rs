@@ -633,6 +633,39 @@ fn an_unexplained_request_is_refused() {
 }
 
 #[test]
+fn unseen_characters_never_reach_a_stored_request() {
+    let env = Env::new();
+    let ask = |what: &str, why: &str, harness: &str| {
+        let mut args = vec!["grant"];
+        args.extend(WIDE);
+        args.extend(["--what", what, "--why", why, "--harness", harness]);
+        let (code, v, _) = env.json(&args);
+        (code, v)
+    };
+    // Characters that change the writing direction are dropped, and only then is it measured.
+    let long = format!("\u{202e}{}\u{2069}", "é".repeat(160));
+    let (code, v) = ask(&long, "It\u{202e} fails\u{061c}\u{200f}", "claude");
+    assert_eq!(code, Some(3), "{v}");
+    assert_eq!(v["explanation"]["what"], "é".repeat(160));
+    assert_eq!(v["explanation"]["why"], "It fails");
+    assert_eq!(v["prompt"]["explanation"], v["explanation"]);
+    // Text nobody can see is no explanation.
+    for blank in ["\u{200b}", "\u{200b} \u{feff}\u{2060}", "\u{202e}"] {
+        let (code, e) = ask("Fix it", blank, "claude");
+        assert_eq!(code, Some(2), "{e}");
+        assert_eq!(e["error"]["code"], "grant.explanation_missing");
+    }
+    // The harness is a plain name.
+    let (code, e) = ask("Fix it", "It fails", "clau\u{202e}de");
+    assert_eq!(code, Some(2), "{e}");
+    assert_eq!(e["error"]["code"], "grant.bad_harness");
+    // The owner's note goes through the same cleaning.
+    let (code, denied, _) = env.json(&["deny", &id(&v), "--note", "not\u{202e} today"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(denied["note"], "not today");
+}
+
+#[test]
 fn an_auto_grant_needs_no_explanation() {
     let env = Env::new();
     let v = env.grant(&["w1", "--repo", "acme/app"], 0);
