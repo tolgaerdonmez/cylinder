@@ -13,7 +13,7 @@ use cylinder_approval::sync::{
     SyncBody, Wait,
 };
 use cylinder_approval::{JsonText, PublicKey, Refusal, Signed, Verb, Verified};
-use cylinder_core::Journal;
+use cylinder_core::{Cause, Journal, Tx};
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -79,6 +79,8 @@ pub struct SyncReport {
     pub refused: Vec<String>,
     /// Commands that were handled.
     pub commands: usize,
+    /// Requests the hub did not take, with why. They stay open at this box.
+    pub undelivered: Vec<String>,
     /// Audit records the hub has now taken.
     pub records: usize,
     /// Whether there is more to hand over.
@@ -100,6 +102,7 @@ impl SyncReport {
         self.approved.extend(other.approved);
         self.denied.extend(other.denied);
         self.refused.extend(other.refused);
+        self.undelivered.extend(other.undelivered);
         self.commands += other.commands;
         self.records += other.records;
         self.more = other.more;
@@ -285,9 +288,10 @@ fn hand_over(
         conn,
         &format!(
             "WHERE ((r.sent = 0 AND r.created_at > ?2) OR r.state = 'pending') AND {IN_SCOPE}
+             AND (r.hub_refusal IS NULL OR r.retry_at <= ?3)
              ORDER BY r.sent, r.state = 'pending' DESC, r.created_at LIMIT {MAX_ITEMS}"
         ),
-        &[&job, &(now - HISTORY)],
+        &[&job, &(now - HISTORY), &now],
     )?;
     // The hub must know a request before it hears how it ended.
     let offered: BTreeSet<&str> = new.iter().map(|r| r.id.as_str()).collect();
@@ -515,6 +519,53 @@ fn take_roster(
     Ok(None)
 }
 
+/// Remembers that the hub did not take a request: it is offered again only when the hub is full
+/// for now, and after the time the hub asked for. Anything else is final and goes into the audit
+/// log once, so that the owner sees it. The request stays open at this box either way.
+fn not_taken(
+    tx: &Tx<'_>,
+    refused: &RefusedRequest,
+    now: i64,
+    report: &mut SyncReport,
+) -> cylinder_core::Result<()> {
+    let text = |s: &str| request::clean(s).chars().take(200).collect::<String>();
+    let why = format!("{} ({})", text(&refused.message), text(&refused.code));
+    let retry_at = (refused.code == "rate_limited").then(|| {
+        now + refused
+            .retry_after_ms
+            .unwrap_or(MINUTE)
+            .clamp(1000, 60 * MINUTE)
+    });
+    let Some(id) = &refused.request else {
+        return Ok(());
+    };
+    let changed = tx.conn().execute(
+        "UPDATE approval_requests SET hub_refusal = ?2, retry_at = ?3 WHERE id = ?1",
+        params![id, why, retry_at],
+    )?;
+    if changed == 0 {
+        return Ok(());
+    }
+    report.undelivered.push(format!("{id}: {why}"));
+    if retry_at.is_none() {
+        let grant: String = tx.conn().query_row(
+            "SELECT grant_id FROM approval_requests WHERE id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        tx.audit(
+            &Cause::new(super::PLUGIN),
+            "approval.refused",
+            id,
+            &json!({
+                "kind": "request", "request": id, "grant": grant,
+                "reason": text(&refused.code), "message": format!("the hub did not take it: {why}"),
+            }),
+        )?;
+    }
+    Ok(())
+}
+
 /// Records what the hub has, as far as `sent` really held it and it is still true.
 fn acknowledge(
     app: &App,
@@ -533,7 +584,16 @@ fn acknowledge(
     let (records, more) = app.journal()?.store().write(|tx| {
         let conn = tx.conn();
         for id in acked.requests.iter().filter(|id| sent_ids.contains(*id)) {
-            conn.execute("UPDATE approval_requests SET sent = 1 WHERE id = ?1", [id])?;
+            conn.execute(
+                "UPDATE approval_requests SET sent = 1, hub_refusal = NULL, retry_at = NULL
+                 WHERE id = ?1",
+                [id],
+            )?;
+        }
+        for refused in &answer.refused {
+            if refused.request.as_ref().is_some_and(|id| sent_ids.contains(id)) {
+                not_taken(tx, refused, now, report)?;
+            }
         }
         for told in &sent.resolutions {
             if !acked.resolutions.contains(&told.request) {
@@ -749,6 +809,25 @@ pub(super) async fn publish(
     Ok(Ok(()))
 }
 
+/// The open requests the hub did not take, with why.
+///
+/// # Errors
+///
+/// A database error.
+pub fn undelivered(app: &App) -> CyResult<Vec<String>> {
+    Ok(app.journal()?.store().read(|conn| {
+        if !store::has_tables(conn)? {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id || ': ' || hub_refusal FROM approval_requests
+             WHERE state = 'pending' AND hub_refusal IS NOT NULL ORDER BY created_at",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    })?)
+}
+
 /// The sync after another command. It never fails that command and does nothing on a box without
 /// a roster. With `urgent` (the command changed a grant) an open request makes it call even a hub
 /// that was away; otherwise that hub is left alone, and nothing is called for without news.
@@ -779,11 +858,16 @@ pub async fn after(app: &App, urgent: bool) {
     });
     let done = match needed {
         Ok(false) => return,
-        Ok(true) => sync(app, None).await.map(|_| ()),
+        Ok(true) => sync(app, None).await,
         Err(e) => Err(e),
     };
-    if let Err(e) = done {
-        crate::output::errln(&format!("cy: approvals did not sync: {}", e.message));
+    match done {
+        Ok(report) => {
+            for request in &report.undelivered {
+                crate::output::errln(&format!("cy: the hub did not take request {request}"));
+            }
+        }
+        Err(e) => crate::output::errln(&format!("cy: approvals did not sync: {}", e.message)),
     }
 }
 

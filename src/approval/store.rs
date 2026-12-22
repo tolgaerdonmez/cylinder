@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     decided_at INTEGER,
     note TEXT,
     sent INTEGER NOT NULL DEFAULT 0,
-    resolution_sent INTEGER NOT NULL DEFAULT 1
+    resolution_sent INTEGER NOT NULL DEFAULT 1,
+    hub_refusal TEXT,
+    retry_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS approval_commands (
     id TEXT PRIMARY KEY,
