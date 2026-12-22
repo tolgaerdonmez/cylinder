@@ -772,6 +772,8 @@ fn the_worker_is_refused_orchestrator_operations() {
         json!({ "op": "list" }),
         json!({ "op": "resume", "grant": g }),
         json!({ "op": "approve", "grant": g, "reason": "yes" }),
+        json!({ "op": "approve", "grant": g }),
+        json!({ "op": "accept", "project": "acme/app" }),
         json!({ "op": "end", "grant": g }),
         json!({ "op": "wait-state", "grant": g }),
         json!({ "op": "sync-out" }),
@@ -1749,4 +1751,28 @@ fn a_partial_approval_through_cy_priv_mints_only_what_was_allowed() {
         minted.json(),
         json!({ "repositories": ["app"], "permissions": { "contents": "write", "metadata": "read" } })
     );
+}
+
+/// The owner may log in as a user that is no orchestrator; only the worker, whom jobs run as, is
+/// never asked for the owner's passphrase. (Here nobody has a terminal: the grant stays pending.)
+#[test]
+fn the_owner_need_not_be_an_orchestrator() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let (code, v) = b.call(&json!({
+        "op": "grant", "subject": "w1", "repos": ["acme/app", "acme/lib"],
+        "what": "Push", "why": "Work",
+    }));
+    assert_eq!(code, 3, "{v}");
+    let ask = json!({ "op": "approve", "grant": v["data"]["grant"] });
+    b.write_passwd(&[("owner", uid()), ("agentw", WORKER_UID)]);
+    b.set_priv("worker = \"agentw\"");
+    let (code, v) = b.call(&ask);
+    assert_eq!(code, 3, "{v}");
+    assert_eq!(v["data"]["reason"], "no terminal", "{v}");
+    b.write_passwd(&[("agentw", uid())]);
+    assert_eq!(b.call(&ask).1["error"]["code"], "priv.role");
 }

@@ -191,6 +191,28 @@ pub(super) fn orchestrator(app: &App, caller: &Caller, op: &str) -> CyResult<()>
     .hint("orchestrators are listed in [priv] orchestrators in /etc/cylinder/cylinder.toml"))
 }
 
+/// Refuses whoever may be a job an operation that asks for the owner's passphrase. The owner may
+/// have logged in as a user that is no orchestrator (`users` of the NixOS module), so on a box with
+/// a worker that is everyone else; without one, jobs have no user of their own, and only
+/// orchestrators are let through.
+fn no_job(app: &App, caller: &Caller, op: &str) -> CyResult<()> {
+    let cfg = &app.config.privileged;
+    let name = caller.user.as_deref();
+    if cfg.is_orchestrator(caller.uid, name)
+        || (cfg.worker().is_some() && name.is_some() && !cfg.is_worker(name))
+    {
+        return Ok(());
+    }
+    Err(CyError::new(
+        "priv.role",
+        format!(
+            "`{op}` asks for the owner's passphrase, and jobs may run as {}",
+            who(caller)
+        ),
+    )
+    .hint("log in as an orchestrator, or as another user of this box that is not its worker"))
+}
+
 /// The grant `id` when `lease` is its lease.
 pub(super) fn leased(app: &App, id: &str, lease: &str) -> CyResult<Grant> {
     let journal = app.journal()?;
@@ -420,20 +442,18 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             reason,
             scope,
             only,
-        } => match reason {
-            Some(reason) => {
+        } => {
+            let choice = Choice { scope, only };
+            if let Some(reason) = reason {
                 orchestrator(app, caller, name)?;
-                approve::approve_with(
-                    app,
-                    &id,
-                    &approve::Evidence::Reason(reason),
-                    Choice { scope, only },
-                )
-                .map(Reply::Report)
+                let evidence = approve::Evidence::Reason(reason);
+                return approve::approve_with(app, &id, &evidence, choice).map(Reply::Report);
             }
-            None => approve_strong(app, &id, Choice { scope, only }).map(Reply::Report),
-        },
+            no_job(app, caller, name)?;
+            approve_strong(app, &id, choice).map(Reply::Report)
+        }
         Op::Accept { project } => {
+            no_job(app, caller, name)?;
             redact::disable_core_dumps();
             commands::policy::accept(app, &project)
                 .await

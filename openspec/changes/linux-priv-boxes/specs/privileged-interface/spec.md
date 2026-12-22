@@ -60,6 +60,17 @@ Request fields SHALL be typed values that are never used as filesystem paths; a 
 - **WHEN** a `receive` arrives with a bad signature
 - **THEN** it is refused with `priv.signature` and the root store is unchanged
 
+### Requirement: Guessing the owner's passphrase
+`approve` without a reason and `accept` SHALL be refused with `priv.role` for the worker, and on a box without a worker for everyone who is not an orchestrator. A wrong passphrase SHALL be audited (`approval.passphrase.wrong`). After three in a row by one user, that user's next try SHALL wait, at most 30 seconds.
+
+#### Scenario: A job guesses the passphrase
+- **WHEN** the worker sends `approve` without a reason
+- **THEN** it is refused with `priv.role` before any prompt
+
+#### Scenario: The owner after wrong tries
+- **WHEN** many wrong passphrases were entered and the owner enters the right one
+- **THEN** it counts after at most 30 seconds
+
 ### Requirement: Privileged client mode
 On a Linux box whose `/etc/cylinder/cylinder.toml` exists, `cy` SHALL send the git credential helper, the `gh` shim and `cy token`, the pre-push hook, `cy run`, `cy grant …`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status` and `cy policy accept` to `cy-priv` through `[priv] command` (default `sudo -n -u cylinder /run/current-system/sw/bin/cy-priv`).
 

@@ -216,3 +216,34 @@ fn more_access_takes_nothing_away() {
     env.json(&["grant", "end", &second]);
     assert_eq!(serves(&env, &parent).1, first_token, "its own token again");
 }
+
+/// Wrong passphrases leave a trace and slow the next try down; the right one still counts.
+#[test]
+fn wrong_passphrases_are_audited_and_do_not_lock_the_owner_out() {
+    let env = Env::new();
+    let app = env.app();
+    app.rootstore()
+        .set_passphrase(&Secret::new("correct horse battery"))
+        .unwrap();
+    let start = std::time::Instant::now();
+    for _ in 0..4 {
+        let wrong = approve::passphrase_factor(&app, &Secret::new("summer26"));
+        assert_eq!(wrong.unwrap_err().code, "approval.wrong_passphrase");
+    }
+    assert!(
+        start.elapsed().as_millis() >= 1000,
+        "the fourth had to wait"
+    );
+    approve::passphrase_factor(&app, &Secret::new("correct horse battery")).unwrap();
+    let db = rusqlite::Connection::open(env.state.join("cylinder.db")).unwrap();
+    let audited: Vec<String> = db
+        .prepare("SELECT data FROM audit WHERE action = 'approval.passphrase.wrong' ORDER BY seq")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(audited.len(), 4);
+    assert!(audited[3].contains("\"in_a_row\":4"), "{audited:?}");
+    assert!(!audited.concat().contains("summer26"));
+}

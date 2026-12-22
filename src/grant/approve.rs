@@ -80,13 +80,14 @@ pub fn read_tty_passphrase(prompt: &str) -> CyResult<Option<Secret>> {
     Ok(Some(value))
 }
 
-/// Verifies `passphrase` against the root store's hash and returns the factor record.
+/// Verifies `passphrase` against the root store's hash (see [`crate::tries`]) and returns the
+/// factor record.
 ///
 /// # Errors
 ///
 /// `approval.wrong_passphrase`, or a refused or missing hash file.
 pub fn passphrase_factor(app: &App, passphrase: &Secret) -> CyResult<FactorRecord> {
-    if app.rootstore().verify_passphrase(passphrase)? {
+    if crate::tries::passphrase_matches(app, passphrase)? {
         Ok(FactorRecord {
             factor: PASSPHRASE_FACTOR.to_owned(),
             verified_at: app.clock.now_ms(),
