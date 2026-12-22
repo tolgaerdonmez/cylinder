@@ -25,14 +25,14 @@ The hub SHALL check that each box's records continue the chain it already holds 
 - **THEN** the feed shows `box.audit_gap` for that box
 
 ### Requirement: Events have a level
-The hub SHALL give every event one level: `attention` when the owner was asked or someone acted as the owner (a request, a `strong` approval, a denial by a person or device, a grant ended from a device, a refused decision or command, a device, box or roster change, an audit gap, an action waiting at a terminal); `notable` for a `word` approval by quote, a job's request, a policy denial and a failed grant; `routine` otherwise.
+The hub SHALL give every event one level: `attention` when the owner was asked or someone acted as the owner (a request, a `strong` approval, a denial by the owner, a grant ended from a device, a refused decision or command, a device, box or roster change, an audit gap, an action waiting at a terminal); `notable` for an orchestrator's decision, a job's request, a policy denial and a failed grant; `routine` otherwise.
 
 #### Scenario: Levels of three events
-- **WHEN** a box reports an `auto` grant, a `word` grant approved by quote and a `strong` grant approved by a device
+- **WHEN** a box reports an `auto` grant, a `word` grant approved by an orchestrator and a `strong` grant approved by a device
 - **THEN** they are `routine`, `notable` and `attention`
 
 ### Requirement: Grant events name who decided
-Each grant event SHALL carry its box, job, profile, tier and who decided: `policy`, `quote`, `device`, `owner-key`, `local-presence`, `local-passphrase`, `requester` or `system`.
+Each grant event SHALL carry its box, job, profile, tier and who decided: `policy`, `orchestrator`, `device`, `owner-key`, `local-presence`, `local-passphrase`, `requester` or `system`.
 
 #### Scenario: Who decided
 - **WHEN** a box reports an `auto` grant and a grant approved from a device

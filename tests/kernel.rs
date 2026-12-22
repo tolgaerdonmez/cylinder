@@ -237,7 +237,7 @@ fn strong_without_factor_refused() {
     );
     let with_factor = Approval {
         factor: Some(factor()),
-        quote: None,
+        reason: None,
     };
     assert_eq!(
         Kernel::check_approval(Verdict::Strong, &with_factor),
@@ -245,13 +245,13 @@ fn strong_without_factor_refused() {
     );
     assert_eq!(
         Kernel::check_approval(Verdict::Word, &none),
-        Err(KernelError::MissingQuote)
+        Err(KernelError::MissingReason)
     );
-    let quoted = Approval {
+    let reasoned = Approval {
         factor: None,
-        quote: Some("evet, ABC123".to_owned()),
+        reason: Some("part of the release".to_owned()),
     };
-    assert_eq!(Kernel::check_approval(Verdict::Word, &quoted), Ok(()));
+    assert_eq!(Kernel::check_approval(Verdict::Word, &reasoned), Ok(()));
     assert_eq!(
         Kernel::check_approval(Verdict::Deny, &with_factor),
         Err(KernelError::Denied)
@@ -263,20 +263,20 @@ fn strong_without_factor_refused() {
 fn word_accepts_an_owner_factor() {
     let with_factor = Approval {
         factor: Some(factor()),
-        quote: None,
+        reason: None,
     };
     assert_eq!(Kernel::check_approval(Verdict::Word, &with_factor), Ok(()));
-    // A blank quote alone is still nothing, and `strong` still takes no quote.
-    let quote = |q: &str| Approval {
+    // A blank reason alone is still nothing, and `strong` takes no reason.
+    let reason = |q: &str| Approval {
         factor: None,
-        quote: Some(q.to_owned()),
+        reason: Some(q.to_owned()),
     };
     assert_eq!(
-        Kernel::check_approval(Verdict::Word, &quote("  ")),
-        Err(KernelError::MissingQuote)
+        Kernel::check_approval(Verdict::Word, &reason("  ")),
+        Err(KernelError::MissingReason)
     );
     assert_eq!(
-        Kernel::check_approval(Verdict::Strong, &quote("yes")),
+        Kernel::check_approval(Verdict::Strong, &reason("yes")),
         Err(KernelError::MissingFactor)
     );
 }

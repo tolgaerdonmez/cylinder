@@ -57,9 +57,9 @@ pub enum PluginCommand {
         /// Install even though it carries no signature.
         #[arg(long)]
         unsigned: bool,
-        /// The owner's words approving it, for a `word` verdict.
-        #[arg(long)]
-        quote: Option<String>,
+        /// Why you approve it, for a `word` verdict.
+        #[arg(long, alias = "quote")]
+        reason: Option<String>,
     },
     /// Re-pin an installed plugin to a new version, showing what its manifest changes.
     Upgrade {
@@ -71,9 +71,9 @@ pub enum PluginCommand {
         /// Accept it without a signature.
         #[arg(long)]
         unsigned: bool,
-        /// The owner's words approving it, for a `word` verdict.
-        #[arg(long)]
-        quote: Option<String>,
+        /// Why you approve it, for a `word` verdict.
+        #[arg(long, alias = "quote")]
+        reason: Option<String>,
     },
     /// Stop a plugin from loading (the kill switch).
     Disable {
@@ -82,9 +82,9 @@ pub enum PluginCommand {
         /// Disable it although its durable effects are open (`strong`).
         #[arg(long)]
         abandon: bool,
-        /// The owner's words approving `--abandon`, for a `word` verdict.
-        #[arg(long)]
-        quote: Option<String>,
+        /// Why you approve `--abandon`, for a `word` verdict.
+        #[arg(long, alias = "quote")]
+        reason: Option<String>,
     },
     /// Let a disabled plugin load again.
     Enable {
@@ -98,9 +98,9 @@ pub enum PluginCommand {
         /// Remove it although its durable effects are open (`strong`).
         #[arg(long)]
         abandon: bool,
-        /// The owner's words approving `--abandon`, for a `word` verdict.
-        #[arg(long)]
-        quote: Option<String>,
+        /// Why you approve `--abandon`, for a `word` verdict.
+        #[arg(long, alias = "quote")]
+        reason: Option<String>,
     },
     /// List installed plugins.
     List,
@@ -112,9 +112,9 @@ pub enum PluginCommand {
     /// Install every pinned plugin of the owner config on this machine, verified against its
     /// pin; pins this machine has not approved need one install decision.
     Sync {
-        /// The owner's words approving the new pins, for a `word` verdict.
-        #[arg(long)]
-        quote: Option<String>,
+        /// Why you approve the new pins, for a `word` verdict.
+        #[arg(long, alias = "quote")]
+        reason: Option<String>,
     },
     /// Manage plugin indexes.
     Index {
@@ -359,11 +359,11 @@ fn check(
     decision: &Decision,
     capability: &str,
     what: &str,
-    quote: Option<String>,
+    reason: Option<String>,
 ) -> Result<Verdict, CyError> {
     let approval = Approval {
         factor: None,
-        quote,
+        reason,
     };
     match Kernel::check_approval(decision.verdict, &approval) {
         Ok(()) => Ok(decision.verdict),
@@ -379,11 +379,11 @@ fn check(
             ),
         )
         .exit(EXIT_DENIED)),
-        Err(KernelError::MissingQuote) => Err(CyError::new(
+        Err(KernelError::MissingReason) => Err(CyError::new(
             "approval-pending",
-            format!("{what} needs the owner's word (`word`)"),
+            format!("{what} needs an orchestrator's approval (`word`)"),
         )
-        .hint("relay the owner's words with `--quote \"...\"`")
+        .hint("say why with `--reason \"...\"`")
         .exit(EXIT_PENDING)),
         Err(KernelError::MissingFactor) => Err(CyError::new(
             "approval-pending",
@@ -405,10 +405,10 @@ async fn approve(
     env: &Env,
     capability: &str,
     what: &str,
-    quote: Option<String>,
+    reason: Option<String>,
 ) -> Result<Verdict, CyError> {
     let decisions = decide_all(dirs, env, &[capability.to_owned()], what).await?;
-    check(dirs, &decisions[0], capability, what, quote)
+    check(dirs, &decisions[0], capability, what, reason)
 }
 
 fn fetcher(config: &OwnerConfig) -> Result<Fetcher, CyError> {
@@ -538,7 +538,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
         PluginCommand::Add {
             source,
             unsigned,
-            quote,
+            reason,
             ..
         } => {
             let mut env = env(dirs)?;
@@ -559,7 +559,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 &env,
                 &install_capability(&name),
                 &format!("installing plugin `{name}`"),
-                quote,
+                reason,
             )
             .await
             .map_err(|e| e.detail(report.clone()))?;
@@ -586,7 +586,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             name,
             source,
             unsigned,
-            quote,
+            reason,
             ..
         } => {
             let mut env = env(dirs)?;
@@ -640,7 +640,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 &env,
                 &install_capability(&name),
                 &format!("upgrading plugin `{name}`"),
-                quote,
+                reason,
             )
             .await
             .map_err(|e| e.detail(report.clone()))?;
@@ -663,11 +663,11 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
         PluginCommand::Disable {
             name,
             abandon,
-            quote,
+            reason,
             ..
         } => {
             let mut env = env(dirs)?;
-            check_effects(dirs, &env, &name, abandon, quote, "disabling").await?;
+            check_effects(dirs, &env, &name, abandon, reason, "disabling").await?;
             trust::audit(
                 &env.journal,
                 "plugin.disable",
@@ -686,11 +686,11 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
         PluginCommand::Remove {
             name,
             abandon,
-            quote,
+            reason,
             ..
         } => {
             let mut env = env(dirs)?;
-            let pin = check_effects(dirs, &env, &name, abandon, quote, "removing").await?;
+            let pin = check_effects(dirs, &env, &name, abandon, reason, "removing").await?;
             approvals::forget(
                 &env.journal,
                 &name,
@@ -768,7 +768,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             Ok(Some(report))
         }
         PluginCommand::Doctor => doctor(dirs).await,
-        PluginCommand::Sync { quote, .. } => sync(dirs, quote).await,
+        PluginCommand::Sync { reason, .. } => sync(dirs, reason).await,
         PluginCommand::Index { command } => index_command(dirs, command).await,
         PluginCommand::Search { term, .. } => {
             let env = env(dirs)?;
@@ -967,7 +967,7 @@ async fn verify_pin(
 
 /// `cy plugin sync`: installs every pin of the owner config on this machine.
 #[allow(clippy::too_many_lines)]
-async fn sync(dirs: &Dirs, quote: Option<String>) -> Result<Option<Report>, CyError> {
+async fn sync(dirs: &Dirs, reason: Option<String>) -> Result<Option<Report>, CyError> {
     let env = env(dirs)?;
     let fetcher = fetcher(&env.config)?;
     let publishers = env.config.publishers();
@@ -1042,7 +1042,7 @@ async fn sync(dirs: &Dirs, quote: Option<String>) -> Result<Option<Report>, CyEr
                 .collect();
             let what = format!("installing plugin(s) {}", names.join(", "));
             let capability = install_capability(names[0]);
-            match check(dirs, &decision, &capability, &what, quote) {
+            match check(dirs, &decision, &capability, &what, reason) {
                 Ok(verdict) => {
                     for (item, _) in &approve_now {
                         if let Some(root) = &item.root {
@@ -1219,7 +1219,7 @@ async fn check_effects(
     env: &Env,
     name: &str,
     abandon: bool,
-    quote: Option<String>,
+    reason: Option<String>,
     what: &str,
 ) -> Result<trust::Pin, CyError> {
     let pin = env
@@ -1257,7 +1257,7 @@ async fn check_effects(
         env,
         &abandon_capability(name),
         &format!("{what} plugin `{name}` with open durable effects"),
-        quote,
+        reason,
     )
     .await?;
     Ok(pin)

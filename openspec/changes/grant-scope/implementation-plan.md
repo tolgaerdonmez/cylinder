@@ -92,7 +92,7 @@
 3. **Box side and `cy-priv`** (`src/approval/`, `src/privileged/`): request fields, scope from a decision, the operations. Done when the named tests in `tests/approvals.rs` and `tests/priv.rs` pass and the VM test passes in CI.
 4. **Hub** (`crates/cylinder-hub`): grant fields, `features.scope`, development tools. Done when the named hub tests pass. Can run next to step 2.
 5. **`cy axi`, docs, contract**: the wrapper, the guide, the limits in `SECURITY.md`, contract 1.9 applied. Done when `tests/axi.rs` passes and the two contract files are identical.
-6. **The owner's word** (only after the owner chose option 1 of design D6): quote off with a roster, passphrase for `word`, the result text, the amended scenario. Done when the named tests pass.
+6. **Approval levels** (`src/grant/`, `src/kernel/`, `src/policy.rs`, `src/privileged/`, `src/cli.rs`, `plugins/axi`, the hub's levels, docs): the orchestrator's own decision, the owner's path for `word`, the two table changes. Done when the named tests pass.
 
 ## Test Plan
 
@@ -134,12 +134,14 @@ Hub, `crates/cylinder-hub/tests/grants.rs` and `tests/dev.rs`: `a_grant_reports_
 
 End to end, `nix/tests/linux-priv.nix` (CI): a worker asks with a command, a device approves for one run, the run pushes, a second run is refused; a second request is approved until the job ends and the worker's own lease reaches the repository.
 
-Step 6, `tests/approvals.rs` and `tests/priv.rs`:
+Step 6:
 
-- `a_quote_does_not_approve_where_approvals_are_on` → "A quote on a box with a roster".
-- `a_quote_still_approves_without_a_roster` → "A quote on a box without a roster".
-- `a_passphrase_approves_a_word_grant` → "A passphrase approves a word grant".
-- `a_word_request_names_no_code_where_approvals_are_on` → "A pending word grant on a box with a roster".
+- `tests/grants.rs`: `an_orchestrator_approves_a_word_grant_in_its_own_name` → "Approved by an orchestrator", "No reason", "Nobody to ask"; `an_orchestrator_denies_in_its_own_name` → "Denied by an orchestrator"; `quote_is_recorded_as_the_orchestrators` → "A script with the old flag"; `strong_request_stays_pending_without_a_terminal_and_checks_the_passphrase` → "A reason for a strong grant"; `job_requests_use_the_job_table` → "A job approves its own request".
+- `tests/owner_presence.rs`: `the_owner_decides_a_word_grant_too` → "The owner at the box"; `a_reason_is_not_enough_for_strong`.
+- `tests/approvals.rs`: `an_orchestrators_approval_closes_the_request` → "The request at the hub".
+- `tests/priv.rs`: `an_orchestrator_decides_word_and_never_strong` (with and without a roster), `a_worker_cannot_approve_or_deny`.
+- `tests/policy.rs`: `orchestrator_defaults` → "A workflow change", "A secret outside the agents' folder".
+- `crates/cylinder-hub/tests/feed.rs`: `an_orchestrators_decisions_are_notable`.
 
 ## Verification
 

@@ -290,7 +290,9 @@ fn dispatch(args: &[String], ctx: &Ctx) -> Result<Output> {
         return Err(usage("", format!("unknown command: {command}")));
     }
     let rest = args.get(1..).unwrap_or_default();
-    if rest.iter().any(|a| a == "--help" || a == "-h") {
+    // What follows `--` is the command a job names, with flags of its own.
+    let mut own = rest.iter().take_while(|a| *a != "--");
+    if own.any(|a| a == "--help" || a == "-h") {
         return Ok(Output::Text(text::help(command).unwrap_or_default()));
     }
     let out = match command {

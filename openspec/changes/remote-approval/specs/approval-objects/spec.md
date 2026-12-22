@@ -87,15 +87,15 @@ A refused decision SHALL change no grant, SHALL be audited as `approval.refused`
 - **THEN** one `approval.refused` record names the request, the reason and the signer, and the grant is still `pending`
 
 ### Requirement: A device decision is an owner factor, and word accepts a factor
-A verified `approve` decision SHALL count as the owner factor `approver-device`. The kernel SHALL accept an owner factor for a `word` approval as well as a quote that contains the request's code; `strong` SHALL keep requiring a factor. The approved grant SHALL record the factor and the device id, and the `grant.approved` audit record SHALL contain the signed decision.
+A verified `approve` decision SHALL count as the owner factor `approver-device`. The kernel SHALL accept an owner factor for a `word` approval as well as an orchestrator's reason (`grant-scope`, design D6); `strong` SHALL keep requiring a factor. The approved grant SHALL record the factor and the device id, and the `grant.approved` audit record SHALL contain the signed decision.
 
 #### Scenario: A word grant approved from a device
-- **WHEN** a device approves a pending `word` grant and no quote is given
+- **WHEN** a device approves a pending `word` grant and no reason is given
 - **THEN** the grant becomes `approved` with factor `approver-device` and the audit record holds the signed decision
 
-#### Scenario: The quote path still works
-- **WHEN** an orchestrator runs `cy approve <id> --quote` with a quote that contains the code
-- **THEN** the grant is approved as before and its request is closed as decided by `quote`
+#### Scenario: An orchestrator approves in its own name
+- **WHEN** an orchestrator runs `cy approve <id> --reason` for a pending `word` grant
+- **THEN** the grant is approved and its request is closed as decided by `orchestrator`
 
 ### Requirement: The owner key can sign a decision
 A decision whose signature verifies under the owner key the box trusts, with `device: "owner"`, SHALL be accepted for every tier, for `approve` and `deny`, under the same digest, box, pending, expiry, time and unknown-field checks as a device decision, and SHALL be recorded as factor `owner-key`.
@@ -105,7 +105,7 @@ A decision whose signature verifies under the owner key the box trusts, with `de
 - **THEN** the box refuses it with reason `device`
 
 ### Requirement: cy approve and cy deny sign with the owner key where it lives
-On a machine whose Keychain root holds the owner key, `cy approve <id>` without a quote and `cy deny <id>` SHALL ask for the owner's presence, sign a decision with the owner key and apply it through the same check as a device decision. On a box that does not hold the owner key, `cy approve` SHALL keep its passphrase path.
+On a machine whose Keychain root holds the owner key, `cy approve <id>` and `cy deny <id>` without a reason SHALL ask for the owner's presence, sign a decision with the owner key and apply it through the same check as a device decision. On a box that does not hold the owner key, `cy approve` SHALL keep its passphrase path.
 
 #### Scenario: cy approve on the Mac signs a decision
 - **WHEN** the owner runs `cy approve <id>` for a pending strong grant on a Mac whose Keychain root holds the owner key and confirms the prompt
@@ -151,7 +151,7 @@ A box SHALL accept a roster only if its signature (domain `cylinder-roster/1`) v
 - **THEN** it keeps its roster and reports the refusal
 
 ### Requirement: The local approval paths stay
-`cy approve` (quote, Touch ID or passphrase) SHALL keep working on a box with a roster. A request decided locally SHALL be closed with who decided it, so that no device can decide it afterwards.
+`cy approve` (an orchestrator's reason, Touch ID or passphrase) SHALL keep working on a box with a roster. A request decided locally SHALL be closed with who decided it, so that no device can decide it afterwards.
 
 #### Scenario: Approved at the Mac first
 - **WHEN** the owner approves a pending strong grant with Touch ID at the Mac and a device then sends `approve` for the same request

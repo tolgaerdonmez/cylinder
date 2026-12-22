@@ -76,8 +76,8 @@ let
     try grant cy --json grant w9 --repo acme/app
     try list cy --json grant list
     try resume cy --json grant resume "$other"
-    try approve cy --json approve "$other" --quote "yes ABCDEF"
-    try deny cy --json deny "$other"
+    try approve cy --json approve "$other" --reason "I need it"
+    try deny cy --json deny "$other" --reason "not needed"
     try end-other cy --json grant end "$other"
     if printf 'protocol=http\nhost=127.0.0.1:8080\npath=acme/app.git\n' \
       | cy git-credential get --grant "$CYLINDER_GRANT" | grep -q '^password=ghs_vmtest'; then
@@ -372,7 +372,7 @@ in
         assert asked["requester"] == "job", asked
         out = box.fail(f"{worker} 'CYLINDER_GRANT={j2} cy --json grant show {child}'")
         assert "priv.lease" in out, out
-        out = box.fail(f"{worker} 'CYLINDER_GRANT={j1} cy --json approve {child} --quote yes'")
+        out = box.fail(f"{worker} 'CYLINDER_GRANT={j1} cy --json approve {child} --reason yes'")
         assert "priv.role" in out, out
         # The job carried its request to the hub itself.
         mac.succeed(f"cy-hub dev device --dir /root/device approve {request}")

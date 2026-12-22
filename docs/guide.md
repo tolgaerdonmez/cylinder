@@ -62,7 +62,7 @@ cy grant end g_…                                # or end it explicitly
 
 A grant is `active`, `pending` (exit 3) or `denied` (exit 4).
 
-A grant that needs the owner (`word` or `strong`) must explain itself. Without both flags it is refused (`grant.explanation_missing`) and nothing is stored; a grant that policy gives at once needs neither:
+A grant that needs an approval (`word` or `strong`) must explain itself. Without both flags it is refused (`grant.explanation_missing`) and nothing is stored; a grant that policy gives at once needs neither:
 
 ```sh
 cy grant wide-1 --repo acme/app --repo acme/lib \
@@ -73,9 +73,22 @@ cy deny g_… --note "use the reader profile"     # the owner or the orchestrato
 ```
 
 `--what` (at most 160 characters) and `--why` (at most 400) are the requester's own words: they come last in a terminal prompt, quoted, after `requester says:`.
-`cy grant wait` issues the grant as soon as it is approved (exit 0). It exits 4 with the owner's note (`owner says:`) when it was denied, 3 when nobody answered before the timeout (default ten minutes; the grant stays pending), and fails with `grant.expired` or `grant.withdrawn` when it is over. `cy grant end g_…` withdraws a request.
+`cy grant wait` issues the grant as soon as it is approved (exit 0). It exits 4 with the note of whoever decided (`owner says:` or `orchestrator says:`) when it was denied, 3 when nobody answered before the timeout (default ten minutes; the grant stays pending), and fails with `grant.expired` or `grant.withdrawn` when it is over. `cy grant end g_…` withdraws a request.
 
-A job can ask for more from inside its grant with the same command (`cy grant <name> --profile … --repo … --what … --why …`). It gets a child grant of its own, always decided for a job: reading a repository needs the owner's word, writing needs an owner factor, and administration is denied. An owner rule without `requester` can make that stricter, never looser; to loosen it, write a rule with `requester = "job"`. A job may have three open requests, a child cannot ask for more, a job whose grant is in `app-bot` mode cannot ask for `user` mode (without `--mode` it gets the mode of its own grant), and a refused request is audited (`grant.request.refused`). A child lives no longer than its parent and ends with it.
+A job can ask for more from inside its grant with the same command (`cy grant <name> --profile … --repo … --what … --why …`). It gets a child grant of its own, always decided for a job: an orchestrator may approve reading a repository (`word`), only the owner approves writing (`strong`), and administration is denied. An owner rule without `requester` can make that stricter, never looser; to loosen it, write a rule with `requester = "job"`. A job may have three open requests, a child cannot ask for more, a job whose grant is in `app-bot` mode cannot ask for `user` mode (without `--mode` it gets the mode of its own grant), and a refused request is audited (`grant.request.refused`). A child lives no longer than its parent and ends with it.
+
+The job can name the command it needs the access for, and whoever approves picks how far the approval goes:
+
+```sh
+cy grant fix-1 --profile github-worker --repo acme/lib --what "…" --why "…" -- git push origin fix   # in the job
+cy approve g_… --scope job                      # or `once`; without the flag a terminal asks, else it is `once`
+```
+
+- **`once`, only this run** (the default): one `cy run --grant g_…`, which starts the named command and refuses another. Without a named command the job picks one then. The grant gives out tokens only while that run lives and ends with it, after `[grants] once_ttl` (one hour by default) at the latest.
+- **`job`, until the job ends:** the job goes on in its own workspace, and git and `gh` there now reach the new repository too. The job's first grant does not change; the new access is a grant of its own, listed under the first and ended with it.
+
+What a rule gives a job at once (`auto`) is also for one run. An orchestrator picks the scope of a `word` request the same way, next to `--reason`.
+**The command is recorded, not checked.** [SECURITY.md](../SECURITY.md#a-grant-for-one-run) says what `once` does and does not limit.
 
 Requests do not wait forever. A pending grant that is not approved within `[grants] pending_ttl` and an approved grant that is not issued within `[grants] approved_ttl` (both one hour by default) become `expired`; the next `cy` command that is not on a hot path marks them.
 
@@ -84,8 +97,10 @@ In the default `user` mode the work shows on GitHub as the developer with the bo
 
 In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation; the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
 
-Policy tiers: `auto` grants at once; `word` returns a summary and a code that the owner's relayed answer must contain (`cy approve g_… --quote "…"`, then `cy grant resume g_…`); `strong` needs an owner factor: on a Mac whose owner key is in the Keychain, Touch ID or the account password at the macOS prompt `cy approve g_…` shows; elsewhere the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
+Policy tiers: `auto` grants at once; `word` is the orchestrator's level: it approves or denies in its own name, with a short reason that is stored and shown (`cy approve g_… --reason "…"` or `cy deny g_… --reason "…"`, then `cy grant resume g_…`), and the owner may decide first; `strong` is only the owner's and needs an owner factor: on a Mac whose owner key is in the Keychain, Touch ID or the account password at the macOS prompt `cy approve g_…` shows; elsewhere the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
+By default only the owner approves changing workflows (they can read the repository's CI secrets) and reading secrets outside `agent/`. A rule of yours that says `word` lets an orchestrator decide alone; write `strong` where you want to be asked.
+Scripts that still pass `--quote` keep working for `word`: the text is recorded as the orchestrator's reason.
 
 Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)):
 
@@ -93,7 +108,7 @@ Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)
 - Separation on Linux needs the NixOS module (`cy-priv`, see [Linux boxes](#linux-boxes-and-remote-boxes)). Without it agents run as the same user as cylinder, as on macOS, and `cy doctor` says `separation: unknown`.
 - Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, the last fetched commit is used.
 - On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store, forge the passphrase hash or write the journal (so the Touch ID prompt guards what `cy` does, not cylinder's state). Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
-- Against a compromised orchestrator `word` is the same as `auto`: whoever relays the quote could invent it. The code only binds one answer to one request.
+- Against a compromised orchestrator `word` is the same as `auto`: it decides these requests itself, and its reason is recorded, not checked.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
 - Plugins run fully trusted, with the owner's user rights; there is no sandbox. Installs are pinned by content hash and run no plugin code, but an installed plugin can do anything the user can.
 - Rollback protection rests on each box's record of the highest manifest serial it accepted: the first serial a box sees is trusted, and deleting the record (or, on macOS, the Keychain item, which any same-user program can do) resets the box to first use. A box that never read a project accepts any manifest the owner signed. Protect the default branch anyway.
@@ -110,7 +125,7 @@ Agent secrets live in the project under `.cylinder/`: `recipients.toml` (the own
 The directory is in the grant's workspace (on Linux it must be on `tmpfs`, as the default `$XDG_RUNTIME_DIR/cylinder` is), is created fresh for each run and removed when the command exits, and goes with the workspace when the grant ends.
 If `cy run` is killed, the directory stays: `cy doctor` warns about it and `cy gc` removes it (it never touches one a live `cy run` still holds).
 Values never appear in argv, the workspace `env` file, audit or `cy` output; audit records which keys went where (`grant.secrets.delivered`).
-Files under `agent/` are `auto` for the orchestrator (`secret:*/*/agent/*#read`); other secrets need the owner's word.
+Files under `agent/` are `auto` for the orchestrator (`secret:*/*/agent/*#read`); other secrets need the owner (`strong`).
 
 ```toml
 [profiles.deploy]
@@ -191,6 +206,8 @@ Three parts take part:
 - **The hub**, `cy-hub`, carries requests and decisions and keeps a view of what the boxes reported. It holds no key that can approve anything and never reads cylinder's state.
 - **A device** shows the signed request and signs your answer.
 
+A `word` request shows up there too, but your orchestrator may decide it first, in its own name; only `strong` always waits for you.
+
 What this protects and what it does not is in [SECURITY.md](../SECURITY.md#remote-approvals); read it before you pair a device.
 The protocol is in the [approval contract](approval-contract.md).
 
@@ -270,6 +287,8 @@ cy approvals status                                 # every hub address must say
 
 It also says that approvals on a Mac are advisory, and lists the devices and boxes, and anything the hub did not take.
 
+**When you update cylinder, update `cy-hub` before the boxes, or together with them.** A newer box reports things an older hub does not know, such as a decision by an orchestrator, and such a hub refuses the whole sync until it is updated: no request and no decision gets through, and requests wait at their box. A newer hub works with older boxes.
+
 ### Pair a device
 
 ```sh
@@ -292,7 +311,7 @@ Pairing a device under the name of an old one replaces it.
 
 A decision reaches this Mac within moments, because the hub starts the sync.
 On another box it takes effect when an agent waits for it (`cy grant wait`), at the timer's next minute, or at the next `cy` command there.
-You can add a note for the agent and shorten the lifetime; you can also end a running grant from a device.
+You can add a note for the agent, shorten the lifetime and, when a running job asked, pick `once` or `job` (see [Grants](#grants)); you can also end a running grant from a device.
 Whatever happens first counts: a request that was answered at the box is closed on the devices, and the other way round.
 When the hub is away, requests wait at the box until their deadline and you can decide there.
 
@@ -483,8 +502,8 @@ cy axi                               # home view: grants, approvals waiting, hea
 cy axi grants --state all            # count, then id,state,subject,expires_in per grant
 cy axi grant w1 --repo acme/app      # idempotent: a live grant with the same subject, profile and repos is returned
 cy axi grant view|resume|end g_…
-cy axi request --profile github-reader --repo acme/lib --what "…" --why "…"   # a job asks for more access
-cy axi grant g_… --wait              # up to 15 seconds for the owner's answer
+cy axi request --profile github-reader --repo acme/lib --what "…" --why "…" [-- <command>]   # a job asks for more access
+cy axi grant g_… --wait              # up to 15 seconds for an answer
 cy axi whoami | secrets | doctor     # secrets lists names only
 cy axi setup hooks                   # session-start hook for Claude Code, Codex and OpenCode; asks which at a terminal
 cy axi setup hooks --yes             # no questions: every agent whose config directory exists (--agent <a> names them)
@@ -492,7 +511,7 @@ cy axi setup skill                   # the cy-axi skill (also shipped in plugins
 ```
 
 A pending approval is a normal result (exit 0) whose `help[]` lines say what the owner or orchestrator must do.
-`cy axi request` works only inside a grant and asks for a grant of its own for the same job; what a job may ask for is decided by your rules, and refusals are passed on with their reason.
+`cy axi request` works only inside a grant and asks for a grant of its own for the same job; what a job may ask for is decided by your rules, and refusals are passed on with their reason. A job names the command after `--` when one command needs the access; the approved grant then says in `scope` and `help[]` how to use it.
 A plugin command may run for 30 seconds, so `--wait` waits in short rounds: run it again while the grant is pending, or use `cy grant wait g_… --timeout 10m`.
 After you update `cy`, update the plugin too, with `cy plugin upgrade axi <directory>`: an older one has no `--what` and `--why` and so cannot ask for a grant that needs you.
 The plugin runs the `cy` on `PATH`, or the one named by `cy = "/path/to/cy"` under `[plugins.axi.config]`.

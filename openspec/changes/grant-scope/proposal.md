@@ -4,7 +4,7 @@
 
 When a running job asks for more access, the owner can only say yes or no to a child grant that lives as long as the job (`remote-approval`, design D8).
 He wants to choose at each approval: "only for this command or use case" or "extend the agent's grant".
-He also doubts the relayed word: a `word` approval can be a quote that an orchestrator passes on from the chat, which no longer makes sense now that he can answer on a Mac app and an iPhone app.
+He also does not want the relayed word any more, a quote that an orchestrator passes on from the chat: an orchestrator may give access up to a certain level directly, and above that level only he does.
 
 This change builds on `remote-approval` (child grants, signed decisions, `cy-priv` operations for jobs). It is small: one constraint in the decision, two fields in the request, three columns, and one rule about quotes.
 
@@ -16,8 +16,8 @@ This change builds on `remote-approval` (child grants, signed decisions, `cy-pri
   - `job`, "until the job ends": a child grant that lives as long as its parent. The job keeps using its own workspace and lease; cylinder serves the extra access through them. The parent's record never changes.
 - **The choice is signed:** `constraints.scope` in the decision. An approval without a scope means `once`. A box refuses a scope it did not offer.
 - **`cy approve <id> --scope once|job`** at a terminal; without the flag it asks, and without a terminal it takes `once`.
-- **The relayed word (waits for the owner's answer, see design D6):** on a box where approvals are on (it holds a roster), a quote no longer approves. `word` then means the owner answered himself: on a paired device, or with `cy approve` at the box. Boxes without a roster keep today's quote.
-- **Contract 1.9** (`contract-1.9.md` in this folder) lists the additions for the apps. `contract.md` of `remote-approval` is not edited until the owner agrees.
+- **Two levels (design D6):** an orchestrator decides `word` requests in its own name, with a reason (`--reason`; `--quote` stays as an old name of it), recorded as `decided_by: orchestrator`. Only the owner approves `strong`. **BREAKING:** `workflows=write` and secrets outside `agent/` move from `word` to `strong`, and an owner rule that says `word` no longer asks the owner.
+- **Contract 1.9** (`contract-1.9.md` in this folder) lists the additions for the apps. It is applied to `contract.md` of `remote-approval` and to `docs/approval-contract.md`.
 - Not in this change: widening a grant that is already approved, scopes for a job's first grant, a limit per command that a box checks (design D2 says why it cannot), the app screens (change `approval-apps`).
 
 ## Capabilities
@@ -25,11 +25,11 @@ This change builds on `remote-approval` (child grants, signed decisions, `cy-pri
 ### New Capabilities
 
 - `grant-scope`: the command a job names, the two scopes a request offers, how an approval chooses one, what a grant for one run may do and when it ends, and how an extension is served to the job.
-- `owner-word`: what counts as the owner's word where approvals are on, and what stays where they are not.
+- `owner-word`: what an orchestrator approves in its own name, what only the owner approves, and how each is recorded.
 
 ### Modified Capabilities
 
-None. `openspec/specs/` is empty; the rules this change builds on are in the unarchived change `remote-approval`, so the new rules are added requirements. Two of its scenarios are amended when this change is applied (tasks 2.6 and 6.3): "A child never outlives its parent" gains the shorter end of a grant for one run, and "The quote path still works" is limited to boxes without a roster.
+None. `openspec/specs/` is empty; the rules this change builds on are in the unarchived change `remote-approval`, so the new rules are added requirements. Two of its scenarios are amended when this change is applied (tasks 2.6 and 6.3): "A child never outlives its parent" gains the shorter end of a grant for one run, and "The quote path still works" becomes the orchestrator's own approval. The requirements about quotes and codes in `github-slice`, `cy-axi` and `linux-priv-boxes` are updated with them.
 
 ## Impact
 

@@ -8,7 +8,7 @@
 #   services.cylinder = {
 #     enable = true;
 #     box = "devbox";                     # its GitHub App is <owner>-devbox
-#     orchestrators = [ "ada" ];          # may grant, end, run and approve with a quote
+#     orchestrators = [ "ada" ];          # may grant, end, run and decide `word` grants
 #     users = [ ];                        # more users who may run cy-priv (the owner over SSH)
 #     # worker = "cylinder-worker";       # the user jobs run as (created here)
 #     ownerKey = "<64 hex>";              # `cy secret owner-key init` on the owner's machine
@@ -87,7 +87,7 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = ''
-        Users who may grant, end, run and approve with a quote (`[priv] orchestrators`), and
+        Users who may grant, end, run and decide `word` grants (`[priv] orchestrators`), and
         start jobs as the worker. Never the worker itself.
       '';
     };
