@@ -60,6 +60,22 @@ cy grant end g_…                                # or end it explicitly
 ```
 
 A grant is `active`, `pending` (exit 3) or `denied` (exit 4).
+
+A grant that needs the owner (`word` or `strong`) must explain itself. Without both flags it is refused (`grant.explanation_missing`) and nothing is stored; a grant that policy gives at once needs neither:
+
+```sh
+cy grant wide-1 --repo acme/app --repo acme/lib \
+  --what "Rename the parser option in both repositories" \
+  --why "The app breaks unless the library changes with it"
+cy grant wait g_… --timeout 10m                 # returns the issued grant, or why there is none
+cy deny g_… --note "use the reader profile"     # the owner or the orchestrator; a job cannot
+```
+
+`--what` (at most 160 characters) and `--why` (at most 400) are the requester's own words: they come last in a terminal prompt, quoted, after `requester says:`.
+`cy grant wait` issues the grant as soon as it is approved (exit 0). It exits 4 with the owner's note (`owner says:`) when it was denied, 3 when nobody answered before the timeout (default ten minutes; the grant stays pending), and fails with `grant.expired` or `grant.withdrawn` when it is over. `cy grant end g_…` withdraws a request.
+
+Requests do not wait forever. A pending grant that is not approved within `[grants] pending_ttl` and an approved grant that is not issued within `[grants] approved_ttl` (both one hour by default) become `expired`; the next `cy` command that is not on a hot path marks them.
+
 Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim, and the job's environment holds no GitHub token (`GH_TOKEN` and `GITHUB_TOKEN` are removed). That keeps the token out of the environment, not out of the job's reach: the job can ask the helper for it.
 In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
 
@@ -186,7 +202,7 @@ The module creates the `cylinder` user (state and root material in `/var/lib/cyl
 It adds two sudo rules: the orchestrators, the worker and the listed users may run `/run/current-system/sw/bin/cy-priv` without arguments as `cylinder` and nothing else; the orchestrators may run commands as the worker.
 The worker is never an orchestrator: the module refuses to evaluate if `orchestrators` names it, and `cy-priv` refuses it orchestrator operations even if a hand-edited config lists it.
 `cy-priv` reads one JSON request from stdin, ignores the caller's working directory, decides nothing from the caller's environment but the `SUDO_UID` sudo sets (sudo's default `env_reset` replaces the rest), and checks the caller per operation: orchestrators by user, jobs by their grant's lease, the owner by the passphrase at a terminal or a request signed with the owner key.
-On such a box `cy grant`, `cy run`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`).
+On such a box `cy grant`, `cy run`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`), for now also `cy deny` and `cy grant wait` (`cy grant show` tells when a request was decided).
 When an orchestrator runs `cy run --grant g_… -- <agent>`, the agent starts as the worker (`sudo -n -u cylinder-worker`) with only the workspace environment, a `PATH` with the workspace `bin/` first, and the terminal and locale variables; nothing else of the orchestrator's environment, so give the worker its own agent login in its home. Start jobs from a directory the worker can read, such as a checkout shared through a group.
 The job reaches its grant's credentials through its lease, and `cy grant`, `cy approve` and `cy grant end` of other grants are refused (`priv.role`). The worker's own `cy run` starts directly; any other user's is refused (`run.worker`).
 `cy doctor` says `jobs: worker-user (worker cylinder-worker)`, or `jobs: shared-user` with a warning when jobs could run as the orchestrator.

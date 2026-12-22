@@ -259,6 +259,28 @@ fn strong_without_factor_refused() {
     assert_eq!(Kernel::check_approval(Verdict::Auto, &none), Ok(()));
 }
 
+#[test]
+fn word_accepts_an_owner_factor() {
+    let with_factor = Approval {
+        factor: Some(factor()),
+        quote: None,
+    };
+    assert_eq!(Kernel::check_approval(Verdict::Word, &with_factor), Ok(()));
+    // A blank quote alone is still nothing, and `strong` still takes no quote.
+    let quote = |q: &str| Approval {
+        factor: None,
+        quote: Some(q.to_owned()),
+    };
+    assert_eq!(
+        Kernel::check_approval(Verdict::Word, &quote("  ")),
+        Err(KernelError::MissingQuote)
+    );
+    assert_eq!(
+        Kernel::check_approval(Verdict::Strong, &quote("yes")),
+        Err(KernelError::MissingFactor)
+    );
+}
+
 struct AlwaysAuto;
 
 impl Policy for AlwaysAuto {

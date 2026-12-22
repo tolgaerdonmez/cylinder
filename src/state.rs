@@ -49,6 +49,30 @@ CREATE TABLE IF NOT EXISTS pushes (
 );
 ";
 
+/// Columns added to `grants` after schema 1. They are nullable and added when missing, so an older
+/// `cy` keeps working on the same database and ignores them.
+const GRANT_COLUMNS: [(&str, &str); 6] = [
+    ("explanation", "TEXT"),
+    ("prompt", "TEXT"),
+    ("note", "TEXT"),
+    ("decided_by", "TEXT"),
+    ("device", "TEXT"),
+    ("approved_until", "INTEGER"),
+];
+
+fn missing_grant_columns(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<Vec<(&'static str, &'static str)>> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('grants')")?;
+    let present = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(GRANT_COLUMNS
+        .into_iter()
+        .filter(|(name, _)| !present.iter().any(|p| p == name))
+        .collect())
+}
+
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
@@ -160,17 +184,18 @@ pub fn open(dir: &Path) -> Result<Arc<Journal>, String> {
 pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> {
     crate::fsutil::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let store = Store::open(&dir.join(DB_FILE)).map_err(|e| e.to_string())?;
-    let ready: Option<String> = store
+    let ready = store
         .read(|conn| {
-            Ok(conn
+            let schema: Option<String> = conn
                 .query_row("SELECT value FROM app_meta WHERE key = 'schema'", [], |r| {
                     r.get(0)
                 })
                 .optional()
-                .unwrap_or(None))
+                .unwrap_or(None);
+            Ok(schema.as_deref() == Some("1") && missing_grant_columns(conn)?.is_empty())
         })
         .map_err(|e| e.to_string())?;
-    if ready.as_deref() == Some("1") {
+    if ready {
         return Ok(Arc::new(Journal::new(
             Arc::new(store),
             roots(dir, workspaces),
@@ -204,6 +229,9 @@ pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> 
                         "cylinder tables have an unknown version {other:?}"
                     )));
                 }
+            }
+            for (name, kind) in missing_grant_columns(conn)? {
+                conn.execute_batch(&format!("ALTER TABLE grants ADD COLUMN {name} {kind}"))?;
             }
             Ok(())
         })

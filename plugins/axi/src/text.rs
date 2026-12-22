@@ -39,6 +39,7 @@ examples:
   cy axi
   cy axi grants --state pending
   cy axi grant w1 --profile github-worker --repo owner/name
+  cy axi grant w2 --repo owner/app --repo owner/lib --what \"Rename the parser option in both repositories\" --why \"The app breaks unless the library changes with it\"
   cy axi grant view <id>
   cy axi setup hooks
 ";
@@ -57,7 +58,8 @@ Request a grant for a job (a live grant with the same subject, profile and repos
 subcommands[3]:
   view <id>, resume <id>, end <id>
 flags{request}:
-  --profile <name> (default github-worker), --repo <owner/name> (repeatable), --harness <name>, --max-ttl <duration>, --mode <user|app-bot>
+  --profile <name> (default github-worker), --repo <owner/name> (repeatable), --harness <name>, --max-ttl <duration>, --mode <user|app-bot>, --what <text> (what you will do with the access, at most 160 characters), --why <text> (why the task needs it, at most 400 characters)
+  --what and --why are required when the owner must approve (`word` or `strong`): write them in plain words for a person who has not followed your work
 flags{view}:
   --full (the complete summary)
 examples:
@@ -153,6 +155,12 @@ pub fn skill_text() -> String {
         };
         lines.push(format!("- `cy axi{name}`: {text}"));
     }
+    lines.push(String::new());
+    lines.push(
+        "A grant the owner must approve needs `--what` (what you will do with the access) and \
+         `--why` (why the task needs it), in plain words; without both it is refused."
+            .to_owned(),
+    );
     lines.push(String::new());
     lines.push(
         "Output is TOON. A pending approval is a normal result whose `help[]` lines say who must \
