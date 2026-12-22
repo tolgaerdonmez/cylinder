@@ -55,6 +55,8 @@ extension CoreTests {
         /// Without signed bytes that verify there is no agent text, only cylinder's title and the result.
         @Test func noAgentTextWithoutASignature() async throws {
             let rig = try await Rig.live(.quiet)
+            // The real page first. Else it may still be on its way, and arrive as the newest one.
+            await until("the real ones are there") { !rig.session.pending.earlier.isEmpty }
             rig.wire.handle { [self] (call, hub) async throws(TransportError) in
                 guard isPast(call), let page = try? (try await hub.send(call)).decoded(RequestPage.self) else {
                     return nil
