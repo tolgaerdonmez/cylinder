@@ -23,7 +23,11 @@ public enum Base64URL {
     public static func decode(_ text: String) -> Data? {
         guard !text.contains(where: { "+/=".contains($0) }) else { return nil }
         let standard = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        return Data(base64Encoded: standard + String(repeating: "=", count: (4 - standard.count % 4) % 4))
+        // Foundation ignores spare bits. Encoding again makes sure that each byte string has one text.
+        guard let data = Data(base64Encoded: standard + String(repeating: "=", count: (4 - standard.count % 4) % 4)),
+            encode(data).utf8.elementsEqual(text.utf8)
+        else { return nil }
+        return data
     }
 }
 
@@ -212,19 +216,7 @@ public struct PublicKey: Codable, Hashable, Sendable, CustomStringConvertible {
     /// Whether `signature` over `message` verifies under this key. P-256: raw `r || s`, both
     /// forms of `s` accepted.
     public func verifies(_ signature: Data, over message: Data) -> Bool {
-        guard let rawBytes else { return false }
-        switch algorithm {
-        case .p256:
-            guard let key = try? P256.Signing.PublicKey(x963Representation: rawBytes),
-                let ecdsa = try? P256.Signing.ECDSASignature(rawRepresentation: signature)
-            else { return false }
-            return key.isValidSignature(ecdsa, for: message)
-        case .ed25519:
-            guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: rawBytes) else { return false }
-            return key.isValidSignature(signature, for: message)
-        case nil:
-            return false
-        }
+        strictlyVerifies(signature, over: message)
     }
 }
 
@@ -838,9 +830,9 @@ public struct PairingClaim: Codable, Hashable, Sendable {
         offer: PairingOffer, name: String, platform: DevicePlatform, model: String, kem: PublicKey?,
         presence: DevicePresence, auth: any MessageSigner, decide: any MessageSigner
     ) async throws -> PairingClaim {
-        let bytes = claimBytes(
-            id: offer.id, keys: DevicePublicKeys(auth: auth.publicKey, decide: decide.publicKey, kem: kem),
-            presence: presence, platform: platform, name: name)
+        let keys = DevicePublicKeys(auth: auth.publicKey, decide: decide.publicKey, kem: kem)
+        try checkForm(pairing: offer.id, name: name, model: model, keys: keys)
+        let bytes = claimBytes(id: offer.id, keys: keys, presence: presence, platform: platform, name: name)
         let message = SigningDomain.pairingClaim.message(for: bytes)
         let mac = HMAC<SHA256>.authenticationCode(for: bytes, using: SymmetricKey(data: offer.secret))
         return PairingClaim(

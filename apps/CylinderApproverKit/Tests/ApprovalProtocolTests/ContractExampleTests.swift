@@ -4,7 +4,7 @@ import Testing
 
 @testable import ApprovalProtocol
 
-/// The examples of the contract (version 1.3) decode, and encode to the same fields.
+/// The examples of the contract (version 1.5) decode, and encode to the same fields.
 @Suite struct ContractExampleTests {
     @Test func request() throws {
         let request = try roundTrip(ApprovalRequest.self, Self.request)
@@ -104,6 +104,10 @@ import Testing
         #expect(Base64URL.decode("-__-") == Data([0xFB, 0xFF, 0xFE]))
         #expect(Base64URL.decode("+//+") == nil)
         #expect(Base64URL.decode("AA==") == nil)
+        #expect(Base64URL.decode("AA") == Data([0]))
+        #expect(Base64URL.decode("AB") == nil)  // spare bits: a second text for the same byte
+        #expect(Base64URL.decode("AAB") == nil)
+        #expect(Base64URL.decode("AA\n") == nil)
         for length in 0..<5 {
             let data = Data(repeating: 7, count: length)
             #expect(Base64URL.decode(Base64URL.encode(data)) == data)
