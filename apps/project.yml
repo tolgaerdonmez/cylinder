@@ -58,6 +58,7 @@ targets:
       PRODUCT_BUNDLE_IDENTIFIER: $(APPROVER_BUNDLE_PREFIX).approver
       INFOPLIST_FILE: ApproverIOS/Info.plist
       CODE_SIGN_ENTITLEMENTS: ApproverIOS/ApproverIOS.entitlements
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - package: CylinderApproverKit
         products: [ApprovalProtocol, ApprovalKeys, HubClient, ApproverCore, ApproverUI]

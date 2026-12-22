@@ -39,3 +39,17 @@ The key checks are in [signing.md](signing.md), "Checks by hand". With a release
 - [ ] With Tailscale off on the Mac, the panel says within about five minutes that phones cannot reach it.
 - [ ] In a full screen app, a request's notification opens the panel or the window with that request.
 - [ ] VoiceOver reads the menu bar item with its count, and the panel from top to bottom.
+
+## iPhone app
+
+What the simulator cannot do. With a build of `ios-install.sh`, paired with the fake hub through Tailscale Serve.
+
+| Check | Expected |
+|---|---|
+| Pairing by QR code: first another QR code, then the one of the Mac | The camera is asked for once. "That is not a pairing code" for the first; the second leads to "Pair with this hub?" |
+| The camera refused | The scanner says so and offers Settings; pasting a link works |
+| A new request while the phone is locked for an hour or more | One notification, without what is asked for. The badge fits. The next refresh posts no second one |
+| Tap it, and swipe it to "Open" | Both open the request; nothing is approved |
+| Decide it on the Mac, then wait for the next refresh | The notification and the badge are gone |
+| The Face ID prompt over an opened request | The app stays connected, and approve goes through |
+| Widget on the Home Screen and the Lock Screen | Count, nearest end and "as of" are right after leaving the app, and it asks the hub itself about every 30 minutes |

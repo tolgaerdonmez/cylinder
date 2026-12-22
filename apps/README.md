@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status:** the package works against the hub and has every screen. The Mac app is built, the iPhone app is still a placeholder; the widget and the notification extension are written.
+**Status:** the package works against the hub and has every screen, and both apps are built around it. The screens are being replaced by a new design, a deck of cards.
 
 ## Test
 
@@ -33,9 +33,10 @@ apps/scripts/gen.sh
 apps/scripts/mac-build.sh adhoc    # the Mac app without an Apple account, at apps/build/ApproverMac.app
 apps/scripts/mac-install.sh        # install it to /Applications and start it
 apps/scripts/ios-install.sh        # the iPhone app; needs a team and the local signing file
+apps/scripts/ios-simulator.sh      # the iPhone app in a simulator, without an Apple account
 ```
 
-Each takes `--dry-run`. [docs/signing.md](docs/signing.md) has the modes, what needs you, where the keys are, and the checks by hand.
+The first three take `--dry-run`. [docs/signing.md](docs/signing.md) has the modes, what needs you, where the keys are, and the checks by hand.
 
 ## Layout
 
@@ -181,6 +182,28 @@ Nothing in it is real: software keys in memory, a dialog that plays Touch ID, a 
 
 **Release build without an Apple account:** `apps/scripts/mac-build.sh adhoc`, then `apps/scripts/mac-install.sh`. It uses the Secure Enclave and one item in your login keychain. What only you can check is in [docs/manual-checks.md](docs/manual-checks.md).
 
+## iPhone app
+
+`ApproverIOS/` puts the screens around a live session: `AppModel` holds it and tells it when the app is in front, `Notifications` posts what the core decides, `BackgroundTasks` asks for the next refresh, `QRScanner` reads the pairing code.
+
+**In the simulator**, against the fake hub. The app takes only `https` addresses, so the script puts a TLS proxy before the hub; its certificate is made for the run and only the simulator trusts it.
+
+```sh
+xcrun simctl boot "iPhone 17"                                 # any iPhone; or name one in APPROVER_SIMULATOR
+apps/scripts/ios-simulator.sh hub --scene two-pending         # leave it running; it prints a pairing link
+apps/scripts/ios-simulator.sh                                 # in a second terminal: builds, installs, starts
+```
+
+Choose "Paste a link" in the app, compare the six words, type `yes` in the hub's terminal.
+
+- A debug build has its keys in memory: pair again after each start. It can approve `word` requests and never `strong` ones, unless started with `-faceid YES`: then a dialog plays Face ID, for the fake hub only. `-camera YES` offers the scanner, whose camera then does not start (`DebugOptions`).
+- The simulator has no camera for the scanner and no background refresh. Links work: `xcrun simctl openurl booted cylinder-approver://pending`.
+- **Notifications**: the permission is asked for after pairing. The text names the box and whether the request is strong, more only with "Show details" on. The one action is "Open", the same as a tap. No banner while the list of requests is on screen.
+- **Background refresh** is `<bundle id>.refresh`, asked for when the app leaves the screen and again in each refresh. On an iPhone, a debugger can start it: `_simulateLaunchForTaskWithIdentifier:`.
+- **Widget**: reloaded when a count, the nearest end or the pairing changes, and when the app leaves the screen.
+- **App icon**: `Assets.xcassets/AppIcon.appiconset`, each size as default, dark and tinted. Keep the single sizes: 1024 px is a different drawing, and its maze is unreadable on the phone.
+- **Push** is not connected in the app: it passes no `PushConfiguration` and asks for no token. That is to be added with the hub's push.
+
 ## Fake hub
 
 A hub that pretends: for tests in process, and for scenes the real hub cannot produce on demand. For everything else use the real one, `cy-hub serve --dev`.
@@ -234,7 +257,7 @@ apps/scripts/real-hub.sh --bin <folder>  # uses the ones in a folder
 | Widget | Count, nearest end and "as of" time; it asks the hub itself about every 30 minutes | The same |
 | Mac app | At once while it runs | The same |
 
-To switch push on later: set `APPROVER_PUSH = YES` in the local signing file (needs a paid team), run `gen.sh`, and have a hub that reports `features.push`. The build then contains `ApproverNotificationService`, which fetches and checks a request before it changes the push's text. Until the hub offers push, the app makes no push call and asks for nothing.
+To switch push on later: set `APPROVER_PUSH = YES` in the local signing file (needs a paid team), run `gen.sh`, and have a hub that reports `features.push`, and connect the app ("iPhone app"). The build then contains `ApproverNotificationService`, which fetches and checks a request before it changes the push's text. Until the hub offers push, the app makes no push call and asks for nothing.
 
 The widget and the extension read their keys through the shared keychain group. A debug or unsigned build has none, so there the widget only shows the app's last file, or "Not paired".
 
