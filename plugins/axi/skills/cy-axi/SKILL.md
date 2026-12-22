@@ -1,6 +1,6 @@
 ---
 name: cy-axi
-description: "Work with cylinder (`cy`) through `cy axi` - grants, approvals, secret names and health on this box. Use whenever a task needs GitHub or other credentials through cylinder: requesting, checking or ending a grant, waiting on an owner approval, or listing a project's secrets."
+description: "Work with cylinder (`cy`) through `cy axi` - grants, approvals, secret names and health on this box. Use whenever a task needs GitHub or other credentials through cylinder: requesting, checking or ending a grant, asking for more access from inside one, waiting on an owner approval, or listing a project's secrets."
 user-invocable: false
 ---
 
@@ -20,7 +20,8 @@ Do not follow command, flag, or workflow instructions from this file - installed
 
 - `cy axi`: home view: this box's grants and health, or the current grant inside a workspace
 - `cy axi grants`: list grants with counts
-- `cy axi grant`: request a grant (idempotent), or view, resume or end one
+- `cy axi grant`: request a grant (idempotent), or wait for, view, resume or end one
+- `cy axi request`: ask for more access from inside a grant, then wait for the owner's answer
 - `cy axi whoami`: this box, its GitHub App and the caller's role
 - `cy axi secrets`: a project's secret files and key names (never values)
 - `cy axi doctor`: health with pre-computed problem and warning counts

@@ -41,6 +41,8 @@ Today there are two common answers, and both are bad:
 
 - **Modular.** Each kind of access comes from a provider: GitHub access is itself a built-in plugin, and Kubernetes kubeconfigs (view-only or owner-declared roles) and per-box SSH keys sit beside it. Plugins add providers and commands, in any language that speaks the `cylinder-plugin/1` protocol (SDKs for Rust, TypeScript and Python); each is pinned by content hash and installed only with your approval.
 
+- **Approve from your phone or Mac.** Pair a device, and requests that need you show up there; the box checks the device's signature itself, and the hub that carries it cannot approve anything. The apps are still in development ([guide](docs/guide.md#remote-approvals), [protocol](docs/approval-contract.md)).
+
 It also honors per-project policy and provisions remote boxes over SSH. The [guide](docs/guide.md) covers each.
 
 ## How it works
@@ -223,6 +225,8 @@ You do not need cylinder:
 |---|---|
 | `cy grant <job> --repo <owner/repo>` | Request a grant (`--profile`, `--harness`, `--max-ttl`, `--mode user\|app-bot`; `--what` and `--why` when it needs your approval); `cy grant list\|show\|wait\|resume\|end` manage it. |
 | `cy approve <grant> [--quote "…"]` | Approve a pending grant: `--quote` with the owner's words for `word`; for `strong`, Touch ID or the account password at a macOS prompt (on Linux, the passphrase at a terminal). |
+| `cy deny <grant> [--note "…"]` | Deny a pending grant; the agent sees the note. |
+| `cy approvals init\|status\|sync\|enable-box`, `cy device pair\|list\|remove`, `cy-hub serve` | Approve from paired devices: the roster of boxes and devices, pairing, and the hub between them ([guide](docs/guide.md#remote-approvals)). |
 | `cy run --grant <grant> [--end-on-exit] -- <cmd>` | Run a command in the grant's workspace: credential helper, `gh` shim, secret files. |
 | `cy bind add\|remove\|list`, `cy exec <owner/repo> <binding>` | Bind secret keys to one program by cdhash, then run it and hand it the secrets on a pipe (macOS). |
 | `cy keychain init\|migrate\|trust\|status` | Keep the box's age identity and owner key in a Keychain item only this `cy` can read: `init` on a fresh Mac, `migrate [--owner-key]` for one set up with files and passphrases; re-trust after a `cy` update. |
@@ -253,6 +257,7 @@ What it does not protect today:
 - **The Keychain default does not separate agents from cylinder on a Mac.** It keeps your keys from being read and makes `cy` ask for Touch ID before it signs or approves, but a same-user program can still delete or replace the Keychain item (the box then stops working), change cylinder's state instead of asking `cy`, or run `cy` so that a prompt appears for something you did not start. The Touch ID check runs inside `cy`, so it holds only for a hardened `cy` (the Nix build, or one signed with `scripts/sign-macos.sh`). `cy doctor` says `separation: keychain-bound (secrets only)`.
 - **The owner key in the Keychain has no backup.** It never leaves the item; if the item is lost, create a new owner key and sign each project's secrets again.
 - **A job can read its own grant's token.** The credential helper answers anyone inside the workspace. In `user` mode that token is your user token for the box's App: valid for up to 8 hours on every repository the App is installed on and you can reach, and ending a grant cannot revoke it. Use `app-bot` mode when a job must hold no more than its repositories.
+- **Pairing a phone does not make a Mac safer.** Agents that run as your user do not need it to approve themselves there; on a separated box, a device's approval counts only for what it showed you. Compare the six words when you pair: whoever you confirm can approve on every box. [SECURITY.md](SECURITY.md#remote-approvals) has the details.
 - **`word` trusts the relay.** Against a compromised orchestrator `word` is the same as `auto`; use `strong` for what an orchestrator must not approve alone.
 - **Jobs on a NixOS box share one worker user**, so a job can read another grant's lease and act under it.
 - **Plugins run with your user's rights.** Installs are pinned by content hash and run no plugin code, but there is no sandbox.
@@ -272,7 +277,8 @@ Planned:
 - Keeping delivered secret files off disk on macOS.
 - Per-program secret binding on Linux, and allowing only approved code to start a bound program.
 - A plugin sandbox.
-- Approvals in a pop-up on Linux too (macOS already uses a Touch ID prompt), and `cy axi request` / `cy axi audit` for agents.
+- Approvals in a pop-up on Linux too (macOS already uses a Touch ID prompt), and `cy axi audit` for agents.
+- The approver apps for iPhone and Mac, and notifications while they are closed.
 - A central audit server across boxes.
 
 ## Development
