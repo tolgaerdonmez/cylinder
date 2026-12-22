@@ -102,6 +102,8 @@ mod tests {
     use super::*;
     use crate::source::Source;
 
+    const NONE: [String; 0] = [];
+
     fn paths(text: &str) -> Vec<String> {
         let source = Source::parse("src/x.rs", text).unwrap();
         let mut all: Vec<String> = imports(&source.tokens)
@@ -133,7 +135,7 @@ mod tests {
         );
         assert_eq!(
             paths("#[cfg(test)] mod tests { use crate::app::App; }"),
-            [] as [std::string::String; 0]
+            NONE
         );
     }
 

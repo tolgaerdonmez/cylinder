@@ -46,7 +46,10 @@ const SILENCERS: &[&str] = &[
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let root = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+    // Cargo names the checkout it runs in; worktrees may share one built binary.
+    let own = std::env::var("CARGO_MANIFEST_DIR")
+        .unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_owned());
+    let root = PathBuf::from(own).join("../..");
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let base = args
         .iter()

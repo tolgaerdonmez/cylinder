@@ -73,21 +73,15 @@
 "src/workspace.rs" = 2
 
 [long-file]
-"crates/cylinder-approval/tests/generate.rs" = 1400
 "crates/cylinder-core/src/journal.rs" = 1400
 "crates/cylinder-hub/src/dev/world.rs" = 1050
 "crates/cylinder-plugin-host/src/host.rs" = 1450
 "src/approval/owner.rs" = 1100
 "src/cli.rs" = 1500
-"src/grant/mod.rs" = 2050
-"src/k8s.rs" = 1800
+"src/grant/mod.rs" = 2000
+"src/k8s.rs" = 1450
 "src/plugins/cli.rs" = 1400
-"src/plugins/sources.rs" = 1050
-"src/secrets/root.rs" = 1250
-"tests/approvals.rs" = 1250
-"tests/axi.rs" = 1150
-"tests/grants.rs" = 1650
-"tests/priv.rs" = 1750
+"src/secrets/root.rs" = 1100
 
 [print]
 "src/bind_cli.rs" = 35

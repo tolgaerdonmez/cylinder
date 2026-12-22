@@ -47,7 +47,10 @@ pub const RULES: &[(&str, &str)] = &[
         "unused-public",
         "a public function has a caller outside the tests",
     ),
-    ("long-file", "a file stays under 1000 lines"),
+    (
+        "long-file",
+        "a file stays under 1000 lines, its tests not counted",
+    ),
 ];
 
 /// Lines a file may have.
@@ -220,10 +223,13 @@ fn anywhere(source: &Source) -> Vec<Hit> {
             hits.push(Hit::new("dropped-result", &source.path, d.line, text));
         }
     }
-    if source.lines.len() > MAX_LINES {
-        let text = format!("{} lines; split it by subject", source.lines.len());
+    if source.code_lines > MAX_LINES {
+        let text = format!(
+            "{} lines without its tests; split it by subject",
+            source.code_lines
+        );
         hits.push(Hit {
-            weight: source.lines.len().div_ceil(LINE_STEP) * LINE_STEP,
+            weight: source.code_lines.div_ceil(LINE_STEP) * LINE_STEP,
             ..Hit::new("long-file", &source.path, 1, text)
         });
     }
@@ -368,6 +374,8 @@ fn exceptions(rules: &Rules, sources: &[Source], hits: Vec<Hit>) -> Vec<Hit> {
 mod tests {
     use super::*;
 
+    const NONE: [String; 0] = [];
+
     fn run_with(rules: &str, files: &[(&str, &str)]) -> Vec<String> {
         let sources: Vec<Source> = files
             .iter()
@@ -415,7 +423,7 @@ mod tests {
                 rules,
                 &[("crates/a/src/lib.rs", on), ("crates/a/src/b.rs", "")]
             ),
-            [] as [std::string::String; 0]
+            NONE
         );
     }
 
@@ -431,16 +439,13 @@ mod tests {
                 "raw-write src/a.rs:4"
             ]
         );
-        assert_eq!(
-            run("crates/cylinder-hub/src/a.rs", text),
-            [] as [std::string::String; 0]
-        );
+        assert_eq!(run("crates/cylinder-hub/src/a.rs", text), NONE);
         assert_eq!(
             run(
                 "src/a.rs",
                 &format!("#[cfg(test)]\nmod tests {{\n{text}\n}}")
             ),
-            [] as [std::string::String; 0]
+            NONE
         );
     }
 
@@ -452,11 +457,11 @@ mod tests {
         );
         assert_eq!(
             run("src/a.rs", "fn f() { harden(&mut Command::new(\"git\")); }"),
-            [] as [std::string::String; 0]
+            NONE
         );
         assert_eq!(
             run("src/a.rs", "fn f() { Command::new(\"git\").env_clear(); }"),
-            [] as [std::string::String; 0]
+            NONE
         );
     }
 
@@ -466,14 +471,14 @@ mod tests {
         assert_eq!(run("src/a.rs", hit), ["secret-debug src/a.rs:2"]);
         assert_eq!(
             run("src/a.rs", "#[derive(Clone)]\nstruct A { token: String }"),
-            [] as [std::string::String; 0]
+            NONE
         );
         assert_eq!(
             run(
                 "src/a.rs",
                 "#[derive(Debug)]\nstruct A { token_count: u32, lease_hash: String }"
             ),
-            [] as [std::string::String; 0]
+            NONE
         );
         let variant = "#[derive(Debug)]\nenum Op { End { lease: String } }";
         assert_eq!(run("src/a.rs", variant), ["secret-debug src/a.rs:2"]);
@@ -487,14 +492,14 @@ mod tests {
         );
         assert_eq!(
             run("src/a.rs", "fn f() {\n // best effort\n let _ = save();\n}"),
-            [] as [std::string::String; 0]
+            NONE
         );
         assert_eq!(
             run(
                 "src/a.rs",
                 "fn f() {\n let _ = write!(s, \"x\");\n let _ = unused;\n}"
             ),
-            [] as [std::string::String; 0]
+            NONE
         );
     }
 
@@ -513,10 +518,7 @@ mod tests {
             &[("src/a.rs", "pub fn lonely() {}"), ("tests/t.rs", test)],
         );
         assert_eq!(found, ["unused-public src/a.rs:1"]);
-        assert_eq!(
-            run("src/a.rs", "pub fn used() {}\nfn g() { used() }"),
-            [] as [std::string::String; 0]
-        );
+        assert_eq!(run("src/a.rs", "pub fn used() {}\nfn g() { used() }"), NONE);
     }
 
     #[test]
@@ -524,16 +526,15 @@ mod tests {
         let source = Source::parse("src/a.rs", &"\n".repeat(1001)).unwrap();
         let hits = check(&Rules::default(), &[source]);
         assert_eq!((hits[0].rule, hits[0].weight), ("long-file", 1050));
-        assert_eq!(
-            run("src/a.rs", &"\n".repeat(1000)),
-            [] as [std::string::String; 0]
-        );
+        assert_eq!(run("src/a.rs", &"\n".repeat(1000)), NONE);
+        let tests = format!("#[cfg(test)]\nmod tests {{{}}}", "\n".repeat(2000));
+        assert_eq!(run("src/a.rs", &tests), NONE);
     }
 
     #[test]
     fn exceptions_need_a_reason_and_a_use() {
         let ok = "fn f() {\n // allow(print): the shell reads this line\n println!(\"x\");\n}";
-        assert_eq!(run("src/a.rs", ok), [] as [std::string::String; 0]);
+        assert_eq!(run("src/a.rs", ok), NONE);
         let bare = "fn f() {\n // allow(print)\n println!(\"x\");\n}";
         assert_eq!(
             run("src/a.rs", bare),
@@ -545,7 +546,7 @@ mod tests {
             "[[allow]]\nrule = \"print\"\npath = \"src/a.rs\"\nreason = \"it is the printer\"";
         assert_eq!(
             run_with(rules, &[("src/a.rs", "fn f() { println!(\"x\"); }")]),
-            [] as [std::string::String; 0]
+            NONE
         );
         assert_eq!(
             run_with(rules, &[("src/b.rs", "")]),

@@ -191,6 +191,8 @@ mod tests {
     use crate::imports::imports;
     use crate::source::Source;
 
+    const NONE: [String; 0] = [];
+
     fn rules() -> Rules {
         toml::from_str(
             r#"
@@ -223,25 +225,19 @@ mod tests {
         let found = hits("src/clock.rs", "use crate::cli::run;");
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("`clock` (base) uses `cli` (front)"));
-        assert_eq!(
-            hits("src/cli.rs", "use crate::clock::Clock;"),
-            [] as [std::string::String; 0]
-        );
+        assert_eq!(hits("src/cli.rs", "use crate::clock::Clock;"), NONE);
     }
 
     #[test]
     fn the_longest_entry_places_a_module() {
-        assert_eq!(
-            hits("src/clock.rs", "use crate::privileged::active;"),
-            [] as [std::string::String; 0]
-        );
+        assert_eq!(hits("src/clock.rs", "use crate::privileged::active;"), NONE);
         assert_eq!(
             hits("src/clock.rs", "use crate::privileged::server::run;").len(),
             1
         );
         assert_eq!(
             hits("src/privileged/server.rs", "use crate::cli::run;"),
-            [] as [std::string::String; 0]
+            NONE
         );
     }
 
@@ -277,7 +273,7 @@ mod tests {
         );
         assert_eq!(
             run("package.name = \"high\"\ndependencies.low = \"1\""),
-            [] as [std::string::String; 0]
+            NONE
         );
         assert!(run("package.name = \"new\"")[0].contains("is not in quality/rules.toml"));
     }

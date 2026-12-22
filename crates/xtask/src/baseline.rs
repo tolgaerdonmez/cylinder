@@ -123,6 +123,8 @@ pub fn raised(now: &Counts, base: &Counts) -> Vec<String> {
 mod tests {
     use super::*;
 
+    const NONE: [String; 0] = [];
+
     fn hits(n: usize) -> Vec<Hit> {
         (1..=n)
             .map(|line| Hit::new("print", "src/a.rs", line, "x"))
@@ -132,7 +134,7 @@ mod tests {
     #[test]
     fn a_new_hit_fails_and_an_old_one_does_not() {
         let old = count(&hits(2));
-        assert_eq!(compare(&hits(2), &old), [] as [std::string::String; 0]);
+        assert_eq!(compare(&hits(2), &old), NONE);
         assert_eq!(compare(&hits(3), &old).len(), 3, "all places are shown");
         assert_eq!(compare(&hits(1), &count(&[])), ["src/a.rs:1: [print] x"]);
     }
@@ -159,14 +161,8 @@ mod tests {
     fn the_base_branch_catches_a_raised_number() {
         assert_eq!(raised(&count(&hits(3)), &count(&hits(2))).len(), 1);
         assert_eq!(raised(&Counts::new(), &count(&hits(2))).len(), RULES.len());
-        assert_eq!(
-            raised(&count(&hits(1)), &count(&hits(2))),
-            [] as [std::string::String; 0]
-        );
-        assert_eq!(
-            raised(&count(&hits(1)), &Counts::new()),
-            [] as [std::string::String; 0]
-        );
+        assert_eq!(raised(&count(&hits(1)), &count(&hits(2))), NONE);
+        assert_eq!(raised(&count(&hits(1)), &Counts::new()), NONE);
     }
 
     #[test]

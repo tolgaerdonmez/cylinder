@@ -46,6 +46,8 @@ pub struct Source {
     /// Relative to the repository root, with `/`.
     pub path: String,
     pub lines: Vec<String>,
+    /// Lines outside test code.
+    pub code_lines: usize,
     pub tokens: Vec<Token>,
     pub functions: Vec<Function>,
     /// `pub` functions outside trait impls, by name and line.
@@ -76,8 +78,21 @@ impl Source {
                     .iter()
                     .any(|(from, to)| (*from..=*to).contains(&token.line));
         }
+        let is_test = |n: usize| {
+            collect
+                .test_lines
+                .iter()
+                .any(|(a, b)| (*a..=*b).contains(&n))
+        };
+        let all = text.lines().count();
+        let code_lines = if is_test_file(path) {
+            0
+        } else {
+            (1..=all).filter(|n| !is_test(*n)).count()
+        };
         Ok(Self {
             path: path.to_owned(),
+            code_lines,
             lines: text.lines().map(str::to_owned).collect(),
             tokens,
             functions: collect.functions,
