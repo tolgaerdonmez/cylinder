@@ -133,8 +133,8 @@ An `approve` decision MAY carry `constraints.max_ttl_ms`. The box SHALL accept i
 A box SHALL apply a command only if its signature (domain `cylinder-approval-command/1`) verifies under the auth key or decide key of a device on its current roster, `box` is its own name, the time is before the command's `expires_at`, `expires_at` is at most 24 hours after `issued_at`, and the command id was not applied before.
 
 #### Scenario: A command sent twice or too late
-- **WHEN** the same command arrives a second time, or after its `expires_at`
-- **THEN** the box applies nothing and reports `already_ended` or `expired`
+- **WHEN** the same command arrives a second time, or a new one after its `expires_at`
+- **THEN** the box applies nothing and reports the first result again (`applied` stays `applied`), or `expired`
 
 ### Requirement: The grant.end command ends a grant and its children
 The only command SHALL be `grant.end`: it SHALL end the grant and every grant made from it and audit `grant.ended` with the device id. Ending a grant that is already over SHALL report `already_ended`.

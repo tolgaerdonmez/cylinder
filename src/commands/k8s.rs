@@ -272,6 +272,13 @@ fn role_kubeconfig(
     out: &Path,
 ) -> CyResult<Report> {
     if decision.verdict != Verdict::Auto {
+        if decision.verdict != Verdict::Deny {
+            crate::approval::waiting(
+                app,
+                &format!("a kubeconfig with the role {role}"),
+                decision.capability.as_deref(),
+            );
+        }
         return Ok(pending(
             decision,
             "role kubeconfigs are minted directly only when policy makes them `auto` (an owner \
@@ -396,7 +403,17 @@ async fn ssh_keys_on(
         &format!("register the SSH keys of box {} on GitHub", name.as_str()),
     )? {
         approve::OwnerAnswer::Factor(f) => f,
-        answer => return Ok(pending(&decision, &hint(answer.hint(passphrase_hint)))),
+        answer => {
+            crate::approval::waiting(
+                app,
+                &format!(
+                    "registering the SSH keys of box {} on GitHub",
+                    name.as_str()
+                ),
+                decision.capability.as_deref(),
+            );
+            return Ok(pending(&decision, &hint(answer.hint(passphrase_hint))));
+        }
     };
     let approval = Approval {
         factor: Some(factor),

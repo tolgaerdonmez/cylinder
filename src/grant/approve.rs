@@ -155,19 +155,120 @@ pub fn owner_factor(app: &App, reason: &str) -> CyResult<OwnerAnswer> {
     }
 }
 
-/// `cy approve <id>` without a quote: approves a pending `strong` grant with an owner factor,
-/// or leaves it pending (exit 3) when nobody can give one here.
+/// What the prompt for a decision about a grant says: cylinder's summary, then the requester's
+/// words, marked as such.
+fn decision_reason(verb: &str, g: &super::Grant) -> String {
+    let mut reason = format!("{verb} grant {}: {}", g.id, reason_text(&g.summary, 300));
+    if let Some(explanation) = &g.explanation {
+        let _ = write!(reason, "; {explanation}");
+    }
+    reason
+}
+
+/// The owner key and the open request of `g`, when this machine can sign a decision about it: its
+/// Keychain root holds the owner key and the grant has a request. The owner is asked first.
+fn signed_here(app: &App, g: &super::Grant, verb: &str) -> CyResult<Option<SignHere>> {
+    if g.state != State::Pending || !uses_presence(app)? {
+        return Ok(None);
+    }
+    let Some(request) = crate::approval::open_request(app, &g.id)? else {
+        return Ok(None);
+    };
+    // Read the key first: no prompt for something that cannot be signed.
+    let key = crate::secrets::root::owner_signing_key(&app.state_dir)
+        .map_err(crate::boxes::secret_error)?;
+    match app.presence.confirm(&decision_reason(verb, g)) {
+        Ok(()) => Ok(Some(SignHere::Yes(Box::new(key), request))),
+        Err(PresenceError::Declined(why)) => Err(CyError::new(
+            "approval.not_confirmed",
+            format!("the owner did not confirm ({why})"),
+        )),
+        Err(PresenceError::Unavailable(why)) => Ok(Some(SignHere::NoPresence(why))),
+    }
+}
+
+enum SignHere {
+    /// The owner confirmed: sign a decision about this request.
+    Yes(Box<ed25519_dalek::SigningKey>, String),
+    /// No prompt could be shown, and why.
+    NoPresence(String),
+}
+
+/// `cy deny <id>`: on a machine that holds the owner key, a decision signed after the owner
+/// confirmed it; elsewhere, or where no prompt can be shown, the orchestrator's denial.
 ///
 /// # Errors
 ///
-/// A grant that is not `strong` or not pending, a job approving, a wrong passphrase, or the
+/// `approval.job` when a job denies, a grant that is not pending, a note that is too long, or the
 /// owner declined the prompt.
+pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
+    if super::requester_from_env().0 == Requester::Job {
+        return Err(CyError::new("approval.job", "a job cannot deny grants"));
+    }
+    super::sweep(app)?;
+    let note = clean_note(note)?;
+    let g = get(&*app.journal()?, id)?;
+    let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny")? else {
+        return super::deny(app, id, DecidedBy::Quote, note.as_deref());
+    };
+    crate::approval::owner::decide(
+        app,
+        &key,
+        &request,
+        cylinder_approval::Verb::Deny,
+        note.as_deref(),
+    )?;
+    let mut report = result(app, &get(&*app.journal()?, id)?);
+    report.outcome = Outcome::Ok;
+    Ok(report)
+}
+
+/// `cy approve <id>` without a quote. On a machine that holds the owner key, a grant with an
+/// approval request (`word` or `strong`) is approved by a decision signed after the owner
+/// confirmed it. Else a pending `strong` grant is approved with an owner factor. It stays pending
+/// (exit 3) when nobody can confirm here.
+///
+/// # Errors
+///
+/// A `word` grant without a request, a grant that is not pending, a job approving, a wrong
+/// passphrase, or the owner declined the prompt.
 pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
     if super::requester_from_env().0 == Requester::Job {
         return Err(CyError::new("approval.job", "a job cannot approve grants"));
     }
     super::sweep(app)?;
     let g = get(&*app.journal()?, id)?;
+    let needs = g.verdict;
+    let pending = |reason: &str, text: String| {
+        Report::with(
+            Outcome::Pending,
+            json!({ "grant": id, "state": "pending", "needs": needs, "reason": reason }),
+            text,
+        )
+    };
+    let no_presence = |why: &str| {
+        pending(
+            "no presence prompt",
+            format!(
+                "grant {id} stays pending: a `{needs}` approval needs the owner at this Mac to \
+                 confirm with Touch ID or the account password ({why})"
+            ),
+        )
+    };
+    match signed_here(app, &g, "approve")? {
+        Some(SignHere::Yes(key, request)) => {
+            crate::approval::owner::decide(
+                app,
+                &key,
+                &request,
+                cylinder_approval::Verb::Approve,
+                None,
+            )?;
+            return Ok(result(app, &get(&*app.journal()?, id)?));
+        }
+        Some(SignHere::NoPresence(why)) => return Ok(no_presence(&why)),
+        None => {}
+    }
     if g.verdict != Verdict::Strong {
         return Err(CyError::new(
             "approval.quote_missing",
@@ -177,30 +278,13 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
     if g.state != State::Pending {
         return Err(not_pending(&g));
     }
-    let mut reason = format!("approve grant {id}: {}", reason_text(&g.summary, 300));
-    if let Some(explanation) = &g.explanation {
-        let _ = write!(reason, "; {explanation}");
-    }
-    let pending = |reason: &str, text: String| {
-        Report::with(
-            Outcome::Pending,
-            json!({ "grant": id, "state": "pending", "needs": "strong", "reason": reason }),
-            text,
-        )
-    };
-    match owner_factor(app, &reason)? {
+    match owner_factor(app, &decision_reason("approve", &g))? {
         OwnerAnswer::Factor(factor) => approve(app, id, &Evidence::Factor(factor)),
         OwnerAnswer::NoTerminal => Ok(pending(
             "no terminal",
             format!("grant {id} stays pending: a `strong` approval needs the owner at a terminal"),
         )),
-        OwnerAnswer::NoPresence(why) => Ok(pending(
-            "no presence prompt",
-            format!(
-                "grant {id} stays pending: a `strong` approval needs the owner at this Mac to \
-                 confirm with Touch ID or the account password ({why})"
-            ),
-        )),
+        OwnerAnswer::NoPresence(why) => Ok(no_presence(&why)),
     }
 }
 

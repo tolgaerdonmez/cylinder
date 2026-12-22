@@ -6,6 +6,8 @@
 //! plugin, workspaces, the token cache and the `cy` command line.
 
 pub mod app;
+pub mod approval;
+pub mod approvals_cli;
 pub mod bind_cli;
 pub mod boxes;
 pub mod cache;
@@ -14,6 +16,7 @@ pub mod clock;
 pub mod commands;
 pub mod config;
 pub mod delivery;
+pub mod device_cli;
 pub mod diff;
 pub mod exec;
 pub mod fsutil;
