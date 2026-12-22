@@ -392,7 +392,12 @@ impl GithubService {
     ///
     /// `github.repo_not_covered`, `github.account_not_allowed` or a call error.
     pub async fn installation_for(&self, owner: &str, repo: &str) -> CyResult<Installation> {
-        if !self.cfg.accounts.contains_key(owner) {
+        if !self
+            .cfg
+            .accounts
+            .keys()
+            .any(|o| o.eq_ignore_ascii_case(owner))
+        {
             return Err(CyError::new(
                 "github.account_not_allowed",
                 format!("account `{owner}` is not in the allowlist"),

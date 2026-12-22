@@ -159,25 +159,80 @@ pub struct RuleSet {
     pub labels: Vec<LabelRule>,
 }
 
-/// Whether `pattern` matches `s`; `*` matches any run of characters.
-#[must_use]
-pub fn matches(pattern: &str, s: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == s;
+/// The part of a capability string that is compared without regard to case: the resource, except
+/// what follows the project in a `secret:` resource. GitHub does not tell names apart by case; git
+/// does so for files, and sops for keys.
+fn caseless(capability: &str) -> std::ops::Range<usize> {
+    let Some(start) = capability.find(':').map(|i| i + 1) else {
+        return 0..0;
+    };
+    let end = capability.rfind('#').unwrap_or(capability.len()).max(start);
+    if !capability.starts_with("secret:") {
+        return start..end;
     }
+    let project = capability[start..end]
+        .match_indices('/')
+        .nth(1)
+        .map_or(end, |(i, _)| start + i);
+    start..project
+}
+
+/// `pattern` with the repository it names spelled as in a canonical capability.
+fn canonical(pattern: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((head, access)) = pattern.rsplit_once('#')
+        && (head.starts_with("github:") || head.starts_with("policy:"))
+        && !head.ends_with('*')
+    {
+        let name = super::capability::without_git(head.trim_end_matches('/'));
+        // `*.git` names no repository: leave it as it is rather than match everything.
+        if name.len() < head.len() && !name.ends_with(['*', '/', ':']) {
+            return format!("{name}#{access}").into();
+        }
+    }
+    pattern.into()
+}
+
+/// Whether `pattern` matches a canonical capability string; `*` matches any run of characters.
+/// Names are compared as their owner compares them: a resource without regard to case, except the
+/// file and key of a secret.
+#[must_use]
+pub fn matches(pattern: &str, capability: &str) -> bool {
+    let pattern = canonical(pattern);
+    let (s, fold) = (capability.as_bytes(), caseless(capability));
+    let at = |part: &[u8], from: usize| {
+        s.get(from..from + part.len()).is_some_and(|found| {
+            found.iter().zip(part).enumerate().all(|(i, (a, b))| {
+                a == b || (fold.contains(&(from + i)) && a.eq_ignore_ascii_case(b))
+            })
+        })
+    };
+    let parts: Vec<&[u8]> = pattern.split('*').map(str::as_bytes).collect();
     let (first, last) = (parts[0], parts[parts.len() - 1]);
-    if !s.starts_with(first) || !s[first.len()..].ends_with(last) {
+    if parts.len() == 1 {
+        return first.len() == s.len() && at(first, 0);
+    }
+    if s.len() < first.len() + last.len() || !at(first, 0) || !at(last, s.len() - last.len()) {
         return false;
     }
-    let mut rest = &s[first.len()..s.len() - last.len()];
+    let (mut from, end) = (first.len(), s.len() - last.len());
     for part in &parts[1..parts.len() - 1] {
-        match rest.find(part) {
-            Some(i) => rest = &rest[i + part.len()..],
-            None => return false,
+        let found = (from..=end.saturating_sub(part.len())).find(|i| at(part, *i));
+        match found {
+            Some(i) if i + part.len() <= end => from = i + part.len(),
+            _ => return false,
         }
     }
     true
+}
+
+/// [`matches`] for a pattern of resources alone.
+#[must_use]
+pub fn matches_resource(pattern: &str, capability: &super::Capability) -> bool {
+    let provider = capability.provider();
+    matches(
+        &format!("{provider}:{pattern}#"),
+        &format!("{provider}:{}#", capability.resource()),
+    )
 }
 
 impl RuleSet {
@@ -260,5 +315,76 @@ impl RuleSet {
             .iter()
             .filter(|r| r.applies(capability, labels))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_match_in_any_case() {
+        for (pattern, capability) in [
+            ("github:Acme/Lib#*", "github:acme/lib#contents=write"),
+            ("github:acme/L*#*=write", "github:acme/lib#contents=write"),
+            ("github:*/LIB#contents=*", "github:acme/lib#contents=write"),
+            ("github:acme/lib.git#*", "github:acme/lib#contents=write"),
+            ("github:acme/lib/#*", "github:acme/lib#contents=write"),
+            ("deploy:acme/Shop/*", "deploy:acme/shop/web#run"),
+            (
+                "secret:Acme/Ops/agent/key#read",
+                "secret:acme/ops/agent/key#read",
+            ),
+            (
+                "secret:*/Ops/agent/*#read",
+                "secret:Acme/ops/agent/KEY#read",
+            ),
+            ("*", "github:acme/lib#contents=write"),
+        ] {
+            assert!(matches(pattern, capability), "{pattern} {capability}");
+        }
+    }
+
+    #[test]
+    fn what_differs_does_not_match() {
+        for (pattern, capability) in [
+            ("github:acme/lib#*", "github:acme/lib2#contents=write"),
+            ("github:acme/lib#*", "github:acme/li#contents=write"),
+            ("GitHub:acme/lib#*", "github:acme/lib#contents=write"),
+            (
+                "github:acme/*#Contents=write",
+                "github:acme/lib#contents=write",
+            ),
+            // Not a name: it must not turn into `github:*#*`.
+            ("github:*.git#*", "github:acme/lib#contents=write"),
+            // Files and keys of a secret are told apart by case.
+            (
+                "secret:acme/ops/agent/key#read",
+                "secret:acme/ops/agent/KEY#read",
+            ),
+            (
+                "secret:acme/ops/Agent/*#read",
+                "secret:acme/ops/agent/key#read",
+            ),
+            ("aXbXa*aXa", "aXbXa"),
+            ("ab*ab", "ab"),
+            ("*a*a*", "a"),
+        ] {
+            assert!(!matches(pattern, capability), "{pattern} {capability}");
+        }
+    }
+
+    #[test]
+    fn a_resource_pattern_follows_the_same_rules() {
+        let c = |s: &str| super::super::Capability::parse(s).unwrap();
+        assert!(matches_resource(
+            "Acme/Shop-*",
+            &c("deploy:acme/shop-web#run")
+        ));
+        assert!(matches_resource("*", &c("github:acme/app#contents=read")));
+        assert!(!matches_resource(
+            "acme/ops/Agent/*",
+            &c("secret:acme/ops/agent/k#read")
+        ));
     }
 }

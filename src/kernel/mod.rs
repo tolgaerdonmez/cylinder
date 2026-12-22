@@ -214,9 +214,7 @@ impl Layers {
             owner: &self.owner,
             fallback: FALLBACK,
         };
-        let resource = Capability::parse(capability)
-            .map(|c| c.resource().to_owned())
-            .unwrap_or_default();
+        let parsed = Capability::parse(capability).ok();
         let floor = |e: project::Eval| Floor {
             verdict: e.verdict,
             labels: e.labels.into_iter().collect(),
@@ -237,11 +235,11 @@ impl Layers {
         };
         match &layer.accepted {
             Some(a) if a.hash == candidate.hash => {
-                floor(base.eval(layer, candidate, capability, &resource, true))
+                floor(base.eval(layer, candidate, capability, parsed.as_ref(), true))
             }
             Some(a) => {
-                let current = base.eval(layer, candidate, capability, &resource, false);
-                let accepted = base.eval(layer, a, capability, &resource, true);
+                let current = base.eval(layer, candidate, capability, parsed.as_ref(), false);
+                let accepted = base.eval(layer, a, capability, parsed.as_ref(), true);
                 let labels: BTreeSet<String> =
                     current.labels.union(&accepted.labels).cloned().collect();
                 Floor {
@@ -250,7 +248,7 @@ impl Layers {
                     reason: None,
                 }
             }
-            None => floor(base.eval(layer, candidate, capability, &resource, false)),
+            None => floor(base.eval(layer, candidate, capability, parsed.as_ref(), false)),
         }
     }
 }
@@ -327,7 +325,9 @@ impl Kernel {
     fn resolve(&self, capability: &str) -> Result<(Capability, Floor), String> {
         let capability = Capability::parse(capability).map_err(|e| e.to_string())?;
         if let Some(allowed) = self.config.accounts.get(capability.provider())
-            && !allowed.iter().any(|a| a == capability.account())
+            && !allowed
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(capability.account()))
         {
             return Err(format!(
                 "account `{}` is not in the `{}` allowlist",

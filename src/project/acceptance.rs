@@ -108,7 +108,10 @@ pub fn load(store: &Store, project: &ProjectId) -> cylinder_core::Result<Option<
         }
         Ok(conn
             .query_row(
-                &format!("{SELECT} WHERE project = ?1"),
+                // One project may have been accepted under two spellings: the latest counts.
+                &format!(
+                    "{SELECT} WHERE project = ?1 COLLATE NOCASE ORDER BY accepted_at DESC LIMIT 1"
+                ),
                 [project.as_str()],
                 row,
             )
@@ -135,6 +138,8 @@ pub fn list(store: &Store) -> cylinder_core::Result<Vec<ProjectId>> {
                 out.push(id);
             }
         }
+        out.sort();
+        out.dedup();
         Ok(out)
     })
 }
@@ -175,11 +180,16 @@ pub fn accept(
         let previous: Option<String> = tx
             .conn()
             .query_row(
-                "SELECT hash FROM policy_acceptance WHERE project = ?1",
+                "SELECT hash FROM policy_acceptance WHERE project = ?1 COLLATE NOCASE
+                 ORDER BY accepted_at DESC LIMIT 1",
                 [project.as_str()],
                 |r| r.get(0),
             )
             .optional()?;
+        tx.conn().execute(
+            "DELETE FROM policy_acceptance WHERE project = ?1 COLLATE NOCASE",
+            [project.as_str()],
+        )?;
         tx.conn().execute(
             "INSERT OR REPLACE INTO policy_acceptance
                  (project, hash, commit_id, policy, manifest, factor, accepted_at)

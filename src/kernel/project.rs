@@ -10,7 +10,8 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use super::rules::{RuleSet, matches};
+use super::Capability;
+use super::rules::{RuleSet, matches_resource};
 use super::verdict::Verdict;
 
 /// One parsed version of a project's policy inputs.
@@ -79,14 +80,18 @@ impl ProjectLayer {
         }
     }
 
-    /// Whether `resource` lies inside the project's resources under `rules`.
+    /// Whether `capability` lies inside the project's resources under `rules`.
     #[must_use]
-    pub fn covers(&self, rules: &ProjectRules, resource: &str) -> bool {
-        resource == self.name
-            || resource
-                .strip_prefix(self.name.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
-            || rules.resources.iter().any(|p| matches(p, resource))
+    pub fn covers(&self, rules: &ProjectRules, capability: &Capability) -> bool {
+        let resource = capability.resource();
+        let own = resource
+            .get(..self.name.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&self.name))
+            && matches!(resource.as_bytes().get(self.name.len()), None | Some(b'/'));
+        own || rules
+            .resources
+            .iter()
+            .any(|p| matches_resource(p, capability))
     }
 }
 
@@ -145,11 +150,11 @@ impl Base<'_> {
         layer: &ProjectLayer,
         rules: &ProjectRules,
         capability: &str,
-        resource: &str,
+        parsed: Option<&Capability>,
         trusted: bool,
     ) -> Eval {
         let plain = self.plain(capability);
-        if !layer.covers(rules, resource) {
+        if !parsed.is_some_and(|c| layer.covers(rules, c)) {
             return plain;
         }
         let mut labels = plain.labels.clone();

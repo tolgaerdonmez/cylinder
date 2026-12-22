@@ -291,12 +291,6 @@ async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delive
             output::errln(&stale_warning(set, stale));
         }
     }
-    let vars: BTreeMap<&str, &str> = grant
-        .request
-        .secret_env
-        .iter()
-        .map(|(name, key)| (key.as_str(), name.as_str()))
-        .collect();
     let mut audit = Vec::new();
     for (_, r) in &refs {
         let resource = delivery::resource(r);
@@ -311,10 +305,12 @@ async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delive
         let value = out.sets[set]
             .get(&r.file, &r.key)
             .ok_or_else(|| secrets_error(format!("`{resource}` was not returned")))?;
-        let how = if let Some(name) = vars.get(resource.as_str()) {
+        let named = &grant.request.secret_env;
+        let mut named = named.iter();
+        let how = if let Some((name, _)) = named.rfind(|(_, k)| delivery::same_key(k, &resource)) {
             out.vars
-                .push(((*name).to_owned(), set, r.file.clone(), r.key.clone()));
-            (*name).to_owned()
+                .push((name.clone(), set, r.file.clone(), r.key.clone()));
+            name.clone()
         } else {
             let dir = match &out.dir {
                 Some(dir) => dir,

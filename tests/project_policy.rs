@@ -554,3 +554,32 @@ async fn custom_source_and_project_scopes() {
     let bare = Kernel::new(KernelConfig::default(), Layers::default());
     assert_eq!(bare.decide(&rt.ctx(), CAP).await.verdict, Verdict::Strong);
 }
+
+/// A project is the same whatever the case of its name: what it tightens and what was accepted.
+#[tokio::test]
+async fn a_project_is_known_in_any_case() {
+    let own = owner(&rule("github:acme/*", "auto"), "");
+    let strict = inputs(Some(&rule(CAP, "strong")), None);
+    for name in ["Acme/App", "acme/app", "acme/app.git"] {
+        assert_eq!(
+            verdict(&own, name, &strict, None, CAP).await,
+            Verdict::Strong,
+            "{name}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("s.db")).unwrap();
+    let (old, new) = (
+        ProjectId::parse("Acme/App").unwrap(),
+        ProjectId::parse("acme/app").unwrap(),
+    );
+    assert_eq!(old, new);
+    let cause = Cause::new("kernel");
+    acceptance::accept(&store, &cause, &old, &strict, &factor()).unwrap();
+    assert!(acceptance::load(&store, &new).unwrap().is_some());
+    let loose = inputs(Some(&rule(CAP, "word")), None);
+    acceptance::accept(&store, &cause, &new, &loose, &factor()).unwrap();
+    let held = acceptance::load(&store, &old).unwrap().unwrap();
+    assert_eq!(held.hash, loose.hash());
+    assert_eq!(acceptance::list(&store).unwrap().len(), 1);
+}

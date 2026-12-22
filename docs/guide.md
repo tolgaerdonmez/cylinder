@@ -113,6 +113,7 @@ In `app-bot` mode, repository-only grants restrict installation tokens to the gr
 
 Policy tiers: `auto` grants at once; `word` is the orchestrator's level: it approves or denies in its own name, with a short reason that is stored and shown (`cy approve g_… --reason "…"` or `cy deny g_… --reason "…"`, then `cy grant resume g_…`), and the owner may decide first; `strong` is only the owner's and needs an owner factor: on a Mac whose owner key is in the Keychain, Touch ID or the account password at the macOS prompt `cy approve g_…` shows; elsewhere the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
+Names in a rule match as GitHub compares them: `github:Acme/App#*` is also `acme/app`, and a trailing `.git` does not count. The file and the key of a `secret:` capability are told apart by case. cylinder shows GitHub names in capabilities in lower case and refuses a name that has no such form.
 By default only the owner approves changing workflows (they can read the repository's CI secrets) and reading secrets outside `agent/`. A rule of yours that says `word` lets an orchestrator decide alone; write `strong` where you want to be asked.
 Scripts that still pass `--quote` keep working for `word`: the text is recorded as the orchestrator's reason.
 

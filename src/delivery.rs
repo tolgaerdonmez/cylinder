@@ -93,7 +93,7 @@ pub fn check_env(env: &BTreeMap<String, String>, capabilities: &[String]) -> Res
         .collect();
     for (name, key) in env {
         check_env_name(name).map_err(|e| format!("secret_env: {e}"))?;
-        if !granted.iter().any(|g| g == key) {
+        if !granted.iter().any(|g| same_key(g, key)) {
             return Err(format!(
                 "secret_env: `{name}` names `{}`, which the request does not grant (expected \
                  the resource of one of its `secret:<owner>/<repo>/<file>/<key>#read` capabilities)",
@@ -119,6 +119,17 @@ pub fn refs(capabilities: &[Capability]) -> CyResult<Vec<(Capability, SecretRef)
         }
     }
     Ok(out)
+}
+
+/// Whether two resources name the same secret key: the project without regard to case, the file and
+/// the key exactly.
+#[must_use]
+pub fn same_key(a: &str, b: &str) -> bool {
+    let parse = |resource: &str| {
+        let capability = Capability::parse(&format!("secret:{resource}#read")).ok()?;
+        SecretRef::from_capability(&capability).ok()?
+    };
+    parse(a).is_some_and(|a| Some(a) == parse(b))
 }
 
 /// The resource of a secret key, `<owner>/<repo>/<file>/<key>`: what `secret_env` names.

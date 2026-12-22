@@ -28,6 +28,7 @@ use crate::clock::rfc3339;
 use crate::fsutil;
 use crate::github::{Installation, Mode};
 use crate::host::Host;
+use crate::kernel::capability::without_git;
 use crate::kernel::prompt::{
     Explanation, MAX_WHAT, MAX_WHY, Prompt, StoredPrompt, one_line, quoted,
 };
@@ -830,6 +831,8 @@ fn unexplained(new: &NewGrant, verdict: Verdict) -> CyError {
     ))
 }
 
+/// `repo` as the request keeps it: checked, in the case it was given, without a trailing `.git`.
+/// Whatever could be another spelling of it is refused.
 fn validate_repo(repo: &str) -> CyResult<String> {
     let bad = || {
         CyError::new(
@@ -838,7 +841,7 @@ fn validate_repo(repo: &str) -> CyResult<String> {
         )
         .exit(crate::output::EXIT_USAGE)
     };
-    let (owner, name) = repo.split_once('/').ok_or_else(bad)?;
+    let (owner, name) = without_git(repo).split_once('/').ok_or_else(bad)?;
     let owner_ok = !owner.is_empty()
         && owner.len() <= 39
         && owner
@@ -848,6 +851,7 @@ fn validate_repo(repo: &str) -> CyResult<String> {
         && name.len() <= 100
         && name != "."
         && name != ".."
+        && without_git(name) == name
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
@@ -1117,12 +1121,14 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     Report::with(outcome, json, text)
 }
 
+/// The capabilities `profile` asks for on `repos`, whose names go in as GitHub compares them: in
+/// one case, so that no rule or label sees two spellings of a repository.
 fn expand(profile: &crate::config::Profile, repos: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for template in &profile.capabilities {
         if template.contains("{repo}") {
             for repo in repos {
-                out.push(template.replace("{repo}", repo));
+                out.push(template.replace("{repo}", &repo.to_ascii_lowercase()));
             }
         } else {
             out.push(template.clone());
@@ -1152,8 +1158,8 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         .iter()
         .map(|r| validate_repo(r))
         .collect::<CyResult<Vec<_>>>()?;
-    repos.sort();
-    repos.dedup();
+    repos.sort_by_key(|r| r.to_ascii_lowercase());
+    repos.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let harness = new
         .harness
         .clone()
