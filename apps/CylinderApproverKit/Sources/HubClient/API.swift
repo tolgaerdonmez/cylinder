@@ -1,6 +1,6 @@
-// The frozen interface of HubClient: `cylinder-hub/1` for a device (contract 1.3, section 5).
+// The frozen interface of HubClient: `cylinder-hub/1` for a device (contract 1.6, section 5).
 // Everything here is a report by the hub: it proves nothing. What a decision screen shows comes
-// from `HubRequest.signed` after `Verifier`. Ask the owner of the scaffold step before you change
+// from `HubRequest.signed` after `Verifier`. Ask the owner of the HubClient step before you change
 // a declaration.
 //
 // The module and its main type share the name `HubClient`, so write other types unqualified.
@@ -212,12 +212,13 @@ public struct HubInfo: Codable, Hashable, Sendable {
     public let protocols: [String]
     public let approval: [String]
     public let hubId: String
-    public let ownerKeyFingerprint: String
+    /// `nil` for a hub that has no roster yet, so nobody can be paired with it.
+    public let ownerKeyFingerprint: String?
     public let timeMs: UnixMs
     public let features: Features
     public let limits: Limits
     public init(
-        protocols: [String], approval: [String], hubId: String, ownerKeyFingerprint: String, timeMs: UnixMs,
+        protocols: [String], approval: [String], hubId: String, ownerKeyFingerprint: String?, timeMs: UnixMs,
         features: Features, limits: Limits
     ) {
         self.protocols = protocols
@@ -624,6 +625,7 @@ public struct HubGrant: Codable, Hashable, Sendable {
     public let children: [String]
     public let decidedBy: DecidedBy?
     public let device: String?
+    /// `text` is the capability string itself when the hub sends none.
     public let capabilities: [RequestedCapability]
     public let createdAt: UnixMs
     public let issuedAt: UnixMs?
@@ -670,6 +672,54 @@ public struct HubGrant: Codable, Hashable, Sendable {
     }
 
     public var ref: GrantRef { GrantRef(box: box, id: id) }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        box = try c.decode(String.self, forKey: .box)
+        id = try c.decode(String.self, forKey: .id)
+        seq = try c.decode(Int64.self, forKey: .seq)
+        state = try c.decode(GrantState.self, forKey: .state)
+        tier = try c.decode(Tier.self, forKey: .tier)
+        title = try c.decode(String.self, forKey: .title)
+        explanation = try c.decodeIfPresent(Explanation.self, forKey: .explanation)
+        summary = try c.decode(String.self, forKey: .summary)
+        job = try c.decodeIfPresent(String.self, forKey: .job)
+        profile = try c.decodeIfPresent(String.self, forKey: .profile)
+        repos = try c.decode([String].self, forKey: .repos)
+        mode = try c.decode(String.self, forKey: .mode)
+        harness = try c.decodeIfPresent(String.self, forKey: .harness)
+        requester = try c.decode(RequesterRole.self, forKey: .requester)
+        parentGrant = try c.decodeIfPresent(String.self, forKey: .parentGrant)
+        children = try c.decode([String].self, forKey: .children)
+        decidedBy = try c.decodeIfPresent(DecidedBy.self, forKey: .decidedBy)
+        device = try c.decodeIfPresent(String.self, forKey: .device)
+        capabilities = try c.decode([ReportedCapability].self, forKey: .capabilities).map(\.capability)
+        createdAt = try c.decode(UnixMs.self, forKey: .createdAt)
+        issuedAt = try c.decodeIfPresent(UnixMs.self, forKey: .issuedAt)
+        lastUsedAt = try c.decodeIfPresent(UnixMs.self, forKey: .lastUsedAt)
+        idleExpiresAt = try c.decodeIfPresent(UnixMs.self, forKey: .idleExpiresAt)
+        maxExpiresAt = try c.decodeIfPresent(UnixMs.self, forKey: .maxExpiresAt)
+        ending = try c.decode(Bool.self, forKey: .ending)
+        reportedAt = try c.decode(UnixMs.self, forKey: .reportedAt)
+    }
+}
+
+/// A capability in a grant. A request always has `text`, a grant may leave it out (contract 1.6).
+/// Then it is the capability string, as for a capability cylinder has no words for.
+private struct ReportedCapability: Decodable {
+    let capability: RequestedCapability
+
+    private enum CodingKeys: String, CodingKey { case capability, text, verdict, labels, access, severity }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let name = try c.decode(String.self, forKey: .capability)
+        capability = RequestedCapability(
+            capability: name, text: try c.decodeIfPresent(String.self, forKey: .text) ?? name,
+            verdict: try c.decode(Tier.self, forKey: .verdict), labels: try c.decode([String].self, forKey: .labels),
+            access: try c.decode(Access.self, forKey: .access),
+            severity: try c.decode(Severity.self, forKey: .severity))
+    }
 }
 
 public struct GrantPage: Codable, Hashable, Sendable {

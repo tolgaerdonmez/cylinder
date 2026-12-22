@@ -944,46 +944,170 @@ fn a_request_records_what_the_box_observed() {
     assert_ne!(body["audit"]["records"], json!([]));
 }
 
+/// What the job of `parent` sends to ask for the `strong` deployer profile.
+fn asking(parent: &str, lease: &str) -> Value {
+    json!({
+        "op": "request", "parent": parent, "lease": lease, "profile": "deployer",
+        "what": "Deploy the fix", "why": "The site is down",
+    })
+}
+
+/// The refused requests in the audit log: the parent and the reason.
+fn refusals(b: &PrivBox) -> Vec<(Value, Value)> {
+    b.audit()
+        .into_iter()
+        .filter(|r| r["action"] == "grant.request.refused")
+        .map(|r| (r["subject"].clone(), r["data"]["reason"].clone()))
+        .collect()
+}
+
 #[test]
-fn a_job_asks_only_with_its_own_lease() {
+fn a_worker_requests_with_its_lease() {
     if !enabled() {
         return;
     }
     let env = support::Env::app_bot();
-    let b = devbox(&env);
-    let (g1, g2) = (grant(&b, "w1"), grant(&b, "w2"));
-    let l1 = lease(&b, &g1);
+    let (b, _) = approving(&env);
+    let (mine, other) = (grant(&b, "fix-1"), grant(&b, "fix-2"));
     b.become_worker();
-    let ask = |parent: &str| {
-        json!({
-            "op": "request", "parent": parent, "lease": l1, "profile": "github-reader",
-            "repos": ["acme/lib"], "what": "Read the parser", "why": "The bug is there",
-        })
-    };
-    refused(&b, &ask(&g2), "priv.lease");
-    // What a job may ask for is not settled yet, so its own lease gets a clear no.
-    refused(&b, &ask(&g1), "grant.request.unavailable");
+    let lease = b.lease(&mine);
+    let (code, v) = b.call(&asking(&mine, &lease));
+    assert_eq!((code, &v["data"]["state"]), (3, &json!("pending")), "{v}");
+    let child = v["data"]["grant"].as_str().unwrap().to_owned();
+    assert_eq!(v["data"]["requester"], "job");
+    assert_eq!(v["data"]["subject"], "fix-1", "the parent's job");
+    assert_eq!(v["data"]["wait"], format!("cy grant wait {child}"));
+    // The same through `cy` inside the job; the name on the command line does not count.
+    let mut args = vec!["--json", "grant", "fix-2", "--profile", "deployer"];
+    args.extend(support::EXPLAINED);
     let mut cmd = b.cy();
-    cmd.env("CYLINDER_GRANT", &g1).args([
-        "--json",
-        "grant",
-        "x",
-        "--profile",
-        "github-reader",
-        "--repo",
-        "acme/lib",
-    ]);
-    let out = cmd.output().unwrap();
+    let out = cmd
+        .env("CYLINDER_GRANT", &mine)
+        .args(&args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{}", show(&out));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
-        v["error"]["code"],
-        "grant.request.unavailable",
-        "{}",
-        show(&out)
+        (&v["requester"], &v["subject"]),
+        (&json!("job"), &json!("fix-1"))
     );
-    let (_, v) = b.call(&json!({ "op": "end", "grant": g1, "lease": l1 }));
+    // It sees its own requests and nobody else's; the other job sees neither.
+    let show_as = |parent: &str, lease: &str| json!({ "op": "show", "grant": child, "parent": parent, "lease": lease });
+    let (code, v) = b.call(&show_as(&mine, &lease));
+    assert_eq!((code, &v["data"]["grant"]), (3, &json!(child)), "{v}");
+    refused(&b, &show_as(&other, &b.lease(&other)), "priv.lease");
+    // Without words for the owner nothing is stored.
+    let mut silent = asking(&mine, &lease);
+    silent.as_object_mut().unwrap().remove("why");
+    let (code, v) = b.call(&silent);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (2, &json!("grant.explanation_missing"))
+    );
+    // Three open requests are the most.
+    assert_eq!(b.call(&asking(&mine, &lease)).0, 3);
+    refused(&b, &asking(&mine, &lease), "grant.request.limit");
+    assert_eq!(refusals(&b), [(json!(mine), json!("grant.request.limit"))]);
+    // The job's grant ends, and what it asked for with it.
+    let (code, v) = b.call(&json!({ "op": "end", "grant": mine, "lease": lease }));
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["data"]["children"].as_array().unwrap().len(), 3, "{v}");
+}
+
+#[test]
+fn another_grants_lease_is_refused() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let (mine, other, late) = (grant(&b, "w1"), grant(&b, "w2"), grant(&b, "w3"));
+    b.become_worker();
+    let lease = b.lease(&mine);
+    refused(&b, &asking(&other, &lease), "priv.lease");
+    // A job cannot say who it is beside the lease.
+    let mut op = asking(&mine, &lease);
+    op["subject"] = json!("w2");
+    let (code, v) = b.call(&op);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (2, &json!("priv.bad_request")),
+        "{v}"
+    );
+    // The lease of a grant that ran out.
+    let expired = b.lease(&late);
+    b.sql(
+        "UPDATE fibers SET expires_at = 1 WHERE id = (SELECT fiber_id FROM grants WHERE id = ?1)",
+        &[&late],
+    );
+    refused(&b, &asking(&late, &expired), "grant.request.parent");
+    // And of one that ended.
+    let (_, v) = b.call(&json!({ "op": "end", "grant": mine, "lease": lease }));
     assert_eq!(v["data"]["state"], "ended", "{v}");
-    refused(&b, &ask(&g1), "grant.inactive");
+    refused(&b, &asking(&mine, &lease), "grant.request.parent");
+    assert_eq!(
+        refusals(&b),
+        [
+            (json!(late), json!("grant.request.parent")),
+            (json!(mine), json!("grant.request.parent")),
+        ]
+    );
+}
+
+#[test]
+fn a_worker_keeps_the_mode_of_its_grant() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let mine = grant(&b, "w1");
+    // From now on this box's default is `user`, and a rule lets jobs have the profile unasked.
+    let file = b.config().join("cylinder.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("mode = \"app-bot\"", "mode = \"user\"")).unwrap();
+    std::fs::write(
+        b.config().join("policy.toml"),
+        "[[rule]]\ncapability = \"deploy:web#run\"\nverdict = \"auto\"\nrequester = \"job\"\n",
+    )
+    .unwrap();
+    b.become_worker();
+    let mut op = asking(&mine, &b.lease(&mine));
+    op["mode"] = json!("user");
+    refused(&b, &op, "grant.request.mode");
+    assert_eq!(refusals(&b), [(json!(mine), json!("grant.request.mode"))]);
+    op.as_object_mut().unwrap().remove("mode");
+    let (code, v) = b.call(&op);
+    assert_eq!((code, &v["data"]["state"]), (0, &json!("active")), "{v}");
+    assert_eq!(v["data"]["mode"], "app-bot");
+}
+
+#[test]
+fn a_job_request_records_what_the_box_observed() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let mine = grant(&b, "fix-1");
+    b.become_worker();
+    let lease = b.lease(&mine);
+    let mut op = asking(&mine, &lease);
+    op["harness"] = json!("claude-code");
+    assert_eq!(b.call(&op).0, 3);
+    let (code, v) = b.call(&json!({ "op": "sync-out", "parent": mine, "lease": lease }));
+    assert_eq!(code, 0, "{v}");
+    let request = opened(&opened(&v["data"]["signed"])["requests"][0]);
+    assert_eq!(
+        request["requester"],
+        json!({
+            "role": "job", "job": "fix-1", "harness": "claude-code", "parent_grant": mine,
+            "observed": { "uid": uid(), "user": "agentw", "via": "lease" },
+        })
+    );
+    // What the job left out is as in its own grant.
+    assert_eq!(request["subject"]["mode"], "app-bot");
 }
 
 #[test]

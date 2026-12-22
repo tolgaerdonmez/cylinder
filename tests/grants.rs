@@ -5,6 +5,7 @@ mod support;
 use std::sync::Arc;
 
 use cylinder::clock::{DAY, HOUR, MINUTE, ManualClock};
+use cylinder::github::Mode;
 use cylinder::grant::wait::{NoSync, Syncer, wait};
 use cylinder::grant::{self, DecidedBy, NewGrant, Scope, State};
 use cylinder::kernel::Requester;
@@ -976,6 +977,39 @@ fn a_child_cannot_ask() {
         records(&env, "grant.request.refused", &child)[0]["reason"],
         "grant.request.depth"
     );
+}
+
+#[test]
+fn a_job_keeps_the_mode_of_its_grant() {
+    // This box's own default is `user`.
+    let env = Env::new();
+    let app = env.app();
+    let ask = |parent: &str, mode: Option<Mode>| {
+        let new = NewGrant {
+            mode,
+            ..child_of(parent)
+        };
+        runtime().block_on(grant::request(&app, new))
+    };
+    let bot = id(&env.grant(&["w1", "--repo", "acme/app", "--mode", "app-bot"], 0));
+    let e = ask(&bot, Some(Mode::User)).unwrap_err();
+    assert_eq!(e.code, "grant.request.mode");
+    assert!(e.hint.unwrap().contains("orchestrator"));
+    assert_eq!(
+        records(&env, "grant.request.refused", &bot)[0]["reason"],
+        "grant.request.mode"
+    );
+    for mode in [None, Some(Mode::AppBot)] {
+        assert_eq!(ask(&bot, mode).unwrap().json["mode"], "app-bot", "{mode:?}");
+    }
+    let user = id(&env.grant(&["w2", "--repo", "acme/app"], 0));
+    for (mode, gets) in [
+        (None, "user"),
+        (Some(Mode::User), "user"),
+        (Some(Mode::AppBot), "app-bot"),
+    ] {
+        assert_eq!(ask(&user, mode).unwrap().json["mode"], gets, "{mode:?}");
+    }
 }
 
 #[test]

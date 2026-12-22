@@ -60,8 +60,8 @@ Each group is one piece of `implementation-plan.md` with its own files. Groups 1
 
 ## 8. Piece F: `cy-priv` and NixOS (also touched by a later "Mac as a box" change)
 
-- [ ] 8.1 Add the operations `request`, `wait-state` and `deny` with handlers in `src/privileged/approvals.rs`, authenticated by the parent's lease for jobs, and let a job end its own pending child; verify `a_worker_requests_with_its_lease`, `another_grants_lease_is_refused`, `a_worker_cannot_approve_or_deny` and `a_job_request_records_what_the_box_observed` pass in `cargo test --test priv`
-- [ ] 8.2 Route `cy grant` from inside a grant, `cy grant wait` and `cy deny` through the `cy-priv` client; verify the same tests pass through the client path
+- [x] 8.1 Add the operations `request`, `wait-state` and `deny` with handlers in `src/privileged/approvals.rs`, authenticated by the parent's lease for jobs, and let a job end its own pending child; verify `a_worker_requests_with_its_lease`, `another_grants_lease_is_refused`, `a_worker_cannot_approve_or_deny` and `a_job_request_records_what_the_box_observed` pass in `cargo test --test priv`
+- [x] 8.2 Route `cy grant` from inside a grant, `cy grant wait` and `cy deny` through the `cy-priv` client; verify the same tests pass through the client path
 - [x] 8.3 Add the owner-signed action `approvals` (store the roster, create the key, answer with the public key and separation) and `cy approvals enable-box`; verify `enable_box_installs_the_roster` passes in `cargo test --test remote_boxes` and `a_roster_from_another_key_is_refused` in `cargo test --test priv`
 - [x] 8.4 Add `sync-out` and `sync-in` with the `syncer` role and the job scope, and make `cy approvals sync` use them on a `cy-priv` box; verify `a_job_gets_a_scoped_sync_body` passes
 - [ ] 8.5 Add the `cylinder-sync` user, service and one-minute timer to `nix/module.nix` and extend `nix/tests/linux-priv.nix` with a worker request, a device approval through a hub in the VM and an end-grant command; verify the VM test passes in CI

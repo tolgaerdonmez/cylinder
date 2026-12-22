@@ -1,14 +1,16 @@
 //! Child grants: what a running job asked for on top of its own grant (the parent).
 //!
 //! A child is decided by the job rules like any request; what it may be at most is decided here,
-//! by [`ends_by`] (how long) and [`admit`] (whether it may be asked for at all). It ends with its
-//! parent: [`super::end_with`] ends both, and [`super::maintain`] catches what expired.
+//! by [`ends_by`] (how long), [`mode`] (with which kind of token) and [`admit`] (whether it may be
+//! asked for at all). It ends with its parent: [`super::end_with`] ends both, and
+//! [`super::maintain`] catches what expired.
 
 use cylinder_core::{Cause, Journal};
 use rusqlite::{Connection, params};
 use serde_json::json;
 
 use super::{Grant, KERNEL, NewGrant, State, get, live, load};
+use crate::github::Mode;
 use crate::output::{CyError, CyResult};
 
 /// How many requests of one parent may be pending or approved at a time.
@@ -81,6 +83,28 @@ pub(super) fn admit(conn: &Connection, parent: &str) -> rusqlite::Result<CyResul
         )));
     }
     Ok(Ok(()))
+}
+
+/// How the credentials of a child are minted: as `asked`, else as its parent's and not as this
+/// box's default. A `user` token reaches beyond the grant and is not revoked at its end, so a job
+/// that was given `app-bot` cannot ask for one, whatever policy says.
+///
+/// # Errors
+///
+/// `grant.request.mode`, or a database error.
+pub(super) fn mode(journal: &Journal, parent: &str, asked: Option<Mode>) -> CyResult<Mode> {
+    let own = get(journal, parent)?.request.mode;
+    match asked.unwrap_or(own) {
+        Mode::User if own == Mode::AppBot => Err(CyError::new(
+            "grant.request.mode",
+            format!(
+                "grant `{parent}` is in `app-bot` mode, and its job cannot ask for `user` mode: \
+                 that token reaches beyond the grant and is not revoked at its end"
+            ),
+        )
+        .hint("ask without `--mode`; if you need `user` mode, an orchestrator can request it")),
+        mode => Ok(mode),
+    }
 }
 
 /// Audits a refused request and returns why it was refused.

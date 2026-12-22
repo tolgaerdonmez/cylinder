@@ -1107,7 +1107,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         policy_max,
     )?;
     let box_name = app.box_name()?;
-    let mode = new.mode.unwrap_or(app.github_config()?.mode);
+    let mut mode = new.mode.unwrap_or(app.github_config()?.mode);
     let (requester, parent) = new.requester.clone().unwrap_or_else(requester_from_env);
     let command = scope::named_command(new.command.clone(), parent.as_ref())?;
     let capabilities = expand(&profile, &repos);
@@ -1123,13 +1123,17 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     if let Some(parent) = &parent {
         sweep(app)?;
         let now = app.clock.now_ms();
-        let ends_by = journal
+        let (ends_by, own_mode) = journal
             .store()
             .read(|conn| Ok(child::admit(conn, parent)?))?
-            .and_then(|()| child::ends_by(&journal, parent, now))
+            .and_then(|()| {
+                let ends_by = child::ends_by(&journal, parent, now)?;
+                Ok((ends_by, child::mode(&journal, parent, new.mode)?))
+            })
             .map_err(|e| child::refuse(&journal, parent, &new, e))?;
         max_ttl = max_ttl.min(ends_by - now);
         child_ends_by = Some(ends_by);
+        mode = own_mode;
     }
     let host = Host::start(app).await?;
     let kernel = Kernel::new(

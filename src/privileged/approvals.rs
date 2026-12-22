@@ -12,7 +12,9 @@ use super::request::WaitOn;
 use super::server;
 use crate::app::App;
 use crate::approval::{self, Scope, owner, refusal_error, store, sync};
-use crate::grant::{self, Caller, Grant};
+use crate::github::Mode;
+use crate::grant::{self, Caller, Grant, NewGrant, Via};
+use crate::kernel::Requester;
 use crate::output::{CyError, CyResult, EXIT_USAGE, Report};
 
 /// What a box answers to say that agents on it cannot act as cylinder.
@@ -35,19 +37,51 @@ pub fn asked_by(app: &App, id: &str, parent: &Grant) -> CyResult<()> {
     }
 }
 
-/// A job's request for a grant of its own; `parent` is the grant whose lease it presented.
+/// A job's request for a grant of its own. `parent` is the grant whose lease it presented: that,
+/// the job's name and what the box saw of the caller come from here, never from what the job
+/// says. The limits of a child grant are checked and refusals audited where every request is made.
 ///
 /// # Errors
 ///
-/// `grant.inactive` or `grant.expired` when the parent is over; else always
-/// `grant.request.unavailable`: what a job may ask for is not settled yet.
-pub fn request(app: &App, parent: &Grant) -> CyResult<Report> {
-    grant::live(&*app.journal()?, parent, app.clock.now_ms())?;
-    Err(CyError::new(
-        "grant.request.unavailable",
-        "a job cannot ask for more access on this box yet",
-    )
-    .hint("say in your result what you need and why; an orchestrator can request it"))
+/// As [`grant::request`].
+pub async fn request(app: &App, caller: &Caller, parent: Grant, asked: Asked) -> CyResult<Report> {
+    let new = NewGrant {
+        subject: parent.subject,
+        profile: asked.profile,
+        repos: asked.repos,
+        // Left out, it is the harness the job runs under.
+        harness: asked.harness.or(Some(parent.request.harness)),
+        mode: asked.mode,
+        max_ttl: asked.max_ttl,
+        what: asked.what,
+        why: asked.why,
+        command: Vec::new(),
+        requester: Some((Requester::Job, Some(parent.id))),
+        caller: Some(Caller {
+            via: Via::Lease,
+            ..caller.clone()
+        }),
+    };
+    grant::request(app, new).await
+}
+
+/// What a job may say about the grant it wants.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    /// The profile.
+    pub profile: String,
+    /// `owner/name` repositories.
+    pub repos: Vec<String>,
+    /// The agent harness.
+    pub harness: Option<String>,
+    /// A maximum lifetime such as `3d`.
+    pub max_ttl: Option<String>,
+    /// `user` or `app-bot`.
+    pub mode: Option<Mode>,
+    /// What it wants to do.
+    pub what: Option<String>,
+    /// Why it needs the access.
+    pub why: Option<String>,
 }
 
 /// Whose view of the box the caller may carry to the hub: a job its own requests, orchestrators
