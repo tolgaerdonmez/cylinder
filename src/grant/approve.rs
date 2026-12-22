@@ -36,6 +36,20 @@ pub enum Evidence {
     Factor(FactorRecord),
 }
 
+/// The terminal of whoever runs this, unless `CYLINDER_NO_TTY` forbids it. `cy-priv` reads no
+/// environment; it only ever finds the owner's terminal or none.
+#[must_use]
+pub fn terminal() -> Option<std::fs::File> {
+    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
+        return None;
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()
+}
+
 /// Reads a passphrase from the controlling terminal with echo off. `None` when there is no
 /// terminal (or `CYLINDER_NO_TTY` is set, which only ever makes `cy` stricter).
 ///
@@ -43,15 +57,7 @@ pub enum Evidence {
 ///
 /// A terminal error after the terminal was opened.
 pub fn read_tty_passphrase(prompt: &str) -> CyResult<Option<Secret>> {
-    // `cy-priv` reads no environment; it only ever finds the owner's terminal or none.
-    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
-        return Ok(None);
-    }
-    let Ok(tty) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-    else {
+    let Some(tty) = terminal() else {
         return Ok(None);
     };
     let Ok(saved) = rustix::termios::tcgetattr(&tty) else {
@@ -273,14 +279,7 @@ pub fn approve_strong(app: &App, id: &str) -> CyResult<Report> {
 ///
 /// A terminal error after the terminal was opened.
 pub fn ask_scope(g: &super::Grant) -> CyResult<Scope> {
-    if crate::privileged::active().is_none() && std::env::var_os("CYLINDER_NO_TTY").is_some() {
-        return Ok(Scope::Once);
-    }
-    let Ok(tty) = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-    else {
+    let Some(tty) = terminal() else {
         return Ok(Scope::Once);
     };
     let mut writer = &tty;

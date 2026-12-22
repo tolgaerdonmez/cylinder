@@ -316,9 +316,10 @@ in
         )
 
     with subtest("a device is paired"):
-        # `cy device pair` ends when its input closes.
+        # `cy device pair` ends when its input closes. The driver talks through this shell's
+        # terminal and nobody answers there, so cy must not ask for the device's words on it.
         mac.execute(
-            "(sleep 120 | cy --json device pair --passphrase-file /root/pass > /root/pair.json)"
+            "(sleep 120 | CYLINDER_NO_TTY=1 cy --json device pair --passphrase-file /root/pass > /root/pair.json)"
             " >/dev/null 2>&1 &"
         )
         mac.wait_until_succeeds("grep -q '\"step\":\"offer\"' /root/pair.json", timeout=60)

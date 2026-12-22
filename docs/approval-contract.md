@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.9, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.10, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -346,7 +346,10 @@ A hub without `features.scope` is older than 1.9 and refuses a decision with a s
    `model` (optional) is covered by neither the MAC nor the signatures. It may be shown as information, but it must not appear in the Touch ID prompt.
    `decide_sig` asks for Face ID once: it proves the key works before the owner relies on it.
    Response `200`: `{ "device_id": "dv_…", "state": "claimed" }`. A second claim for the same pairing gets `409 already_decided`.
-3. **Key check, six words.** The app computes its own: `SHA-256(UTF8("cylinder-pair-words/1\n" + auth_key + "\n" + decide_key + "\n" + kem_key))`, the first 66 bits read as six 11-bit big-endian numbers, each an index into the BIP-39 English word list. The Mac shows the words of the keys it received, in the terminal and inside the Touch ID prompt, which reads "add an approver device" with the device name and the words. This is the most dangerous prompt in the system: a device an agent adds can approve everything. Tell the owner to decline a pairing prompt he did not start. The owner compares them and confirms on the Mac. The app shows its words until step 4 answers.
+3. **Key check, six words.** The app computes its own: `SHA-256(UTF8("cylinder-pair-words/1\n" + auth_key + "\n" + decide_key + "\n" + kem_key))`, the first 66 bits read as six 11-bit big-endian numbers, each an index into the BIP-39 English word list. The app shows its words until step 4 answers. This is the most dangerous step in the system: a device an agent adds can approve everything.
+   The Mac asks for the words instead of showing them, so that the owner has to look at the device. `cy` shows the Touch ID prompt up to three times. Each reads "add an approver device" with the device name and six words. One set is computed from the keys the Mac received; the others are random and share no word with it. The first set is always wrong; the right one comes second or third, at random. The owner cancels until a prompt has exactly the words on the device, and confirms that one. Confirming a wrong set, or cancelling all three, ends the pairing as `rejected` with `declined` and spends the link.
+   Without a prompt (an owner key behind a passphrase), `cy` offers four sets in the terminal and asks for the passphrase after the right one.
+   Before the pairing has ended, nothing on the Mac may say which set is right or show the right words outside this question: not the terminal, not `--json`, not a log. An app that drives the pairing says that some words are wrong on purpose, so that strange words are no reason to worry, and that the owner looks at the device. An app that is the device says that the Mac asks for these words and offers wrong ones too. Tell the owner to cancel a pairing prompt he did not start.
 4. The app waits: `GET /v1/pair/{id}?wait=25`, signed with the new auth key like any call.
 
    ```json
@@ -359,11 +362,11 @@ A hub without `features.scope` is older than 1.9 and refuses a decision with a s
 
    ```json
    {"step":"offer","id":"pr_4b6n5h2k9q0v","link":"cylinder-approver://pair?…","expires_at":1797176000000}
-   {"step":"claimed","device_id":"dv_…","name":"phone","platform":"ios","presence":"biometry","words":["…","…","…","…","…","…"],"replaces":null}
+   {"step":"claimed","device_id":"dv_…","name":"phone","platform":"ios","presence":"biometry","words":[],"replaces":null}
    {"step":"confirmed","device_id":"dv_…","roster_version":8}
    ```
 
-   The last line is one of `confirmed`, `rejected` (with `"reason"`: `declined`, `mac`, `signature`, `presence`) or `expired`. `replaces` is the id of a device of the same name that the new roster will drop. The owner-key prompt is shown by `cy`, never by the app. `cy device remove <name> --json` prints one line: `{"step":"removed","device_id":"dv_…","roster_version":9}` or `{"step":"rejected","reason":"…"}`.
+   The last line is one of `confirmed`, `rejected` (with `"reason"`: `declined`, `mac`, `signature`, `presence`) or `expired`. `words` is always empty since 1.10 (step 3); it held the six words before. `replaces` is the id of a device of the same name that the new roster will drop. The owner-key prompt is shown by `cy`, never by the app. `cy device remove <name> --json` prints one line: `{"step":"removed","device_id":"dv_…","roster_version":9}` or `{"step":"rejected","reason":"…"}`.
 5. **Pairing again** (reinstall, new signing team, restore): pair as a new device with the same `name`. The Mac prompt says it replaces the old device of that name, and the new roster drops the old one. Nothing to clean up on the phone.
 
 #### `GET /v1/summary?since=<seq>&wait=<seconds>`
@@ -601,7 +604,7 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
 | 6 | 5.2: `device_revoked`, `unauthenticated`, `bad_signature`, `clock_skew`, `unsupported_version`, `rate_limited`. |
 | 7 | `cylinder-approver://pair?…` with version, id, one-time secret, owner key fingerprint, expiry, base URL (5.3). |
 | 8 | Two roles kept apart: decide key (prompt every time) and auth key (no prompt); a third `kem_key` (no prompt) is registered for later sealing. |
-| 9 | Six words from the device's keys, shown on both sides (5.3 step 3). |
+| 9 | Six words from the device's keys, shown on the device; the Mac asks for them among wrong ones (5.3 step 3). |
 | 10 | `GET /v1/pair/{id}`: `state` (`claimed` = waiting for the owner), `device_id`, and the roster (version, boxes with keys). |
 | 11 | The same link with the loopback URL; `cy device pair --json` for an app that wants to drive it. |
 | 12 | Pair again with the same `name`: the new roster drops the old device (5.3 step 5). |
@@ -708,3 +711,6 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - Vectors `request-grant-job.json` and `decision-approve-scope.json`; two negative cases (section 7).
   - `decided_by: orchestrator` with its reason in `note`; an orchestrator may decide a `word` request at any moment; `quote` only in older records (4.1, 5.3).
   - Update order: the hub before the boxes, or together with them (appendix).
+- 2026-12-22, 1.10: the owner has to look at the device when it is paired. In the first real try the prompt was confirmed before the words were compared.
+  - The Mac asks for the six words with up to three prompts, some of them wrong on purpose, and shows the right ones nowhere else (5.3 step 3).
+  - `words` in the `claimed` line of `cy device pair --json` is empty (5.3). An app takes an empty list as well as six words.
