@@ -399,6 +399,38 @@ fn a_worker_pushes_through_the_privileged_path() {
 }
 
 #[test]
+fn the_gh_shim_uses_the_grant_cy_priv_shows() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let b = devbox(&env);
+    let g = grant(&b, "w1");
+    let real = b.root.join("home/bin");
+    std::fs::create_dir_all(&real).unwrap();
+    script(&real.join("gh"), "echo \"token=$GH_TOKEN args=$*\"");
+    let path = format!("{}:{}", real.display(), std::env::var("PATH").unwrap());
+    let gh = |repo: &str| {
+        b.cy()
+            .env("PATH", &path)
+            .args(["gh-shim", "--grant", &g, "--", "pr", "list", "-R", repo])
+            .output()
+            .unwrap()
+    };
+    let out = gh("acme/app");
+    assert!(out.status.success(), "{}", show(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("token=ghs_"), "{text}");
+    let out = gh("other/site");
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert!(
+        show(&out).contains("shim.repo_not_granted"),
+        "{}",
+        show(&out)
+    );
+}
+
+#[test]
 fn run_ends_the_grant_when_the_worker_exits() {
     if !enabled() {
         return;

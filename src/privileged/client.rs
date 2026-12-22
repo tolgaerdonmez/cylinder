@@ -10,10 +10,12 @@
 use std::io::{Read as _, Write as _};
 use std::process::{Command, Stdio};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::Roots;
 use super::request::{self, Op};
+use crate::grant::{State, Targets};
 use crate::output::{CyError, CyResult, Report};
 use crate::redact::Secret;
 
@@ -32,6 +34,36 @@ pub struct Minted {
     pub token: Secret,
     /// The username git sends with it.
     pub username: String,
+}
+
+/// The parts of a grant a job uses, from `cy-priv`'s `show` answer. Every field is required; the
+/// answer has more, which is ignored.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ShownGrant {
+    /// Its state.
+    pub state: State,
+    /// The job.
+    pub subject: String,
+    /// Canonical capabilities; they name the organizations it covers beyond its repositories.
+    pub capabilities: Vec<String>,
+    /// `owner/name` repositories.
+    pub repos: Vec<String>,
+    /// The agent harness.
+    pub harness: String,
+    /// The box.
+    #[serde(rename = "box")]
+    pub box_name: String,
+}
+
+impl ShownGrant {
+    /// What GitHub calls under this grant may target.
+    #[must_use]
+    pub fn targets(&self) -> Targets<'_> {
+        Targets {
+            capabilities: &self.capabilities,
+            repos: &self.repos,
+        }
+    }
 }
 
 /// The error for a command that does not go through `cy-priv` yet.
@@ -169,12 +201,78 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// No lease, or what `cy-priv` refused.
-    pub fn show(&self, grant: &str) -> CyResult<Value> {
+    /// No lease, what `cy-priv` refused, or `priv.bad_response` when the answer lacks a field.
+    pub fn show(&self, grant: &str) -> CyResult<ShownGrant> {
         let report = self.report(&Op::Show {
             grant: grant.to_owned(),
             lease: Some(self.lease(grant)?),
         })?;
-        Ok(report.json)
+        serde_json::from_value(report.json).map_err(|e| {
+            CyError::new(
+                "priv.bad_response",
+                format!("cy-priv's answer for grant `{grant}` is unusable: {e}"),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const GRANT: &str = "g_0123456789abcdef";
+
+    /// `show` against a `cy-priv` that answers `data`.
+    fn show(data: &Value) -> CyResult<ShownGrant> {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(GRANT)).unwrap();
+        std::fs::write(root.join(GRANT).join("lease"), "a".repeat(64)).unwrap();
+        let answer = root.join("answer");
+        let response = json!({ "ok": true, "outcome": "ok", "data": data, "text": "" });
+        std::fs::write(&answer, response.to_string()).unwrap();
+        Client {
+            roots: Roots {
+                config: root.to_owned(),
+                state: root.to_owned(),
+                workspaces: root.to_owned(),
+                run: root.to_owned(),
+                passwd: root.join("passwd"),
+            },
+            command: vec!["cat".to_owned(), answer.display().to_string()],
+        }
+        .show(GRANT)
+    }
+
+    #[test]
+    fn a_shown_grant_needs_every_field() {
+        let full = json!({
+            "grant": GRANT, "state": "active", "subject": "w1",
+            "capabilities": ["github:acme#members=read"], "repos": ["other/site"],
+            "harness": "claude", "box": "devbox",
+        });
+        let shown = show(&full).unwrap();
+        assert_eq!(shown.state, State::Active);
+        assert_eq!(shown.box_name, "devbox");
+        assert_eq!(shown.targets().owners().len(), 2);
+        for field in [
+            "state",
+            "subject",
+            "capabilities",
+            "repos",
+            "harness",
+            "box",
+        ] {
+            let mut partial = full.clone();
+            partial.as_object_mut().unwrap().remove(field);
+            let e = show(&partial).unwrap_err();
+            assert_eq!(e.code, "priv.bad_response", "{field}");
+            assert!(e.message.contains(&format!("`{field}`")), "{}", e.message);
+        }
+        let mut mixed = full;
+        mixed["repos"] = json!(["acme/app", 7]);
+        assert_eq!(show(&mixed).unwrap_err().code, "priv.bad_response");
     }
 }
