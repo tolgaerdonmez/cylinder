@@ -342,6 +342,8 @@ final class DecisionFlow: DecisionProviding {
         let result = await task.result
         // Whatever cancelled it has said what happened, and a signature that came too late is not used.
         let wasStopped = task.isCancelled
+        // A prompt that came down late, after the owner began again.
+        guard signing == task else { return }
         signing = nil
         guard phase == .working(decision.decision) else { return }
         switch result {

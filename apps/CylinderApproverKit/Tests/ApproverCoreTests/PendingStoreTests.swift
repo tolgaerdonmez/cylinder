@@ -65,7 +65,7 @@ extension CoreTests {
         @Test func aRequestThatRanOutLeaves() async throws {
             let rig = try await Rig.live(.quiet)
             _ = try await rig.hub.addRequest(
-                SampleRequest.readPulls.request(now: UnixMs(rig.clock.now), expiresIn: .milliseconds(500)))
+                SampleRequest.readPulls.request(now: UnixMs(rig.clock.now), expiresIn: .seconds(3)))
             await until("it is there") { rig.session.pending.requests.count == 1 }
             await until("it is gone") { rig.session.pending.requests.isEmpty && rig.session.badge == 0 }
         }

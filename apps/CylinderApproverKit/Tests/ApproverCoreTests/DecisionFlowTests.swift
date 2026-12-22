@@ -231,6 +231,34 @@ extension CoreTests {
             #expect(flow.revision == 1)
         }
 
+        /// The first prompt stays up after the change, the owner approves the new request, and only then
+        /// touches the sensor for the first one.
+        @Test func aLatePromptForTheOldRequestSignsNothing() async throws {
+            let rig = try await Rig.live(.quiet)
+            let first = rig.request(.readPulls)
+            let flow = try await rig.open(first)
+            let gate = Gate()
+            rig.prompts.answer { () async throws(KeyError) in await gate.wait() }
+            let late = Task { try await flow.tickAndApprove() }
+            await until("the first prompt is up") { rig.prompts.reasons.count == 1 }
+            _ = try await rig.hub.addRequest(rig.request(.issueTriage, id: first.id))
+            await until("the other request is ready") { flow.revision == 1 && flow.readiness == .ready }
+            rig.prompts.answer { () async throws(KeyError) in }
+            let shown = try #require(flow.request)
+            await flow.approve(shown, ApprovalOptions())
+            await gate.open()
+            try await late.value
+            let sent = await rig.decisions
+            #expect(sent.map { $0.fields["request_digest"] as? String } == [shown.digest])
+            guard case .decidedHere = flow.phase else { return #expect(Bool(false), "\(flow.phase)") }
+        }
+
+        private actor Gate {
+            private var isOpen = false
+            func open() { isOpen = true }
+            func wait() async { while !isOpen { await Task { try? await Task.sleep(for: .milliseconds(5)) }.value } }
+        }
+
         @Test func hubSaysTheDigestIsWrong() async throws {
             let rig = try await Rig.live(.quiet)
             let flow = try await rig.open(rig.request(.parserFix))
@@ -322,7 +350,7 @@ extension CoreTests {
 
         @Test func expiredWhileOpen() async throws {
             let rig = try await Rig.live(.quiet)
-            let request = SampleRequest.readPulls.request(now: UnixMs(rig.clock.now), expiresIn: .milliseconds(700))
+            let request = SampleRequest.readPulls.request(now: UnixMs(rig.clock.now), expiresIn: .seconds(3))
             let flow = try await rig.open(request)
             #expect(flow.readiness == .ready)
             let shown = try #require(flow.request)

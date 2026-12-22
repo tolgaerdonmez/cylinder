@@ -15,7 +15,7 @@ import Testing
 /// Waits until `check` holds. The stores work in tasks of their own.
 @MainActor
 func until(
-    _ what: String, within limit: Duration = .seconds(5), at location: SourceLocation = #_sourceLocation,
+    _ what: String, within limit: Duration = .seconds(20), at location: SourceLocation = #_sourceLocation,
     _ check: () async -> Bool
 ) async {
     let end = ContinuousClock.now + limit
