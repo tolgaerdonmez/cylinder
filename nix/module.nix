@@ -222,9 +222,9 @@ in
         Group = syncer;
         ExecStart = "${sw}/cy approvals sync";
         TimeoutStartSec = "2min";
-        # A hub that is away (a sleeping Mac) is normal; the journal says so and the next run
-        # tries again.
-        SuccessExitStatus = 1;
+        # 3: the hub is away (a sleeping Mac), which is normal. Anything else fails the unit until
+        # a later run works, so `systemctl --failed` shows it.
+        SuccessExitStatus = 3;
       };
     };
     systemd.timers.cylinder-sync = {

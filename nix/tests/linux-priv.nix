@@ -360,8 +360,19 @@ in
         assert code == 3, out
         g6 = json.loads(out)["grant"]
         box.succeed("systemctl start cylinder-sync.service")
+        box.fail("systemctl is-failed cylinder-sync.service")
         denied = json.loads(box.succeed(f"su orch -c 'cy --json deny {g6} --note \"not now\"'"))
         assert denied["state"] == "denied", denied
+
+    with subtest("a sync that fails for another reason shows as a failed unit"):
+        # No run of the timer in between, which could have read the key just before.
+        box.succeed("systemctl stop cylinder-sync.timer cylinder-sync.service")
+        box.succeed("mv /var/lib/cylinder/approval.key /root/approval.key")
+        box.fail("systemctl start cylinder-sync.service")
+        box.succeed("systemctl --failed --no-legend | grep -q cylinder-sync.service")
+        box.succeed("mv /root/approval.key /var/lib/cylinder/approval.key")
+        box.succeed("systemctl start cylinder-sync.service")
+        box.fail("systemctl is-failed cylinder-sync.service")
 
     with subtest("the boot-time backstop ran as cylinder"):
         box.succeed("systemctl show -p Result cylinder-gc.service | grep -q success")

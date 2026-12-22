@@ -67,6 +67,9 @@ pub struct SyncOut {
 pub struct SyncReport {
     /// Whether the hub answered.
     pub reached: bool,
+    /// Whether nobody answered there, as when the owner's Mac sleeps. A hub that refused the call
+    /// or answered nonsense is a fault, not away.
+    pub away: bool,
     /// Why it did not, or what it refused.
     pub hub_error: Option<String>,
     /// The version of a newer roster that was taken.
@@ -98,6 +101,7 @@ impl SyncReport {
     /// Adds what a later sync did.
     pub fn merge(&mut self, other: Self) {
         self.reached = other.reached;
+        self.away = other.away;
         self.hub_error = other.hub_error.or(self.hub_error.take());
         self.roster = other.roster.or(self.roster);
         self.approved.extend(other.approved);
@@ -693,6 +697,7 @@ pub async fn sync_with(
             Ok(()) => {}
             Err(HubError::Away(why)) => {
                 hub_failed(app)?;
+                report.away = true;
                 report.hub_error = Some(HubError::Away(why).to_string());
                 return Ok(report);
             }
@@ -729,9 +734,10 @@ async fn once(
     let Some(out) = sync_out(app, &Scope::All, wait)? else {
         return Ok(None);
     };
-    let away = |why: String| -> CyResult<Option<SyncReport>> {
+    let failed = |away: bool, why: String| -> CyResult<Option<SyncReport>> {
         hub_failed(app)?;
         Ok(Some(SyncReport {
+            away,
             hub_error: Some(why),
             ..SyncReport::default()
         }))
@@ -743,14 +749,14 @@ async fn once(
     };
     match carrier.call(sync_call(&out.signed, within)?).await {
         Ok(answer) => match sync_in(app, &out.signed, &answer).await {
-            Err(e) if e.code == "approval.hub_answer" => away(e.message),
+            Err(e) if e.code == "approval.hub_answer" => failed(false, e.message),
             other => other.map(Some),
         },
         Err(e) => {
             if matches!(&e, HubError::Refused { code, .. } if code == "unauthenticated") {
                 store::publish_again(app)?;
             }
-            away(e.to_string())
+            failed(matches!(e, HubError::Away(_)), e.to_string())
         }
     }
 }

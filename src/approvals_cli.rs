@@ -53,7 +53,8 @@ pub enum ApprovalsCommand {
     },
     /// Show the roster, its devices and boxes, and whether the hub answers.
     Status,
-    /// Hand new requests and activity to the hub and apply what the owner decided.
+    /// Hand new requests and activity to the hub and apply what the owner decided. Exits 3 when
+    /// the hub does not answer.
     Sync,
 }
 
@@ -137,7 +138,7 @@ async fn enable_box(
     done
 }
 
-fn carrier(app: &App, me: &store::Me) -> CyResult<Http> {
+pub(crate) fn carrier(app: &App, me: &store::Me) -> CyResult<Http> {
     Ok(Http::new(&sync::hub_urls(app, me)?))
 }
 
@@ -309,6 +310,9 @@ fn report(total: &SyncReport) -> CyResult<Report> {
     Ok(Report::with(
         if total.reached {
             Outcome::Ok
+        } else if total.away {
+            // Nothing is wrong here: it is handed over when the hub is back.
+            Outcome::Pending
         } else {
             Outcome::Problems
         },

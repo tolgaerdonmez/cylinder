@@ -504,4 +504,22 @@ fn enable_box_installs_the_roster() {
     assert!(err.contains("priv.signature"), "{err}");
     assert!(!nas.state().join("approval.key").exists());
     assert_eq!(roster(&b.state()), roster(&mac.project.state()));
+
+    // Removing the box takes it off the roster too.
+    mac.owner(&["box", "add", "devbox", "--ssh", "devbox.lan"], None);
+    let report = mac.owner(&["box", "remove", "devbox"], None);
+    let notes = report["notes"].to_string();
+    assert!(
+        notes.contains("off the approvals roster (version 3)"),
+        "{notes}"
+    );
+    let signed: cylinder_approval::Signed =
+        serde_json::from_slice(&roster(&mac.project.state())).unwrap();
+    let left = cylinder_approval::accept_roster(
+        &signed,
+        &cylinder_approval::Signer::public_key(&owner),
+        None,
+    )
+    .unwrap();
+    assert!(left.box_named("devbox").is_none() && left.box_named("mac").is_some());
 }

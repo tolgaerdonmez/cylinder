@@ -215,7 +215,7 @@ cy box add devbox --ssh devbox --file agent        # the box makes its age ident
 cy github setup --box devbox --ssh devbox          # manifest flow here; the App goes into the box's root store
 cy github login --box devbox                        # device flow here; the user token goes to the box
 cy github rotate --box devbox --key ~/Downloads/ada-devbox.*.private-key.pem   # then delete the old key on the App page
-cy box remove devbox                                # recipient out of every file, its grants ended, its App listed for deletion
+cy box remove devbox                                # recipient out of every file, off the approvals roster, its grants ended, its App listed for deletion
 ```
 
 Each of these is signed with the owner key (Touch ID on a Mac whose owner key is in the Keychain, else your passphrase), checked by the box against `ownerKey`, and accepted once within ten minutes; nothing of the App key or token is written on your machine.
@@ -242,6 +242,7 @@ It syncs with the hub when a request is made or decided there, while someone run
 ```sh
 systemctl status cylinder-sync.timer                # does nothing until the box holds a roster
 journalctl -u cylinder-sync                         # what each sync did
+systemctl --failed                                  # lists cylinder-sync when a sync went wrong; a hub that is away is no failure
 cy approvals sync                                   # sync now (orchestrators)
 ```
 
@@ -253,7 +254,8 @@ When the hub is away, for example because your Mac sleeps, the box goes on: gran
 You can still decide at the box with `cy approve` or `cy deny`.
 A command tries the hub for at most two seconds and then leaves it alone for five minutes, unless a request waits.
 
-To turn remote approvals off on a box, remove `/var/lib/cylinder/roster.json` as root.
+`cy box remove devbox` also takes the box off the roster, so the hub and your devices stop taking its requests.
+To turn remote approvals off on a box, remove `/var/lib/cylinder/roster.json` there as root.
 
 ## Kubernetes
 

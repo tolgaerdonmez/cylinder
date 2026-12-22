@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
-use cylinder::approval::SyncOut;
 use cylinder::approval::carrier::{Carrier as _, Http};
 use cylinder::approval::sync::sync_call;
+use cylinder::approval::{SyncOut, owner};
 use cylinder_approval::{Platform, Presence, Verb};
 use cylinder_hub::dev::device::DevDevice;
 use cylinder_hub::serve::{Options, Running, start};
@@ -54,8 +54,8 @@ impl World {
         options.listen = Some(([127, 0, 0, 1], 0).into());
         let hub = start(options).await.unwrap();
         let url = format!("http://{}", hub.addr.unwrap());
-        owner(&mac, &pass, &["approvals", "init", "--hub-url", &url]).await;
-        let report = owner(
+        as_owner(&mac, &pass, &["approvals", "init", "--hub-url", &url]).await;
+        let report = as_owner(
             &mac,
             &pass,
             &["approvals", "enable-box", "devbox", "--ssh", "devbox.lan"],
@@ -114,7 +114,7 @@ impl World {
     }
 }
 
-async fn owner(mac: &Env, pass: &PathBuf, args: &[&str]) -> Value {
+async fn as_owner(mac: &Env, pass: &PathBuf, args: &[&str]) -> Value {
     let mut cmd = tokio::process::Command::from(mac.cy_process());
     cmd.arg("--json")
         .args(args)
@@ -290,10 +290,11 @@ async fn a_box_works_without_its_hub() {
     let (code, v, out) = w.cy(&["approvals", "sync"]).await;
     assert_eq!(
         (code, &v["reached"]),
-        (Some(1), &json!(false)),
+        (Some(3), &json!(false)),
         "{}",
         show(&out)
     );
+    assert_eq!(v["away"], true, "{v}");
     assert!(v["hub_error"].is_string(), "{v}");
     let waiting = w
         .command(None, &["grant", "wait", &grant, "--timeout", "60s"])
@@ -310,4 +311,27 @@ async fn a_box_works_without_its_hub() {
     assert_eq!(code, Some(4), "{}", show(&out));
     assert_eq!(v["note"], "not now");
     drop(w.mac);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_box_that_is_off_the_roster_is_a_fault_not_an_absent_hub() {
+    if !enabled() {
+        return;
+    }
+    let w = World::new().await;
+    let app = w.mac.app();
+    let key = priv_support::unsealed(&w.mac.state);
+    // Neither this machine's own box nor a stranger is taken off.
+    for name in ["mac", "nas"] {
+        assert!(owner::remove_box(&app, &key, name).unwrap().is_none());
+    }
+    let roster = owner::remove_box(&app, &key, "devbox").unwrap().unwrap();
+    assert!(roster.box_named("devbox").is_none() && roster.box_named("mac").is_some());
+    assert_eq!(roster.devices.len(), 1);
+    let url = roster.hub.urls.clone();
+    assert_eq!(owner::publish(&app, &Http::new(&url)).await.unwrap(), None);
+    let (code, v, out) = w.cy(&["approvals", "sync"]).await;
+    assert_eq!(code, Some(1), "{}", show(&out));
+    assert_eq!((&v["reached"], &v["away"]), (&json!(false), &json!(false)));
+    assert!(text(&v, "hub_error").contains("unauthenticated"), "{v}");
 }

@@ -7,7 +7,7 @@ use cylinder_approval::b64_encode;
 
 use super::client::Client;
 use super::request::{Op, WaitOn};
-use crate::approval::carrier::{Carrier, Http, TOTAL, WAIT_EXTRA};
+use crate::approval::carrier::{Carrier, Http, HubError, TOTAL, WAIT_EXTRA};
 use crate::approval::sync::sync_call;
 use crate::approval::{SyncOut, SyncReport};
 use crate::grant::wait::Syncer;
@@ -101,15 +101,16 @@ impl<'a> Carry<'a> {
             sent: out.signed,
             answer: called.as_ref().ok().map(|a| b64_encode(a)),
         });
-        let away = |why: String| {
+        let failed = |away: bool, why: String| {
             Some(SyncReport {
+                away,
                 hub_error: Some(why),
                 ..SyncReport::default()
             })
         };
         match (called, taken) {
-            (Err(e), Ok(_)) => Ok(away(e.to_string())),
-            (Ok(_), Err(e)) if e.code == "approval.hub_answer" => Ok(away(e.message)),
+            (Err(e), Ok(_)) => Ok(failed(matches!(e, HubError::Away(_)), e.to_string())),
+            (Ok(_), Err(e)) if e.code == "approval.hub_answer" => Ok(failed(false, e.message)),
             (Ok(_), Ok(report)) => serde_json::from_value(report.json)
                 .map(Some)
                 .map_err(malformed),
