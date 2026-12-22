@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/cylinder-approval", "crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance", "crates/cylinder-sys", "crates/cylinder-hub", "plugins/axi"]
-default-members = [".", "crates/cylinder-approval", "crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance", "crates/cylinder-sys", "crates/cylinder-hub", "plugins/axi"]
+members = ["crates/cylinder-approval", "crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance", "crates/cylinder-sys", "crates/cylinder-hub", "crates/xtask", "plugins/axi"]
+default-members = [".", "crates/cylinder-approval", "crates/cylinder-core", "crates/cylinder-core-macros", "crates/cylinder-plugin-sdk", "crates/cylinder-plugin-host", "crates/cylinder-plugin-conformance", "crates/cylinder-sys", "crates/cylinder-hub", "crates/xtask", "plugins/axi"]
 resolver = "3"
 
 [workspace.package]

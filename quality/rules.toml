@@ -1,0 +1,104 @@
+# The rules of `cargo xtask check` that need a list. `cargo xtask list` says what each rule is for.
+# An exception here is for a whole file or folder and needs a reason; for one place, write
+# `// allow(<rule>): <reason>` above the line.
+
+# Every lib.rs, main.rs and src/bin/*.rs switches these on (clippy has no way to except the
+# helpers of integration tests, so they cannot stand in Cargo.toml).
+root_lints = ["unwrap_used", "panic", "iter_over_hash_type"]
+
+# The main crate, lowest layer first. A module uses its own layer and those below.
+[[layer]]
+name = "base"
+# `privileged` alone is its mod.rs: whether this process is `cy-priv`, and how to start children.
+modules = ["clock", "diff", "fsutil", "output", "presence", "privileged", "redact"]
+
+[[layer]]
+name = "kernel"
+modules = ["kernel"]
+
+[[layer]]
+name = "services"
+modules = [
+  "config", "delivery", "exec", "github", "hardening", "k8s", "policy", "project", "rootstore",
+  "scope", "secrets", "sshkeys", "state", "workspace",
+]
+
+[[layer]]
+name = "host"
+modules = ["app", "boxes", "cache", "host", "plugins", "privileged::client", "privileged::request", "privileged::signed"]
+
+[[layer]]
+name = "flows"
+modules = ["approval", "grant", "privileged::approvals", "privileged::carry", "privileged::worker"]
+
+[[layer]]
+name = "commands"
+modules = [
+  "approvals_cli", "bind_cli", "cli", "commands", "device_cli", "github::oauth", "plugins::cli",
+  "privileged::server", "secret_cli",
+]
+
+# What each workspace crate may use, and what it may not even pull in through another crate.
+[crates.cylinder-approval]
+uses = []
+never = ["reqwest", "rusqlite", "rustix", "tokio"]
+
+[crates.cylinder-core-macros]
+uses = []
+
+[crates.cylinder-core]
+uses = ["cylinder-core-macros"]
+never = ["reqwest"]
+
+[crates.cylinder-plugin-sdk]
+uses = []
+never = ["reqwest", "rusqlite", "tokio"]
+
+[crates.cylinder-plugin-host]
+uses = ["cylinder-core", "cylinder-plugin-sdk"]
+never = ["reqwest"]
+
+[crates.cylinder-plugin-conformance]
+uses = ["cylinder-core", "cylinder-plugin-host", "cylinder-plugin-sdk"]
+
+[crates.cylinder-sys]
+uses = []
+
+# The hub is not trusted: it shares the signed objects with `cy`, and nothing else.
+[crates.cylinder-hub]
+uses = ["cylinder-approval"]
+
+[crates.cylinder-axi]
+uses = ["cylinder-plugin-sdk"]
+never = ["reqwest", "rusqlite", "tokio"]
+
+[crates.cylinder]
+uses = ["cylinder-approval", "cylinder-core", "cylinder-plugin-host", "cylinder-plugin-sdk", "cylinder-sys"]
+
+[crates.xtask]
+uses = []
+
+[[pure]]
+path = "crates/cylinder-approval/src/"
+banned = ["std::env", "std::fs", "std::io", "std::net", "std::process", "std::thread", "std::time"]
+reason = "the checks get the time and what they need from the caller"
+
+[[pure]]
+path = "src/kernel/"
+banned = ["std::env", "std::fs", "std::net", "std::process", "std::thread", "std::time", "tokio", "reqwest", "rusqlite"]
+reason = "the kernel decides from its arguments alone"
+
+[[allow]]
+rule = "crate-root"
+path = "crates/cylinder-plugin-conformance/"
+reason = "test support: it asserts and panics on purpose"
+
+[[allow]]
+rule = "clock"
+path = "src/clock.rs"
+reason = "it is the clock the rest is given"
+
+[[allow]]
+rule = "raw-write"
+path = "src/fsutil.rs"
+reason = "it holds the writers the rule asks for"
