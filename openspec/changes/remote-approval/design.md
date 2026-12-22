@@ -86,6 +86,7 @@ Answer (not signed; everything in it that matters is signed by someone else):
 
 ```json
 { "acked": { "audit_seq": 4830, "requests": ["ar_…"], "resolutions": ["ar_…"], "commands": ["cm_…"] },
+  "refused": [ { "request": "ar_…", "code": "rate_limited", "message": "…", "retry_after_ms": 60000 } ],
   "roster": { "body_b64": "…", "sig": "…", "key": "ed25519:…" },
   "decisions": [ { "request": "ar_…", "signed": { "body_b64": "…", "sig": "…", "key": "p256:…" } } ],
   "commands":  [ { "body_b64": "…", "sig": "…", "key": "p256:…" } ],
