@@ -40,7 +40,7 @@ The activity and grant views SHALL state that their content is reported by the h
 - **THEN** a note names the hub as the source and says the list is not signed
 
 ### Requirement: Active grants are grouped by how they were approved
-The grants view SHALL list `strong` grants, then `word` grants, each with job, box, who approved it, idle expiry and hard expiry, and SHALL fold `auto` grants into one line per profile that opens to the list.
+The grants view SHALL list `strong` grants, then `word` grants, each with the agent's explanation when there is one, cylinder's plain words for each capability, job, box, who approved it, idle expiry and hard expiry, and SHALL fold `auto` grants into one line per profile that opens to the list.
 
 #### Scenario: Thirty-one read-only grants
 - **WHEN** 31 automatic grants of one profile are active
@@ -76,12 +76,23 @@ The Mac app's menu bar item SHALL show its symbol alone when nothing is pending,
 - **THEN** the menu bar item does not change
 
 ### Requirement: Notifications and the badge are only for what needs the owner
-The apps SHALL post a notification once for each new pending request this device may decide and once for each approver-device change, and for nothing else. Notification text SHALL contain no capability, repository or requester text unless the owner turned details on. The badge SHALL equal the number of pending requests this device may decide.
+The apps SHALL post a notification once for each new pending request this device may decide and once for each approver-device change, and for nothing else. Notification text SHALL contain no capability, repository or requester text unless the owner turned details on. Requests that fail a check SHALL share one notification without any of their text.
 
 #### Scenario: New request, details off
 - **WHEN** a `strong` request becomes pending
 - **THEN** one notification says that a strong request is waiting and names the box only
 
+#### Scenario: A flood of forged requests
+- **WHEN** fifty requests that no roster box signed are pending
+- **THEN** one notification says that a request could not be verified
+
 #### Scenario: Request decided elsewhere
 - **WHEN** a notified request is decided on another device
 - **THEN** its notification is removed and the badge drops
+
+### Requirement: Counts come from the hub's summary
+The badge SHALL equal the number of pending requests this device may decide, and the menu bar count the number of all pending requests. Both SHALL be taken from the hub's summary and not from counting list rows, because the hub's list of pending requests also holds those that were decided and wait for their box.
+
+#### Scenario: Decided, and the box has not answered
+- **WHEN** the only pending request is approved and its box has not confirmed yet
+- **THEN** the badge and the menu bar count are gone
