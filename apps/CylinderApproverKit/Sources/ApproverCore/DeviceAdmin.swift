@@ -15,6 +15,17 @@ enum DeviceAdminsImplementation {
     }
 }
 
+extension DeviceAdmins {
+    /// Whether `cy` gets installed at this path. A screen names any other.
+    public static func isUsualPlace(_ cyPath: String) -> Bool {
+        #if os(macOS)
+        CyDeviceCommand.knownPlaces.contains(cyPath)
+        #else
+        false
+        #endif
+    }
+}
+
 /// One line that `cy device … --json` prints.
 struct CyStep: Decodable {
     let step: String
@@ -42,7 +53,7 @@ final class CyDeviceCommand: DeviceAdminProviding {
 
     /// Where `cy` gets installed. Never the `PATH` of whoever started the app, and first the places
     /// that need an administrator to change.
-    static var knownPlaces: [String] {
+    nonisolated static var knownPlaces: [String] {
         let home = NSHomeDirectory()
         return [
             "/run/current-system/sw/bin/cy", "/etc/profiles/per-user/\(NSUserName())/bin/cy",

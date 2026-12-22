@@ -15,10 +15,16 @@ struct ApproverMacApp: App {
         // The panel lives outside the scenes, so it gets their actions from here.
         let app = delegate.app
         let _ = app.openWindow = {
+            #if DEBUG
+            if let quiet = delegate.panel as? QuietPanel { return quiet.openWindow() }
+            #endif
             openWindow(id: "main")
             NSApp.activate()
         }
         let _ = app.openSettings = {
+            #if DEBUG
+            if let quiet = delegate.panel as? QuietPanel { return quiet.openSettings() }
+            #endif
             openSettings()
             NSApp.activate()
         }
@@ -41,22 +47,27 @@ struct ApproverMacApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let app = MacApp()
-    private var item: MenuBarItem?
+    fileprivate(set) var panel: (any Panel)?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
         DebugOptions.apply()
+        let panel: any Panel = DebugOptions.isInBackground ? QuietPanel(app) : MenuBarItem(app)
+        #else
+        let panel = MenuBarItem(app)
         #endif
-        let item = MenuBarItem(app)
-        self.item = item
+        self.panel = panel
         app.notifications?.opened = { [weak self] link in self?.opened(link) }
         Task {
             await app.session.start()
             // The menu bar item is always there, so the app is never in the background.
             app.session.setForeground(true)
+            #if DEBUG
+            if await DebugOptions.pair(app.session) { return show(.pending) }
+            #endif
             // Nothing else would say that there is something to do. The menu bar places a new item a
             // moment after the start.
-            for _ in 0..<30 where !item.isOnScreen { try? await Task.sleep(for: .milliseconds(100)) }
+            for _ in 0..<30 where !panel.isOnScreen { try? await Task.sleep(for: .milliseconds(100)) }
             if case .unpaired = app.session.phase { show(.pairing) }
         }
     }
@@ -74,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func show(_ route: LaunchRoute) {
-        guard let item else { return }
+        guard let panel else { return }
         // Whoever opened the link does not get to replace what the owner is answering right now.
         guard !app.isAnswering else { return }
         switch route {
@@ -86,8 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The window and the panel both say it; once is enough.
             if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) { return app.openWindow() }
         }
-        if item.isOnScreen {
-            item.open()
+        if panel.isOnScreen {
+            panel.open()
         } else {
             // No menu bar to hang the panel on: a full screen, or no room next to the notch.
             app.navigation.follow(route)

@@ -14,9 +14,10 @@ struct AddDeviceView: View {
             content
             Spacer(minLength: 0)
             HStack {
-                if let path = admin.cyPath {
-                    Text(verbatim: "Runs \(path)").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                        .truncationMode(.middle)
+                // Where `cy` normally is, it says nothing. From elsewhere it is worth a look, in full.
+                if let path = admin.cyPath, !DeviceAdmins.isUsualPlace(path) {
+                    Text(verbatim: "Runs \(path)").font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer()
                 buttons

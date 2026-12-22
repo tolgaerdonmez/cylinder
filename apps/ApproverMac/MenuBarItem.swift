@@ -3,13 +3,21 @@ import ApproverCore
 import ApproverUI
 import SwiftUI
 
+/// Where the panel is shown.
+@MainActor
+protocol Panel: AnyObject {
+    /// Whether there is a place to show it now.
+    var isOnScreen: Bool { get }
+    func open()
+}
+
 /// The item in the menu bar and the panel under it.
 ///
 /// Not `MenuBarExtra`: that closes its window when another one takes the keyboard, as the Touch ID
 /// prompt may, and does not tell whether it is open. Here the app decides when the panel closes, and
 /// `MacApp.isPanelOpen` is true exactly while it is on screen.
 @MainActor
-final class MenuBarItem: NSObject, NSPopoverDelegate {
+final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
     private let app: MacApp
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
@@ -45,8 +53,6 @@ final class MenuBarItem: NSObject, NSPopoverDelegate {
             workspace.addObserver(self, selector: #selector(close), name: name, object: nil)
         }
     }
-
-    var isOpen: Bool { popover.isShown }
 
     /// Whether the menu bar shows the item now.
     var isOnScreen: Bool { item.button?.window?.occlusionState.contains(.visible) ?? false }
@@ -171,7 +177,7 @@ extension ItemLabel {
     }
 }
 
-private struct PanelContent: View {
+struct PanelContent: View {
     let app: MacApp
     let close: () -> Void
 
@@ -187,7 +193,8 @@ private struct PanelContent: View {
                 app.openSettings()
             }, quit: { NSApp.terminate(nil) }
         )
-        // Opaque: what is behind the panel must not decide whether a request can be read.
+        // Opaque: on the system's popover material, what is behind the panel decides whether a request can
+        // be read (design.md, "What carries glass").
         .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
     }
 }

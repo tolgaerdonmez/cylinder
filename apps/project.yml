@@ -42,6 +42,8 @@ targets:
       INFOPLIST_FILE: ApproverMac/Info.plist
       CODE_SIGN_ENTITLEMENTS: $(APPROVER_MAC_ENTITLEMENTS)
       COMBINE_HIDPI_IMAGES: YES
+      # An empty place until the icon is chosen (ApproverMac/Assets.xcassets).
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     dependencies:
       - package: CylinderApproverKit
         products: [ApprovalProtocol, ApprovalKeys, HubClient, ApproverCore, ApproverUI]
