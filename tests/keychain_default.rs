@@ -366,6 +366,7 @@ fn an_existing_mac_moves_its_owner_key_only_when_asked() {
     let (code, v) = mac.json(&["keychain", "migrate", "--keychain", &mac.kc()]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["owner_signing"], false);
+    assert_eq!(v["new_identity"], false);
     assert_eq!(v["owner_factor"], "passphrase");
     assert!(mac.file(OWNER_FILE).exists());
     assert!(!mac.file(AGE_FILE).exists());
@@ -402,6 +403,7 @@ fn an_existing_mac_moves_its_owner_key_only_when_asked() {
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["owner_signing"], true);
     assert_eq!(v["recipient"], recipient.as_str());
+    assert_eq!(v["new_identity"], false, "the item's identity stays: {v}");
     assert_eq!(v["owner_key"], public.as_str());
     assert!(v["removed_owner_key"].as_str().is_some(), "{v}");
     assert!(!mac.file(OWNER_FILE).exists());
@@ -412,16 +414,34 @@ fn an_existing_mac_moves_its_owner_key_only_when_asked() {
     assert!(s["problem"].is_null(), "{s}");
 
     // Running it again is harmless and keeps the owner key in the item.
-    let (code, v) = mac.json(&[
+    let again = [
         "keychain",
         "migrate",
         "--keychain",
         &mac.kc(),
         "--owner-key",
-    ]);
+    ];
+    let (code, v) = mac.json(&again);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["owner_signing"], true);
     assert_eq!(mac.status()["owner"], "keychain");
+    let (code, out, _) = mac.cy(&again);
+    assert_eq!(code, 0);
+    assert!(!out.contains("new identity"), "{out}");
+}
+
+#[test]
+fn migrate_says_when_the_identity_is_new() {
+    if skip() {
+        return;
+    }
+    let mac = Mac::new();
+    let (public, _) = mac.sealed_owner_key();
+    mac.config(&public);
+    assert!(!mac.file(AGE_FILE).exists());
+    let (code, out, err) = mac.cy(&["keychain", "migrate", "--keychain", &mac.kc()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("a new identity was created"), "{out}");
 }
 
 #[test]

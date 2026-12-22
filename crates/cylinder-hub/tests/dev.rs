@@ -47,6 +47,10 @@ async fn dev_box_and_dev_device_loop() {
     assert_eq!(decided.unwrap().body["state"], "approved");
 
     let request = device.request(&id).await.unwrap();
+    // A decision is about a request; the id of its grant is a mix-up.
+    let mixed_up = device.newest(Some(request.subject.grant.clone())).await;
+    assert!(mixed_up.unwrap_err().contains("name its request"));
+    assert_eq!(device.newest(Some(id.clone())).await.unwrap(), id);
     let grant = format!("/v1/grants/devbox/{}", request.subject.grant);
     let shown = device.get(&grant).await.unwrap();
     assert_eq!(
