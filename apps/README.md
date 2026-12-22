@@ -145,7 +145,7 @@ Every screen of both apps. An app makes the session and one `ApproverNavigation`
 | `MacApp.swift` | The session, and `isAnswering`: a prompt is up or the six words are being compared |
 | `MenuBarItem.swift` | The menu bar item and its panel, when it closes, and `isPanelOpen` |
 | `MacNotifications.swift`, `LoginItem.swift`, `MacSettings.swift` | Notifications, "Start at login", their rows in the settings |
-| `DebugOptions.swift` | What a debug build does instead of touching the Mac it runs on |
+| `DebugOptions.swift`, `BackgroundMode.swift` | What a debug build does instead of touching the Mac it runs on |
 
 - **The panel is an `NSPopover`, not a `MenuBarExtra`**, so that the app decides when it closes: with a click outside, on the item, or when the screen sleeps or locks. While `isAnswering`, a click outside does not close it and a link does not change it.
 - **Closing the panel takes a Touch ID prompt down**, and nothing is sent.
@@ -153,26 +153,28 @@ Every screen of both apps. An app makes the session and one `ApproverNavigation`
 - Start at login is off until you turn it on. The app asks for notifications once, right after it was paired.
 - "Your phone cannot reach this Mac" shows up in the panel, not on the menu bar item, which only counts what waits.
 
-**Run it against the fake hub.** Generate the project (`apps/scripts/gen.sh`), then:
+**Click through it with made-up requests.** The script builds a debug app, starts the fake hub and pairs them:
 
 ```sh
-xcodebuild build -quiet -project apps/CylinderApprover.xcodeproj -scheme ApproverMac \
-  -configuration Debug -derivedDataPath apps/build/DerivedData
-apps/scripts/fake-hub.sh --scene two-pending                       # in another terminal; prints the link
-APP=apps/build/DerivedData/Build/Products/Debug/ApproverMac.app
-open "$APP" --args -touchid YES
-open -a "$PWD/$APP" 'cylinder-approver://pair…'                    # then "Pair" in the panel, "yes" in the fake hub
+apps/scripts/mac-demo.sh start            # --scene <name>, and the app options below
+apps/scripts/mac-demo.sh scene hostile    # another scene while it runs
+apps/scripts/mac-demo.sh hub-off          # the hub ends
+apps/scripts/mac-demo.sh stop             # ends everything and deletes what it left
 ```
 
-A debug build keeps its keys in memory, prints its notifications to the log and only pretends to be a login item. Its options:
+Nothing in it is real: software keys in memory, a dialog that plays Touch ID, a stub `cy` that plays a phone, notifications only in `apps/build/demo/app.log`, no login item. Its bundle names are its own, so an installed app is never touched.
 
-| Option | What |
+**On a Mac somebody works at**, add `--background`: no menu bar item, and the panel, the window and the settings are windows behind all others that never take the keyboard. Drive it with a tool that works in the background. What only the real panel does, such as closing with a click outside, needs the normal mode.
+
+| App option (`DebugOptions.swift`) | What |
 |---|---|
-| `-touchid YES` | A dialog plays Touch ID, so that strong requests can be approved. For the fake hub only: the keys are software and say `biometry` |
-| `-cy <path>` | The `cy` for "Add an approver device". Without it `cy` counts as missing; the installed one is never used |
+| `-touchid dialog`, `approve`, `cancel`, `wait` | How Touch ID is played, so that strong requests can be approved. For the fake hub only: the keys say `biometry` |
+| `-cy <path>` | The `cy` for "Add an approver device". Without it `cy` counts as missing; a debug build never uses the installed one |
+| `-pair <link>` | Pairs at once, as "demo Mac" |
 | `-dark YES` or `NO` | The look, whatever the system has |
+| `-background YES` | What `--background` does |
 
-To see the phone warning, start the fake hub with `--hub https://mac.example-tailnet.ts.net:8443` and change `hub=` in the link to `http%3A%2F%2F127.0.0.1%3A7727`. It appears after about 20 seconds.
+**The icon** has an empty place in `ApproverMac/Assets.xcassets`: `AppIcon`, and `MenuBarSymbol` for a template image. The menu bar item shows system symbols until then.
 
 **Release build without an Apple account:** `apps/scripts/mac-build.sh adhoc`, then `apps/scripts/mac-install.sh`. It uses the Secure Enclave and one item in your login keychain. What only you can check is in [docs/manual-checks.md](docs/manual-checks.md).
 

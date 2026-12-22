@@ -157,9 +157,10 @@ Apple's guidance ("Adopting Liquid Glass", the Human Interface Guidelines page o
 | Sheets, menus, alerts, confirmation dialogs, popovers | List rows and cards, the offline banner |
 | `Button` with `.glass` and `.glassProminent`: the decision bar | The six key-check words |
 | `safeAreaBar` for the decision bar, with the scroll edge effect | Anything inside a sheet or the Mac panel that is content |
-| The Mac menu bar window, the window sidebar, the Settings scene | |
+| The window sidebar, the Settings scene | The Mac panel: opaque, see below |
 
 - **Custom `glassEffect`: none planned.** The decision bar is two system glass buttons in one `GlassEffectContainer`. An allowlist file names where a custom effect may appear; it starts empty, and a check script enforces it. (If the owner picks "hold to approve", that one control goes on the list.)
+- **The Mac panel is opaque.** On the system's popover material the window behind it decides whether a request can be read. Measured in the dark look over a white window: main text 2.9:1, secondary text and exact strings 2.1:1, links 1.1:1. In the light look over a black window section heads have 2.6:1. The opaque panel has 11.8:1 and 6.5:1 over the same white window. Reduce Transparency and Increase Contrast were not switched, because the material already fails without them.
 - **Tint** only on the prominent action; red only for danger and destructive actions.
 - **The tab bar** gives way to the actions of an opened request; no other page hides it.
 - **No custom backgrounds** on bars, sheets or the tab bar; no clear variant.
@@ -197,7 +198,9 @@ Push later: `ApproverCore` already has the registrar. When `GET /v1/info` report
 
 ### The Mac app and the owner's other menu bar app
 
-The approver is a separate app. Reasons: it holds approval keys, so it must be a small, hardened, separately signed program with its own keychain group; the other app runs shell commands and many unrelated modules and is signed ad hoc; and this app belongs in a public repository for other cylinder users. No code is shared. What is taken over as a pattern: a `MenuBarExtra` with the window style, a tab-less single panel, notifying once per item, and a script that builds the bundle.
+The approver is a separate app. Reasons: it holds approval keys, so it must be a small, hardened, separately signed program with its own keychain group; the other app runs shell commands and many unrelated modules and is signed ad hoc; and this app belongs in a public repository for other cylinder users. No code is shared. What is taken over as a pattern: a tab-less single panel under a menu bar item, notifying once per item, and a script that builds the bundle.
+
+The panel is an `NSPopover` under an `NSStatusItem`, not a `MenuBarExtra` with the window style. That one closes its window when another one takes the keyboard, as the Touch ID prompt may, and does not tell whether it is open; approve must work under the prompt and must be off while the panel is closed. The app closes the panel itself: with a click outside or on the item, with Esc, and when the screen sleeps or locks.
 
 ## Design Decisions
 

@@ -194,7 +194,7 @@ struct PanelContent: View {
             }, quit: { NSApp.terminate(nil) }
         )
         // Opaque: on the system's popover material, what is behind the panel decides whether a request can
-        // be read (design.md, "What carries glass").
+        // be read (design.md, "Liquid Glass").
         .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
     }
 }
