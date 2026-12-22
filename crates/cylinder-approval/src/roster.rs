@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::keys::{PublicKey, device_id, is_one_line};
+use crate::keys::{PublicKey, device_id, is_plain_line};
 use crate::{Body, Domain, Refusal, Tier};
 
 /// What a device declared its decide key needs.
@@ -182,7 +182,7 @@ impl Body for Roster {
     /// things. Above all a decide key must not also be an auth key: that would let `approve`
     /// be signed without presence.
     fn validate(&self) -> Result<(), Refusal> {
-        let is_name = |name: &str| !name.is_empty() && is_one_line(name);
+        let is_name = |name: &str| !name.is_empty() && is_plain_line(name);
         if self.version == 0 {
             return Err(Refusal::malformed("roster version 0"));
         }

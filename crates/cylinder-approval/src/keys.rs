@@ -60,11 +60,16 @@ pub(crate) fn is_id(prefix: &str, text: &str) -> bool {
     })
 }
 
-/// Whether `text` stays on one line: no control characters and no Unicode line separators.
-pub(crate) fn is_one_line(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+/// Whether `text` is one line that reads in the order it is written: no control characters, no
+/// Unicode line separators and no bidirectional control characters, which could reorder what a
+/// person reads next to it. Right-to-left letters are fine.
+pub(crate) fn is_plain_line(text: &str) -> bool {
+    !text.chars().any(|c| {
+        c.is_control()
+            || matches!(c,
+                '\u{2028}' | '\u{2029}' | '\u{61c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
 }
 
 /// Whether nothing in `text` can be seen: only white space and zero-width characters.
@@ -289,9 +294,18 @@ mod tests {
         for bad in ["ar_", "ar_A", "ar_a/b", "ar_a\n", "cm_a", ""] {
             assert!(!is_id("ar_", bad), "{bad:?}");
         }
-        assert!(is_one_line("schön, ok"));
+        assert!(is_plain_line("schön, ok"));
         for bad in ["a\nb", "a\rb", "a\u{2028}b", "a\u{85}b", "\u{1b}[2J"] {
-            assert!(!is_one_line(bad));
+            assert!(!is_plain_line(bad));
+        }
+        assert!(is_plain_line("שלום عربي"));
+        let bidi = ['\u{61c}', '\u{200e}', '\u{200f}'];
+        for c in bidi
+            .into_iter()
+            .chain('\u{202a}'..='\u{202e}')
+            .chain('\u{2066}'..='\u{2069}')
+        {
+            assert!(!is_plain_line(&format!("a{c}b")), "{c:?}");
         }
         assert!(is_blank("") && is_blank(" \u{a0}\u{200b}") && !is_blank(" . "));
         assert_eq!(group_fingerprint("9b1d44c07a2e51f3"), "9b1d 44c0 7a2e 51f3");

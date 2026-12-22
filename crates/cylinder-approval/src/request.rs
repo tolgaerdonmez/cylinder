@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::keys::{is_blank, is_hex, is_id, is_one_line};
+use crate::keys::{is_blank, is_hex, is_id, is_plain_line};
 use crate::{Body, Domain, Refusal};
 
 /// What approving needs.
@@ -193,7 +193,7 @@ impl Explanation {
                 "is blank".to_owned()
             } else if text.chars().count() > max {
                 format!("is longer than {max} characters")
-            } else if !is_one_line(text) {
+            } else if !is_plain_line(text) {
                 "is not one line".to_owned()
             } else {
                 continue;
@@ -265,12 +265,20 @@ impl Body for Request {
     }
 
     fn validate(&self) -> Result<(), Refusal> {
-        let plain = |text: &str| !is_blank(text) && is_one_line(text);
+        let plain = |text: &str| !is_blank(text) && is_plain_line(text);
         self.prompt.explanation.validate()?;
         if !is_id("ar_", &self.id) {
             Err(Refusal::malformed("`id` is not a request id"))
-        } else if self.box_name.is_empty() || !is_one_line(&self.box_name) {
+        } else if self.box_name.is_empty() || !is_plain_line(&self.box_name) {
             Err(Refusal::malformed("`box` is empty or not one line"))
+        } else if ![&self.requester.job, &self.requester.harness]
+            .into_iter()
+            .flatten()
+            .all(|text| is_plain_line(text))
+        {
+            Err(Refusal::malformed(
+                "`job` or `harness` is not one plain line",
+            ))
         } else if !plain(&self.title) || !self.prompt.capabilities.iter().all(|c| plain(&c.text)) {
             Err(Refusal::malformed(
                 "`title` or a capability's `text` is blank or not one line",
