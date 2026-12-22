@@ -205,6 +205,9 @@ pub fn check_decision(
     {
         return Err(Refusal::Constraints);
     }
+    if decision.scope().is_some_and(|s| !request.subject.offers(s)) {
+        return Err(Refusal::Constraints);
+    }
 
     let by = device.map_or(SignedBy::OwnerKey, |(d, key)| SignedBy::Device {
         id: d.id.clone(),
@@ -278,7 +281,7 @@ mod tests {
     use crate::sync::Audit;
     use crate::{
         Access, Body, BoxKind, Capability, CommandKind, Constraints, Device, Explanation, Hub,
-        Kind, Platform, Presence, Prompt, Requester, Role, Severity, Signer, Subject, Tier,
+        Kind, Platform, Presence, Prompt, Requester, Role, Scope, Severity, Signer, Subject, Tier,
         Verdict, device_id,
     };
 
@@ -356,6 +359,9 @@ mod tests {
                 mode: "user".into(),
                 idle_ttl_ms: HOUR,
                 max_ttl_ms: 24 * HOUR,
+                command: None,
+                scopes: None,
+                once_ttl_ms: None,
             },
             prompt: Prompt {
                 severity: Severity::High,
@@ -510,7 +516,10 @@ mod tests {
         let w = World::new(Tier::Strong);
         let check = |max_ttl_ms| {
             let mut body = w.decision(&id(1), Verb::Approve);
-            body.constraints = Some(Constraints { max_ttl_ms });
+            body.constraints = Some(Constraints {
+                max_ttl_ms,
+                scope: None,
+            });
             w.check(&body, &soft(2))
         };
         for good in [MIN_TTL_CONSTRAINT_MS, HOUR, 24 * HOUR] {
@@ -526,6 +535,39 @@ mod tests {
         ] {
             assert_eq!(check(Some(bad)), Err(Refusal::Constraints));
         }
+    }
+
+    #[test]
+    fn a_scope_the_request_did_not_offer_is_refused() {
+        let check = |offered: Option<&[Scope]>, scope| {
+            let mut request = request_body(Tier::Strong);
+            if let Some(offered) = offered {
+                request.requester.parent_grant = Some("g_0".into());
+                let names = offered.iter().map(|s| s.as_str().to_owned());
+                request.subject.scopes = Some(names.collect());
+                request.subject.once_ttl_ms = Some(HOUR);
+            }
+            let w = World {
+                request: Signed::seal(&request, &box_key()).unwrap(),
+                ..World::new(Tier::Strong)
+            };
+            let mut body = w.decision(&id(1), Verb::Approve);
+            body.constraints = Some(Constraints {
+                max_ttl_ms: None,
+                scope,
+            });
+            w.check(&body, &soft(2)).map(|a| a.decision.scope())
+        };
+        let both = [Scope::Once, Scope::Job];
+        for scope in [None, Some(Scope::Once), Some(Scope::Job)] {
+            assert_eq!(check(Some(&both), scope), Ok(scope));
+        }
+        assert_eq!(check(None, None), Ok(None));
+        for scope in both {
+            assert_eq!(check(None, Some(scope)), Err(Refusal::Constraints));
+        }
+        let refused = check(Some(&[Scope::Once]), Some(Scope::Job));
+        assert_eq!(refused, Err(Refusal::Constraints));
     }
 
     #[test]

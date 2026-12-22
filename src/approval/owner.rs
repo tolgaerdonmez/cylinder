@@ -16,8 +16,8 @@ use cylinder_approval::pairing::{
 };
 use cylinder_approval::sync::MAX_WAIT_SECONDS;
 use cylinder_approval::{
-    Body as _, BoxKind, Decision, Device, Hub, OWNER_DEVICE, Platform, Presence, PublicKey, Roster,
-    RosterBox, Signed, Tier, Verb, Verified, b64_encode,
+    Body as _, BoxKind, Constraints, Decision, Device, Hub, OWNER_DEVICE, Platform, Presence,
+    PublicKey, Roster, RosterBox, Scope, Signed, Tier, Verb, Verified, b64_encode,
 };
 use cylinder_core::Cause;
 use ed25519_dalek::SigningKey;
@@ -950,6 +950,7 @@ pub fn decide(
     key: &SigningKey,
     request: &str,
     verb: Verb,
+    scope: Option<Scope>,
     note: Option<&str>,
 ) -> CyResult<()> {
     let me = Me::load(app)?.ok_or_else(off)?;
@@ -959,6 +960,8 @@ pub fn decide(
         .read(|conn| Ok(store::request(conn, request)?))?
         .ok_or_else(|| CyError::new("approval.no_request", "this box has no such request"))?;
     let stored = row.open(&me.public()).map_err(refusal_error)?;
+    // A request from before there were scopes offers none; without one it is for one run too.
+    let scope = scope.filter(|s| *s != Scope::Once || stored.subject.offers(*s));
     let decision = Decision {
         v: cylinder_approval::VERSION,
         request: stored.id.clone(),
@@ -967,7 +970,10 @@ pub fn decide(
         decision: verb,
         device: OWNER_DEVICE.to_owned(),
         decided_at: app.clock.now_ms(),
-        constraints: None,
+        constraints: scope.map(|scope| Constraints {
+            max_ttl_ms: None,
+            scope: Some(scope),
+        }),
         note: note.map(clean).filter(|n| !n.is_empty()),
     };
     let signed = Signed::seal(&decision, key).map_err(refusal_error)?;

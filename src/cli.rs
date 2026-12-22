@@ -64,6 +64,10 @@ enum Command {
         /// The owner's words, relayed; must contain the request's code.
         #[arg(long)]
         quote: Option<String>,
+        /// For what a running job asked: `once` (one run) or `job` (until the job ends). Without
+        /// it you are asked at a terminal; `once` when there is none.
+        #[arg(long, value_parser = parse_scope)]
+        scope: Option<grant::Scope>,
     },
     /// Deny a pending grant. A job cannot.
     Deny {
@@ -93,8 +97,8 @@ enum Command {
         /// End the grant when the command exits.
         #[arg(long)]
         end_on_exit: bool,
-        /// The command and its arguments.
-        #[arg(last = true, required = true)]
+        /// The command and its arguments; a grant for one run may already name them.
+        #[arg(last = true)]
         command: Vec<String>,
     },
     /// This box's GitHub App and user login.
@@ -215,6 +219,18 @@ struct GrantArgs {
     /// Why the task needs this access (at most 400 characters).
     #[arg(long)]
     why: Option<String>,
+    /// From inside a grant: the command you need the access for. The owner sees it and can
+    /// approve one run of it.
+    #[arg(last = true)]
+    command: Vec<String>,
+}
+
+fn parse_scope(s: &str) -> Result<grant::Scope, String> {
+    match s {
+        "once" => Ok(grant::Scope::Once),
+        "job" => Ok(grant::Scope::Job),
+        _ => Err("expected `once` or `job`".to_owned()),
+    }
 }
 
 fn parse_mode(s: &str) -> Result<Mode, String> {
@@ -697,7 +713,11 @@ async fn client_grants(
     let job = privileged::job_grant(&app.config.privileged, &client.roots);
     let job = job.as_deref();
     let op = match command {
-        Command::Approve { id, quote } => Op::Approve { grant: id, quote },
+        Command::Approve { id, quote, scope } => Op::Approve {
+            grant: id,
+            quote,
+            scope,
+        },
         Command::Deny { id, note } => Op::Deny { grant: id, note },
         Command::Grant(args) => match args.action {
             Some(GrantAction::Wait { id, timeout }) => {
@@ -732,7 +752,13 @@ async fn client_grants(
                     mode: args.mode,
                     what: args.what,
                     why: args.why,
+                    command: args.command,
                 },
+                // Refused as everywhere: only a job names a command.
+                None if !args.command.is_empty() => {
+                    grant::scope::named_command(args.command, None)?;
+                    return Err(CyError::internal("a command without a job"));
+                }
                 None => Op::Grant {
                     subject: args.subject.unwrap_or_default(),
                     profile: args.profile,
@@ -862,9 +888,9 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
         Command::Gc => Ok(gc(app, maintenance)),
         Command::Doctor { offline } => doctor(app, offline).await,
         Command::Grant(args) => grant_command(app, args).await,
-        Command::Approve { id, quote } => {
+        Command::Approve { id, quote, scope } => {
             redact::disable_core_dumps();
-            approve_command(app, &id, quote)
+            approve_command(app, &id, quote, scope)
         }
         Command::Deny { id, note } => {
             redact::disable_core_dumps();
@@ -960,6 +986,7 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
                     caller: None,
                     what: args.what,
                     why: args.why,
+                    command: args.command,
                 },
             )
             .await
@@ -967,13 +994,18 @@ async fn grant_command(app: &App, args: GrantArgs) -> CyResult<Report> {
     }
 }
 
-fn approve_command(app: &App, id: &str, quote: Option<String>) -> CyResult<Report> {
+fn approve_command(
+    app: &App,
+    id: &str,
+    quote: Option<String>,
+    scope: Option<grant::Scope>,
+) -> CyResult<Report> {
     let journal = app.journal()?;
     grant::get(&journal, id)?;
     if let Some(q) = quote {
-        return approve::approve(app, id, &approve::Evidence::Quote(q));
+        return approve::approve_with(app, id, &approve::Evidence::Quote(q), scope);
     }
-    approve::approve_strong(app, id)
+    approve::approve_here(app, id, scope)
 }
 
 fn passphrase_set(app: &App) -> CyResult<Report> {
@@ -1095,6 +1127,7 @@ pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
         "clean": clean,
         "gc": report,
         "reaped": m.reaped,
+        "orphaned": m.orphaned,
         "expired": m.expired,
         "secrets": secrets,
     });

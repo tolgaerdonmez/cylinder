@@ -23,7 +23,7 @@ use super::store::{self, Me};
 use super::{DEVICE_FACTOR, OWNER_KEY_FACTOR, PLUGIN};
 use crate::app::App;
 use crate::fsutil;
-use crate::grant::{self, DecidedBy, Denial, Ending, State, approve};
+use crate::grant::{self, DecidedBy, Denial, Ending, approve};
 use crate::host::Host;
 use crate::output::{CyError, CyResult};
 
@@ -254,6 +254,7 @@ fn commit(app: &App, request: &str, grant: &str, accepted: AcceptedDecision) -> 
                 decided_by,
                 device,
                 max_ttl_ms: decision.max_ttl_ms(),
+                scope: decision.scope(),
                 note: decision.note.clone(),
                 audit,
             },
@@ -419,8 +420,8 @@ pub(super) async fn command(app: &App, me: &Me, signed: &Signed) -> CyResult<Opt
     Ok(Some(state))
 }
 
-/// Ends `grant` and every grant made from it, the parent first so that it can make no new one.
-/// `Some(true)` when anything was live, `None` when something could not be ended now.
+/// Ends `grant` and every grant made from it. `Some(true)` when anything was live, `None` when
+/// something could not be ended now.
 async fn end_family(
     app: &App,
     grant: &str,
@@ -428,40 +429,24 @@ async fn end_family(
     signed: &Signed,
 ) -> CyResult<Option<bool>> {
     let host = Host::start(app).await?;
-    let mut queue = vec![grant.to_owned()];
-    let mut seen = Vec::new();
-    let mut ended = false;
-    let mut complete = true;
-    while let Some(id) = queue.pop() {
-        if seen.contains(&id) {
-            continue;
-        }
-        let ending = Ending {
-            reason: if id == grant {
-                "ended by the owner from a device"
-            } else {
-                "its parent grant was ended by the owner from a device"
-            },
-            by: DecidedBy::Device,
-            device: Some(device),
-            audit: json!({ "command": signed }),
-        };
-        match grant::end_with(app, &host, &id, &ending).await {
-            Ok(report) => ended |= report.json["ended"] == true,
-            Err(e) => {
-                crate::output::errln(&format!("cy: grant {id} is not ended yet: {}", e.message));
-                complete = false;
-            }
-        }
-        let children = grant::list(&*host.journal()?)?
-            .into_iter()
-            .filter(|g| g.request.parent.as_deref() == Some(id.as_str()))
-            .filter(|g| matches!(g.state, State::Pending | State::Approved | State::Active));
-        queue.extend(children.map(|g| g.id));
-        seen.push(id);
-    }
+    let ending = Ending {
+        reason: "ended by the owner from a device",
+        by: DecidedBy::Device,
+        device: Some(device),
+        audit: json!({ "command": signed }),
+    };
+    let ended = grant::end_with(app, &host, grant, &ending).await;
     host.stop().await;
-    Ok(complete.then_some(ended))
+    Ok(match ended {
+        Ok(report) => Some(report.json["ended"] == true || !report.json["children"].is_null()),
+        Err(e) => {
+            crate::output::errln(&format!(
+                "cy: grant {grant} is not ended yet: {}",
+                e.message
+            ));
+            None
+        }
+    })
 }
 
 /// One process at a time applies commands; `None` while another one does. Ending a grant may talk

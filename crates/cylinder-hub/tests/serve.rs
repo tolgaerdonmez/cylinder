@@ -8,6 +8,14 @@ use cylinder_hub::dev::Api;
 use cylinder_hub::serve::{Options, start};
 
 #[tokio::test]
+async fn info_names_the_scope_feature() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::bare(dir, |_| {}).await;
+    let info = world.api.call("GET", "/v1/info", &[], vec![]).await;
+    assert_eq!(info.unwrap().body["features"]["scope"], true);
+}
+
+#[tokio::test]
 async fn starts_in_an_empty_folder() {
     let world = World::bare(tempfile::tempdir().unwrap(), |_| {}).await;
     let info = world

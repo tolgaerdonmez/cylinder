@@ -175,3 +175,44 @@ fn owner_policy_file_applies_to_grants() {
     let v = env.grant(&["w1", "--profile", "ci", "--repo", "acme/app"], 0);
     assert_eq!(v["verdict"], "auto");
 }
+
+#[tokio::test]
+async fn a_rule_for_everyone_never_loosens_what_a_job_asks_for() {
+    let owner = RuleSet::from_toml(
+        "policy.toml",
+        "[[rule]]\ncapability = \"github:*#contents=write\"\nverdict = \"auto\"\n\
+         [[rule]]\ncapability = \"github:*#issues=read\"\nverdict = \"strong\"\n\
+         [[rule]]\ncapability = \"github:acme/docs#contents=write\"\nverdict = \"word\"\n\
+         requester = \"job\"\n",
+    )
+    .unwrap();
+    for (role, capability, expected) in [
+        (
+            Requester::Orchestrator,
+            "github:acme/app#contents=write",
+            Verdict::Auto,
+        ),
+        (
+            Requester::Job,
+            "github:acme/app#contents=write",
+            Verdict::Strong,
+        ),
+        // It still tightens, and a rule that names jobs still counts.
+        (
+            Requester::Job,
+            "github:acme/app#issues=read",
+            Verdict::Strong,
+        ),
+        (
+            Requester::Job,
+            "github:acme/docs#contents=write",
+            Verdict::Word,
+        ),
+    ] {
+        assert_eq!(
+            verdict(role, &owner, capability).await,
+            expected,
+            "{capability}"
+        );
+    }
+}
