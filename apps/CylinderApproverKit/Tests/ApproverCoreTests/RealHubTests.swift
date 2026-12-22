@@ -211,8 +211,8 @@ struct RealHubTests {
             "--why", "They belong together")
         let fields = try answer(asked.out)
         let id = try #require(fields["grant"] as? String)
-        let flow = try #require(
-            session.decision(for: try #require(fields["request"] as? String, "\(asked.out)")) as? DecisionFlow)
+        let number = try #require(fields["request"] as? String, "\(asked.out)")
+        let flow = try #require(session.decision(for: number) as? DecisionFlow)
         flow.setOnScreen(true)
         await until("it is loaded and the first second is over") { flow.isSettled && flow.phase == .open }
         let request = try #require(flow.request)
@@ -239,7 +239,10 @@ struct RealHubTests {
         #expect(receipt.refused.map(\.capability) == answer.refused.sorted().map { names[$0] })
         #expect(prompts.reasons.count == 1)
 
-        let grant = try #require(await reported(id, session))
+        let resumed = try await run("cy", "--json", "grant", "resume", id)
+        #expect(resumed.code == 0, "\(resumed.out)")
+        let listed = await reported(id, session)
+        let grant = try #require(listed)
         #expect(Set(grant.capabilities.map(\.capability)) == Set(receipt.allowed.map(\.capability)))
         #expect(Set(grant.refused.map(\.capability)) == Set(receipt.refused.map(\.capability)))
         #expect(grant.repos == ["acme/app"] && grant.mode == "app-bot")

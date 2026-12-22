@@ -43,22 +43,37 @@ trap cleanup EXIT
 mkdir -m 700 "$T/state" "$T/config" "$T/home" "$T/ws"
 (umask 077 && echo "correct horse battery staple" >"$T/pass")
 
-# All that cylinder asks GitHub here is whether the App is installed on a repository.
+# All that cylinder asks GitHub here: whether the App is installed on a repository, and a token of it.
 cat >"$T/github.py" <<'PY'
-import http.server, json, re, sys
+import http.server, json, re, time
 
 
 class GitHub(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         known = re.fullmatch(r"/repos/acme/(app|lib)/installation", self.path)
-        answer = {"id": 11, "account": {"id": 1001, "login": "acme"}} if known else {"message": "Not Found"}
-        body = json.dumps(answer).encode()
-        self.send_response(200 if known else 404)
+        # A box offers a part only when the App itself can give all of it.
+        may = {"contents": "write", "issues": "write", "pull_requests": "write", "metadata": "read"}
+        found = {"id": 11, "account": {"id": 1001, "login": "acme"}, "permissions": may}
+        answer = found if known else {"message": "Not Found"}
+        self.reply(200 if known else 404, answer)
+
+    def do_POST(self):
+        wish = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path != "/app/installations/11/access_tokens":
+            return self.reply(404, {"message": "Not Found"})
+        until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+        may = wish.get("permissions", {})
+        self.reply(201, {"token": "ghs_fakeAPP0001abcdefghij", "expires_at": until, "permissions": may})
+
+    def do_DELETE(self):
+        self.reply(204, None)
+
+    def reply(self, status, answer):
+        body = b"" if answer is None else json.dumps(answer).encode()
+        self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-
-    do_POST = do_DELETE = do_GET
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
