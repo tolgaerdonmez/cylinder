@@ -1,11 +1,12 @@
-// The frozen interface of ApproverCore: what the screens read and the actions they call.
+// The interface of ApproverCore: what the screens read and the actions they call.
 //
 // The models hold facts, not layout: no order, grouping, navigation or wording for the owner,
 // except text that cylinder, a box or an agent wrote. A screen decides all of that. The stores
 // are protocols, so screens and previews run on `FixtureSession` and the apps on the real one.
 //
 // Every value of type `AgentText` was written by an agent. Show it with `Text(verbatim:)` and
-// marked as the agent's words. Ask the owner of the scaffold step before you change a declaration.
+// marked as the agent's words. Ask the owner of the ApproverCore step before you change a
+// declaration.
 import ApprovalKeys
 import ApprovalProtocol
 import Foundation
@@ -153,17 +154,22 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
         return content.tier == .strong || content.severity == .high
     }
 
+    /// Whether approve may be offered at all. `DecisionProviding.readiness` says whether it works
+    /// now. A request that names no capability cannot be approved: nothing would say what it allows.
     public var canApprove: Bool {
-        content != nil && failure == nil && isSupported && decidability == .onThisDevice
+        guard let content else { return false }
+        return failure == nil && isSupported && decidability == .onThisDevice && !content.capabilities.isEmpty
     }
 
     public var canDeny: Bool { decidability == .onThisDevice }
 
-    /// The risk lines the owner has to acknowledge before approve: every line that is not `info`,
-    /// on a dangerous request. Empty otherwise.
-    public var risksToAcknowledge: Set<RiskModel.ID> {
-        guard isDangerous, let content else { return [] }
-        return Set(content.risks.filter { $0.level != .info }.map(\.id))
+    /// The capabilities the owner has to tick before approve, as positions in
+    /// `content.capabilities`: on a dangerous request every one that is not automatic, or all of
+    /// them when none needs him by itself. Empty for any other request.
+    public var capabilitiesToConfirm: Set<Int> {
+        guard isDangerous, let capabilities = content?.capabilities else { return [] }
+        let asked = capabilities.indices.filter { capabilities[$0].verdict != .auto }
+        return Set(asked.isEmpty ? Array(capabilities.indices) : asked)
     }
 }
 
@@ -216,7 +222,8 @@ public enum DecisionPhase: Hashable, Sendable {
     case working(DecisionVerdict)
     /// Signed and not delivered. `sendAgain` sends the same signature, without a prompt.
     case notDelivered(DecisionVerdict, HubProblem)
-    /// Decided here and confirmed by the box.
+    /// Decided here and confirmed by the box. The signature of this device was found again in the
+    /// hub's answer; a hub that only says "this was you" gets `decidedElsewhere`.
     case decidedHere(DecisionReceipt)
     /// Sent. The box has not confirmed yet.
     case waitingForBox(DecisionReceipt, boxLastSeen: Date?)
@@ -249,22 +256,37 @@ public enum DecisionNotice: Hashable, Sendable {
     case refused(HubRefusal)
 }
 
-/// What the owner chose along with approve.
-public struct ApprovalInput: Hashable, Sendable {
-    /// Must contain `RequestModel.risksToAcknowledge`, or nothing is signed.
-    public var acknowledged: Set<RiskModel.ID>
+/// What the owner may add to an approval.
+public struct ApprovalOptions: Hashable, Sendable {
     /// One of `RequestModel.shorterLifetimes`, `nil` for the full lifetime.
     public var lifetime: Duration?
     /// One line of at most 200 characters. The agent reads it.
     public var note: String?
-    public init(acknowledged: Set<RiskModel.ID> = [], lifetime: Duration? = nil, note: String? = nil) {
-        self.acknowledged = acknowledged
+    public init(lifetime: Duration? = nil, note: String? = nil) {
         self.lifetime = lifetime
         self.note = note
     }
 }
 
+/// Whether `approve` does something now, and if not, what is missing.
+public enum ApprovalReadiness: Hashable, Sendable {
+    case ready
+    /// The request is not `open`, or `RequestModel.canApprove` is false.
+    case notPossible
+    /// The decide key is gone.
+    case pairAgain
+    /// The hub is not reachable.
+    case notConnected
+    /// These capabilities are not ticked yet.
+    case unconfirmed(Set<Int>)
+    /// Not on screen, or in the first second there. It starts again when the request changes.
+    case settling
+}
+
 /// One request on screen, followed live. The only place that can approve.
+///
+/// Every action takes the `RequestModel` that is on screen. When that is no longer the request
+/// held here, nothing is signed and `notice` is `changed`: what was shown is what is signed.
 @MainActor
 public protocol DecisionProviding: AnyObject, Observable {
     var requestID: String { get }
@@ -272,19 +294,33 @@ public protocol DecisionProviding: AnyObject, Observable {
     var request: RequestModel? { get }
     var phase: DecisionPhase { get }
     var notice: DecisionNotice? { get }
-    /// Rises when other bytes than before are shown. Clear acknowledgements when it changes.
+    /// Rises when other bytes than before are shown. Go to the top and empty the note then; the
+    /// ticks are cleared here.
     var revision: Int { get }
+    /// The capabilities the owner ticked, as positions in `content.capabilities`.
+    var confirmed: Set<Int> { get }
+    /// For the approve button.
+    var readiness: ApprovalReadiness { get }
 
+    /// Call it with `true` when the request appears and `false` when it goes. Approve works only
+    /// in between, and leaving takes a presence prompt down.
+    func setOnScreen(_ isOnScreen: Bool)
+    /// Ticks or unticks a capability of `shown`.
+    func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel)
     func reload() async
-    /// Shows the presence prompt once, then signs and sends. Does nothing unless `phase` is
-    /// `open`, `canApprove` holds, every risk is acknowledged and the hub is reachable. Call it
-    /// only from the request screen, not in its first second.
-    func approve(_ input: ApprovalInput) async
+    /// Shows the presence prompt once, then signs and sends. Does nothing unless `readiness` is
+    /// `ready` and the options are allowed.
+    func approve(_ shown: RequestModel, _ options: ApprovalOptions) async
     /// No prompt.
-    func deny(note: String?) async
+    func deny(_ shown: RequestModel, note: String?) async
     /// After `notDelivered`: the identical signed decision again.
     func sendAgain() async
     func dismissNotice()
+}
+
+/// A note the box takes: one plain line of at most 200 characters, or nothing.
+public enum DecisionNote {
+    public static func isAllowed(_ note: String) -> Bool { PlainLine.isAllowed(note, atMost: Decision.longestNote) }
 }
 
 // MARK: - Lists
@@ -301,8 +337,19 @@ public enum ListState: Hashable, Sendable {
 @MainActor
 public protocol PendingProviding: AnyObject, Observable {
     var state: ListState { get }
-    /// Every pending request on all boxes, dangerous ones first, then the soonest to expire.
+    /// Every request on all boxes that waits for a decision, dangerous ones first, then the
+    /// soonest to expire. One that was decided and waits for its box is not in it.
     var requests: [RequestModel] { get }
+    /// The same order, for going through them one by one: only what this device may decide, and
+    /// those put off with `postpone` at the end.
+    var queue: [RequestModel] { get }
+    /// The requests put off for later, first put off first.
+    var postponed: [String] { get }
+    /// Puts a request behind the others of `queue`. It is not an answer: the request keeps running
+    /// out. Forgotten when the app ends or when the request changes.
+    func postpone(_ requestID: String)
+    /// Puts it back in its place.
+    func bringBack(_ requestID: String)
     /// When the owner was last asked, for the many times nothing is pending.
     var lastAskedAt: Date? { get }
     func refresh() async
@@ -386,11 +433,50 @@ public struct GrantModel: Hashable, Sendable, Identifiable {
     }
 }
 
+/// The automatic grants of one profile, for a list that folds them.
+public struct AutomaticGrants: Hashable, Sendable, Identifiable {
+    /// `nil`: grants without a profile.
+    public let profile: String?
+    public let grants: [GrantModel]
+    public var id: String? { profile }
+    public init(profile: String?, grants: [GrantModel]) {
+        self.profile = profile
+        self.grants = grants
+    }
+}
+
+extension GrantsProviding {
+    /// Every grant that ends with this one: those made from it, and from those. Without itself.
+    public func endingWith(_ grant: GrantRef) -> [GrantRef] {
+        let active = grants.filter { $0.state == .active }
+        var found: [GrantRef] = []
+        var open = [grant]
+        while let next = open.popLast() {
+            let named = active.first { $0.id == next }?.children ?? []
+            for child in active where child.parent == next || named.contains(child.id) {
+                guard child.id != grant, !found.contains(child.id) else { continue }
+                found.append(child.id)
+                open.append(child.id)
+            }
+        }
+        return found
+    }
+
+    /// The largest group first.
+    public var automaticByProfile: [AutomaticGrants] {
+        Dictionary(grouping: grants.filter { $0.tier == .auto }, by: \.profile)
+            .map { AutomaticGrants(profile: $0, grants: $1) }
+            .sorted { ($1.grants.count, $0.profile ?? "") < ($0.grants.count, $1.profile ?? "") }
+    }
+}
+
 @MainActor
 public protocol GrantsProviding: AnyObject, Observable {
     var state: ListState { get }
-    /// Every active grant, `strong`, `word`, `auto`, then newest first.
+    /// Every active grant, `strong`, `word`, `auto`, then newest first. One that was ended here
+    /// stays, with its `ending`, until the next `refresh`.
     var grants: [GrantModel] { get }
+    /// How many are active, by tier.
     var counts: TierCounts { get }
     func refresh() async
     /// Signs `grant.end` with the auth key and follows it in the grant's `ending`. The screen asks
@@ -554,7 +640,7 @@ public struct DeviceModel: Hashable, Sendable, Identifiable {
     }
 }
 
-/// An approver device came or went. Shown until dismissed, so that a pairing the owner did not
+/// An approver device came or went, by a roster the owner signed. Shown until dismissed, so that a pairing the owner did not
 /// start is noticed.
 public struct DeviceNotice: Hashable, Sendable, Identifiable {
     public enum Change: Hashable, Sendable { case added, removed }
@@ -659,11 +745,19 @@ public enum PairingPhase: Hashable, Sendable {
 @MainActor
 public protocol PairingProviding: AnyObject, Observable {
     var phase: PairingPhase { get }
-    /// Reads a link. Makes no key and no call. Ignored while this device is paired.
+    /// Reads a link. Makes no key and no call. Ignored while this device is paired or pairing.
     func open(link: String, source: PairingLinkSource) async
-    /// Makes the keys, claims the offer (one presence prompt) and waits for the owner.
+    /// Makes the keys, claims the offer (one presence prompt) and waits for the owner. Returns when
+    /// that is over. Does nothing with a name that `DeviceName.isAllowed` refuses.
     func accept(deviceName: String, presence: DevicePresence) async
     func cancel() async
+}
+
+/// The name a device pairs under: one plain line of 1 to 40 characters.
+public enum DeviceName {
+    public static func isAllowed(_ name: String) -> Bool { DeviceNameImplementation.isAllowed(name) }
+    /// The nearest allowed name, for a text field that starts with the system's device name.
+    public static func suggestion(from name: String) -> String { DeviceNameImplementation.suggestion(from: name) }
 }
 
 // MARK: - The session
@@ -680,24 +774,60 @@ public enum ApproverLink: Hashable, Sendable {
         switch url.host() {
         case "request":
             let parts = url.pathComponents.filter { $0 != "/" }
-            guard parts.count == 1, parts[0].hasPrefix("ar_") else { return nil }
+            guard parts.count == 1, isRequestID(parts[0]) else { return nil }
             return .request(id: parts[0])
         case "pending": return .pending
         case "pair": return .pair(link: url.absoluteString)
         default: return nil
         }
     }
+
+    /// `ar_` and 1 to 64 lowercase letters or digits.
+    static func isRequestID(_ text: String) -> Bool {
+        let id = Array(text.utf8.dropFirst(3))
+        return text.hasPrefix("ar_") && (1...64).contains(id.count)
+            && id.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x7A).contains($0) }
+    }
+}
+
+/// Where an opened link leads. A link never decides, and never changes a pairing.
+public enum LaunchRoute: Hashable, Sendable {
+    /// Show this request, with `SessionProviding.decision(for:)`.
+    case request(id: String)
+    case pending
+    /// `PairingProviding.phase` has the offer or what is wrong with it.
+    case pairing
+    /// A pairing link, but this device is paired: the owner has to unpair here first. Nothing was
+    /// called.
+    case alreadyPaired
 }
 
 public enum Connection: Hashable, Sendable {
     case connecting
-    /// The event stream is open.
+    /// The event stream is open, or was until a few seconds ago.
     case live
     /// Reading may work, changes arrive late.
     case unavailable(HubProblem, since: Date?)
 
     /// Approve, deny and end are possible.
     public var allowsActions: Bool { self == .live }
+
+    /// The hub says that this device was removed. Any program that answers on the hub's address can
+    /// say so, so nothing is deleted yet: ask the owner, then call `forgetPairing`, or `reconnect`
+    /// to look again.
+    public var saysDeviceWasRemoved: Bool {
+        if case .unavailable(.deviceRevoked, _) = self { true } else { false }
+    }
+}
+
+/// Whether the phone can reach the hub on this Mac, as the Mac itself sees it: it calls its own hub
+/// through the tailnet address. Mac only, and only while the hub answers locally.
+public enum PhoneAccess: Hashable, Sendable {
+    /// Not looked yet, or nothing to look at.
+    case unknown
+    case reachable
+    /// "Your phone cannot reach this Mac."
+    case unreachable(HubProblem)
 }
 
 /// The paired device itself.
@@ -727,6 +857,14 @@ public enum SessionPhase: Hashable, Sendable {
     case starting
     case unpaired(UnpairedReason)
     case paired(ThisDevice)
+    /// The Keychain does not answer now, so whether this device is paired is not known. With
+    /// `KeyError.isLocked` say "unlock this device". Call `start` again; do not offer pairing.
+    case keysUnavailable(KeyError)
+}
+
+extension KeyError {
+    /// The device was not unlocked since it started, or the Keychain is locked.
+    public var isLocked: Bool { self == .keychain(-25_308) }
 }
 
 /// The one object an app holds. Everything a screen reads hangs off it.
@@ -736,21 +874,44 @@ public protocol SessionProviding: AnyObject, Observable {
     var connection: Connection { get }
     /// The decide key is gone. Reading and denying still work.
     var mustPairAgainToApprove: Bool { get }
+    var phoneAccess: PhoneAccess { get }
+    /// What waits, for the menu bar item.
+    var menuBar: MenuBarState { get }
+    /// How many waiting requests this device may decide, for the badge.
+    var badge: Int { get }
 
     var pairing: any PairingProviding { get }
     var pending: any PendingProviding { get }
     var grants: any GrantsProviding { get }
     var activity: any ActivityProviding { get }
     var roster: any RosterProviding { get }
+    var notifications: any NotificationsProviding { get }
+    var push: any PushProviding { get }
     /// Follows one request. Ask once per screen and keep the result.
     func decision(for requestID: String) -> any DecisionProviding
 
-    /// Loads the pairing and the cache. Call once at launch.
+    /// Loads the pairing and the cache. Call it at launch, and again after `keysUnavailable`.
     func start() async
     /// Foreground: the event stream runs. Background: it stops, and a decide key is not used.
+    ///
+    /// iPhone: `false` only for the scene phase `background`. The Face ID prompt itself makes a
+    /// scene `inactive`. Mac: `true` once at launch, because the menu bar item is always there.
     func setForeground(_ isForeground: Bool)
-    /// "Try again" on an offline screen.
+    /// "Try again" on an offline screen. Returns when the hub answered or did not.
     func reconnect() async
+    /// Handles a `cylinder-approver://` link, also one from a notification. `nil` for any other.
+    func open(_ url: URL) async -> LaunchRoute?
+
+    /// For the background refresh task of the iPhone (`BackgroundRefresh`), and when a push arrives:
+    /// fetches what waits, posts and removes notifications, writes the widget's data. Uses only the
+    /// auth key. `false`: the hub did not answer.
+    func refreshInBackground() async -> Bool
+    /// A call for a background `URLSession` that ends when something changes, or within 5 minutes.
+    /// Call `refreshInBackground` when it ends. `nil` without a pairing or an `https` address.
+    func backgroundWait() async -> URLRequest?
+
+    /// After the owner agreed that this device was removed: deletes keys and cache.
+    func forgetPairing() async
     /// Tells the hub, then deletes keys and cache, also when the hub does not answer.
     func unpair() async
 }
@@ -764,17 +925,25 @@ public struct SessionConfiguration: Sendable {
     /// only and never holds a key, the owner key or a hub address.
     public let cacheDirectory: URL
     public let keyStore: any KeyStore
+    /// Posts and removes the notifications of the app. `nil`: none.
+    public let notifier: (any NotificationDelivery)?
+    /// `nil` unless the build carries the push entitlement.
+    public let push: PushConfiguration?
     /// Replaces the network in tests: the fake hub's transport. `nil` in the apps.
-    public let transport: (any HubTransport)?
+    public let transport: (@Sendable (HubEndpoint) -> any HubTransport)?
     public let now: @Sendable () -> Date
     public init(
         platform: DevicePlatform = .current, deviceModel: String, cacheDirectory: URL, keyStore: any KeyStore,
-        transport: (any HubTransport)? = nil, now: @escaping @Sendable () -> Date = { Date() }
+        notifier: (any NotificationDelivery)? = nil, push: PushConfiguration? = nil,
+        transport: (@Sendable (HubEndpoint) -> any HubTransport)? = nil,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.platform = platform
         self.deviceModel = deviceModel
         self.cacheDirectory = cacheDirectory
         self.keyStore = keyStore
+        self.notifier = notifier
+        self.push = push
         self.transport = transport
         self.now = now
     }
@@ -824,6 +993,118 @@ public protocol DeviceAdminProviding: AnyObject, Observable {
     func reset()
 }
 
+public enum DeviceAdmins {
+    /// Looks for `cy` in the places where it gets installed. `nil` on iPhone: say that approver
+    /// devices are added and removed on the Mac.
+    @MainActor
+    public static func live() -> (any DeviceAdminProviding)? { DeviceAdminsImplementation.live() }
+}
+
+// MARK: - Notifications
+
+/// A local notification: about a request that waits for the owner, or about an approver device that
+/// came or went. Nothing else gets one. It has no action except opening the app.
+public struct OwnerNotification: Hashable, Sendable, Identifiable {
+    /// The identifier to post and remove it under. For a request, its id: the same that a push uses.
+    public let id: String
+    public let title: String
+    public let body: String
+    /// What a tap opens, with `SessionProviding.open`. `nil`: just the app.
+    public let link: URL?
+    public init(id: String, title: String, body: String, link: URL?) {
+        self.id = id
+        self.title = title
+        self.body = body
+        self.link = link
+    }
+}
+
+/// What to do after the lists changed. Each notification is posted once.
+public struct NotificationChanges: Hashable, Sendable {
+    public let post: [OwnerNotification]
+    /// Identifiers of delivered notifications to take away: decided, ended or run out.
+    public let remove: [String]
+    public let badge: Int
+    public init(post: [OwnerNotification], remove: [String], badge: Int) {
+        self.post = post
+        self.remove = remove
+        self.badge = badge
+    }
+}
+
+/// The app's side: `UNUserNotificationCenter`.
+public protocol NotificationDelivery: Sendable {
+    func deliver(_ changes: NotificationChanges) async
+}
+
+@MainActor
+public protocol NotificationsProviding: AnyObject, Observable {
+    /// Off: a notification has the tier and the box, nothing else. On: also cylinder's title of
+    /// the request. Never the agent's words.
+    var showsDetails: Bool { get set }
+    /// Say in the settings that notifications can arrive late: this device has no push.
+    var canArriveLate: Bool { get }
+}
+
+/// The iPhone's background refresh (`BGAppRefreshTask`). The app registers the task; in it, it asks
+/// for the next one and calls `SessionProviding.refreshInBackground`.
+public enum BackgroundRefresh {
+    /// The earliest the next refresh is worth asking for. iOS decides, often much later.
+    public static let earliest: Duration = .seconds(15 * 60)
+}
+
+// MARK: - Push
+
+/// What this build may register for push.
+public struct PushConfiguration: Hashable, Sendable {
+    /// The bundle identifier.
+    public let topic: String
+    /// `production` or `sandbox`.
+    public let environment: String
+    public init(topic: String, environment: String) {
+        self.topic = topic
+        self.environment = environment
+    }
+}
+
+@MainActor
+public protocol PushProviding: AnyObject, Observable {
+    /// The build has the entitlement and the hub offers push. Only then ask the system for a token.
+    var isOffered: Bool { get }
+    /// The hub took this device's token.
+    var isRegistered: Bool { get }
+    /// The token from the system. Sent to the hub when `isOffered`, and again when it changes.
+    func setToken(_ token: Data) async
+}
+
+/// The `cy` part of a push. It carries no content and proves nothing.
+public struct PushMessage: Hashable, Sendable {
+    public let requestID: String
+    /// Set when the request is over: call `SessionProviding.refreshInBackground`, which removes its
+    /// notification.
+    public let state: RequestState?
+
+    /// `nil` for a push this app does not know.
+    public init?(_ userInfo: [AnyHashable: Any]) {
+        guard let cy = userInfo["cy"] as? [String: Any], cy["v"] as? Int == 1, cy["topic"] as? String == "request",
+            let id = cy["id"] as? String, ApproverLink.isRequestID(id)
+        else { return nil }
+        requestID = id
+        state = (cy["state"] as? String).map(RequestState.init(rawValue:))
+    }
+}
+
+/// For the notification service extension.
+public enum PushText {
+    /// What to show instead of the generic text. `nil`: leave it, because the request could not be
+    /// fetched or did not verify.
+    public static func rewrite(
+        _ message: PushMessage, _ configuration: SessionConfiguration
+    ) async -> OwnerNotification? {
+        await PushTextImplementation.rewrite(message, configuration)
+    }
+}
+
 // MARK: - Outside the app's screens
 
 /// What the Mac's menu bar item depends on. Nothing else changes it.
@@ -845,5 +1126,35 @@ public struct WidgetSnapshot: Codable, Hashable, Sendable {
         self.pending = pending
         self.nextExpiryAt = nextExpiryAt
         self.asOf = asOf
+    }
+
+    /// What the app wrote last. `nil`: not paired, or never connected.
+    public static func load(from cacheDirectory: URL) -> WidgetSnapshot? {
+        SnapshotCache(directory: cacheDirectory).widget()
+    }
+
+    /// Asks the hub from the widget itself, with the auth key, and else gives what `load` gives.
+    public static func fetch(_ configuration: SessionConfiguration) async -> WidgetSnapshot? {
+        await WidgetSnapshotImplementation.fetch(configuration)
+    }
+}
+
+/// One entry of the widget. Always show `asOf` with the count.
+public struct WidgetEntryModel: Hashable, Sendable {
+    public let date: Date
+    /// `nil`: not paired.
+    public let pending: Int?
+    /// `nil` when nothing waits or that time has passed.
+    public let nextExpiryAt: Date?
+    public let asOf: Date?
+
+    /// The entries until the data is read again: now, and when the nearest request runs out.
+    public static func timeline(for snapshot: WidgetSnapshot?, from now: Date) -> [WidgetEntryModel] {
+        guard let snapshot else { return [WidgetEntryModel(date: now, pending: nil, nextExpiryAt: nil, asOf: nil)] }
+        let next = snapshot.nextExpiryAt.flatMap { $0 > now ? $0 : nil }
+        func entry(_ date: Date, _ next: Date?) -> WidgetEntryModel {
+            WidgetEntryModel(date: date, pending: snapshot.pending, nextExpiryAt: next, asOf: snapshot.asOf)
+        }
+        return [entry(now, next)] + (next.map { [entry($0, nil)] } ?? [])
     }
 }

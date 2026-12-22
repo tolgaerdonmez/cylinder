@@ -29,20 +29,24 @@ import Testing
 
     @Test func whatCanBeDecided() {
         #expect(fixtures.strongRequest.isDangerous && fixtures.strongRequest.canApprove)
-        #expect(fixtures.strongRequest.risksToAcknowledge == [0, 1, 2])
-        #expect(!fixtures.wordRequest.isDangerous && fixtures.wordRequest.risksToAcknowledge.isEmpty)
-        #expect(fixtures.advisoryRequest.risksToAcknowledge.isEmpty)
+        // The third capability is automatic.
+        #expect(fixtures.strongRequest.capabilitiesToConfirm == [0, 1])
+        #expect(!fixtures.wordRequest.isDangerous && fixtures.wordRequest.capabilitiesToConfirm.isEmpty)
+        #expect(fixtures.advisoryRequest.capabilitiesToConfirm.isEmpty)
         for request in [fixtures.unverifiedRequest, fixtures.unreadableRequest, fixtures.unknownKindRequest] {
             #expect(!request.canApprove && request.canDeny)
         }
         #expect(!fixtures.notDecidableRequest.canApprove && !fixtures.notDecidableRequest.canDeny)
     }
 
-    @Test func approveNeedsEveryAcknowledgement() async {
-        let decision = FixtureDecision(request: fixtures.strongRequest)
-        await decision.approve(ApprovalInput(acknowledged: [0, 1]))
-        #expect(decision.phase == .open)
-        await decision.approve(ApprovalInput(acknowledged: [0, 1, 2]))
+    @Test func approveNeedsEveryTick() async {
+        let request = fixtures.strongRequest
+        let decision = FixtureDecision(request: request)
+        decision.confirm(0, true, of: request)
+        await decision.approve(request, ApprovalOptions())
+        #expect(decision.phase == .open && decision.readiness == .unconfirmed([1]))
+        decision.confirm(1, true, of: request)
+        await decision.approve(request, ApprovalOptions())
         #expect(decision.phase == .decidedHere(fixtures.approvedReceipt))
     }
 
@@ -56,7 +60,7 @@ import Testing
             } onChange: {
                 changed()
             }
-            await decision.deny(note: "use the reader profile")
+            await decision.deny(fixtures.wordRequest, note: "use the reader profile")
         }
         #expect(decision.phase == .decidedHere(fixtures.deniedReceipt))
         #expect(session.decision(for: fixtures.wordRequest.id) === decision)

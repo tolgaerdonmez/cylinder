@@ -20,6 +20,14 @@ public final class FixtureSession: SessionProviding {
     public let fixtureGrants: FixtureGrants
     public let fixtureActivity: FixtureActivity
     public let fixtureRoster: FixtureRoster
+    public let fixtureNotifications = FixtureNotifications()
+    public let fixturePush = FixturePush()
+    public var phoneAccess = PhoneAccess.unknown
+    public var menuBar: MenuBarState {
+        MenuBarState(
+            pending: fixturePending.requests.count, hasDangerous: fixturePending.requests.contains(where: \.isDangerous))
+    }
+    public var badge: Int { fixturePending.requests.count(where: \.canDeny) }
     @ObservationIgnored private var decisions: [String: FixtureDecision] = [:]
     @ObservationIgnored private let fixtures: Fixtures
 
@@ -28,6 +36,8 @@ public final class FixtureSession: SessionProviding {
     public var grants: any GrantsProviding { fixtureGrants }
     public var activity: any ActivityProviding { fixtureActivity }
     public var roster: any RosterProviding { fixtureRoster }
+    public var notifications: any NotificationsProviding { fixtureNotifications }
+    public var push: any PushProviding { fixturePush }
 
     /// Paired, live, with full lists and these pending requests.
     public init(_ fixtures: Fixtures = .fixed, pending: [RequestModel] = []) {
@@ -81,6 +91,20 @@ public final class FixtureSession: SessionProviding {
     public func start() async {}
     public func setForeground(_ isForeground: Bool) {}
     public func reconnect() async { connection = .live }
+    public func open(_ url: URL) async -> LaunchRoute? {
+        switch ApproverLink.parse(url) {
+        case .request(let id)?: return .request(id: id)
+        case .pending?: return .pending
+        case .pair(let link)?:
+            guard case .unpaired = phase else { return .alreadyPaired }
+            await fixturePairing.open(link: link, source: .openedByAnotherProgram)
+            return .pairing
+        case nil: return nil
+        }
+    }
+    public func refreshInBackground() async -> Bool { true }
+    public func backgroundWait() async -> URLRequest? { nil }
+    public func forgetPairing() async { phase = .unpaired(.removedByOwner) }
     public func unpair() async { phase = .unpaired(.unpairedHere) }
 }
 
@@ -92,8 +116,14 @@ public final class FixtureDecision: DecisionProviding {
     public var phase: DecisionPhase
     public var notice: DecisionNotice?
     public var revision = 0
+    public var confirmed: Set<Int> = []
+    /// Play an offline hub or a lost key.
+    public var isConnected = true
+    public var mustPairAgain = false
+    /// Off by default, so a preview can show the button as it is after the first second.
+    public var isSettling = false
     /// What the screen asked for, in order.
-    public private(set) var approvals: [ApprovalInput] = []
+    public private(set) var approvals: [ApprovalOptions] = []
     public private(set) var denials: [String?] = []
     @ObservationIgnored private let fixtures: Fixtures
 
@@ -110,16 +140,30 @@ public final class FixtureDecision: DecisionProviding {
 
     public func reload() async {}
 
-    public func approve(_ input: ApprovalInput) async {
-        guard phase == .open, let request, request.canApprove,
-            input.acknowledged.isSuperset(of: request.risksToAcknowledge)
-        else { return }
-        approvals.append(input)
+    public var readiness: ApprovalReadiness {
+        guard phase == .open, let request, request.canApprove else { return .notPossible }
+        if mustPairAgain { return .pairAgain }
+        if !isConnected { return .notConnected }
+        let missing = request.capabilitiesToConfirm.subtracting(confirmed)
+        if !missing.isEmpty { return .unconfirmed(missing) }
+        return isSettling ? .settling : .ready
+    }
+
+    public func setOnScreen(_ isOnScreen: Bool) {}
+
+    public func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) {
+        guard phase == .open, shown == request, shown.capabilitiesToConfirm.contains(capability) else { return }
+        if isConfirmed { confirmed.insert(capability) } else { confirmed.remove(capability) }
+    }
+
+    public func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {
+        guard readiness == .ready, shown == request else { return }
+        approvals.append(options)
         phase = .decidedHere(fixtures.approvedReceipt)
     }
 
-    public func deny(note: String?) async {
-        guard phase == .open, let request, request.canDeny else { return }
+    public func deny(_ shown: RequestModel, note: String?) async {
+        guard phase == .open, shown == request, shown.canDeny else { return }
         denials.append(note)
         phase = .decidedHere(fixtures.deniedReceipt)
     }
@@ -144,6 +188,18 @@ public final class FixturePending: PendingProviding {
         self.requests = requests
         lastAskedAt = fixtures.now.addingTimeInterval(-25 * 60)
     }
+
+    public var postponed: [String] = []
+    public var queue: [RequestModel] {
+        let mine = requests.filter(\.canDeny)
+        return mine.filter { !postponed.contains($0.id) }
+            + postponed.compactMap { id in mine.first { $0.id == id } }
+    }
+    public func postpone(_ requestID: String) {
+        bringBack(requestID)
+        postponed.append(requestID)
+    }
+    public func bringBack(_ requestID: String) { postponed.removeAll { $0 == requestID } }
 
     public func refresh() async {}
 }
@@ -249,6 +305,21 @@ public final class FixtureRoster: RosterProviding {
 
     public func refresh() async {}
     public func dismiss(_ notice: DeviceNotice) { notices.removeAll { $0 == notice } }
+}
+
+@MainActor
+@Observable
+public final class FixtureNotifications: NotificationsProviding {
+    public var showsDetails = false
+    public var canArriveLate = true
+}
+
+@MainActor
+@Observable
+public final class FixturePush: PushProviding {
+    public var isOffered = false
+    public var isRegistered = false
+    public func setToken(_ token: Data) async {}
 }
 
 @MainActor
