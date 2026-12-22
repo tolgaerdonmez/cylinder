@@ -91,7 +91,17 @@ impl Box {
     }
 
     fn grant(&self, profile: &str, expect: i32) -> Value {
-        let (code, out, err) = self.cy(&["grant", "deploy-job", "--profile", profile, "--json"]);
+        let (code, out, err) = self.cy(&[
+            "grant",
+            "deploy-job",
+            "--profile",
+            profile,
+            "--what",
+            "Deploy the app",
+            "--why",
+            "The release is due",
+            "--json",
+        ]);
         assert_eq!(code, expect, "{out}\n{err}");
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}\n{err}"))
     }

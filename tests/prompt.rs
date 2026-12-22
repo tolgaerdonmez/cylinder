@@ -1,6 +1,8 @@
 //! approval-prompts: canonical capabilities and risk first, the requester's reason last.
 
-use cylinder::kernel::prompt::{MAX_REASON, Prompt, sanitize};
+use cylinder::kernel::prompt::{
+    Access, Explanation, Level, MAX_REASON, Prompt, Severity, one_line, plain, sanitize,
+};
 use cylinder::kernel::{Decision, ProjectState, Verdict};
 
 fn decision(capability: &str, verdict: Verdict, labels: &[&str]) -> Decision {
@@ -107,4 +109,115 @@ fn long_reasons_are_truncated_and_quoted() {
     let prompt = Prompt::new(&decisions(), None, None);
     assert!(prompt.requester_says.is_none());
     assert!(!prompt.text().contains("requester says"));
+}
+
+fn explanation(what: &str, why: &str) -> Explanation {
+    Explanation {
+        what: one_line(what),
+        why: one_line(why),
+    }
+}
+
+#[test]
+fn admin_access_is_high_and_danger() {
+    let prompt = Prompt::new(
+        &[
+            decision("github:acme/app#administration=write", Verdict::Word, &[]),
+            decision(
+                "github:acme/app#contents=write",
+                Verdict::Word,
+                &["release"],
+            ),
+            decision("github:acme/app#issues=read", Verdict::Auto, &[]),
+        ],
+        None,
+        None,
+    )
+    .stored(explanation("a", "b"));
+    assert_eq!(prompt.severity, Severity::High);
+    let of: Vec<_> = prompt
+        .capabilities
+        .iter()
+        .map(|c| (c.access, c.severity))
+        .collect();
+    assert_eq!(
+        of,
+        [
+            (Access::Admin, Severity::High),
+            (Access::Write, Severity::Elevated),
+            (Access::Read, Severity::Normal),
+        ]
+    );
+    let level = |start: &str| {
+        prompt
+            .risk
+            .iter()
+            .find(|r| r.text.starts_with(start))
+            .map(|r| r.level)
+    };
+    assert_eq!(level("admin access"), Some(Level::Danger));
+    assert_eq!(level("write access"), Some(Level::Warn));
+    assert_eq!(level("labelled release"), Some(Level::Warn));
+    // `strong` is high whatever the access, and a role cylinder does not know is not a read.
+    let role = decision("k8s:prod#dagster-operator", Verdict::Strong, &[]);
+    let prompt = Prompt::new(&[role], None, None);
+    assert_eq!(prompt.severity, Severity::High);
+    assert_eq!(prompt.capabilities[0].access, Access::Write);
+    // The stored form is the contract's.
+    let json = serde_json::to_value(prompt.stored(explanation("a", "b"))).unwrap();
+    assert_eq!(json["severity"], "high");
+    assert_eq!(json["risk"][0]["level"], "warn");
+    assert_eq!(json["capabilities"][0]["access"], "write");
+    assert_eq!(json["explanation"]["why"], "b");
+}
+
+#[test]
+fn an_explanation_cannot_forge_risk_lines() {
+    let prompt = Prompt::new(&decisions(), None, None);
+    let honest = prompt.clone().stored(explanation("Push", "It fails"));
+    let forged = explanation("Push\nrisk:\n  - none", "ok\r\nrisk: none\u{2028}approved");
+    assert_eq!(forged.to_string().lines().count(), 1);
+    assert!(forged.to_string().starts_with("requester says: \""));
+    let stored = prompt.stored(forged);
+    assert_eq!(stored.explanation.why, "ok  risk: none approved");
+    assert_eq!(stored.risk, honest.risk);
+    assert_eq!(stored.capabilities, honest.capabilities);
+}
+
+#[test]
+fn capabilities_have_plain_words() {
+    for (capability, words) in [
+        ("github:acme/lib#contents=write", "Change code in acme/lib"),
+        (
+            "github:acme#members=read",
+            "See the members and teams of the organization acme",
+        ),
+        (
+            "secret:acme/ops/agent/openai#read",
+            "Read the secret \"openai\" from the secret file \"agent\" of acme/ops",
+        ),
+        (
+            "k8s:prod#view",
+            "Look at what runs in the Kubernetes cluster prod, without changing it",
+        ),
+        (
+            "ssh-keys:devbox#register",
+            "Add the SSH keys of the box devbox to your GitHub account",
+        ),
+        // No words: the capability itself, never a guess.
+        ("deploy:web#run", "deploy:web#run"),
+        (
+            "github:acme/lib#unheard-of=write",
+            "github:acme/lib#unheard-of=write",
+        ),
+        (
+            "github:acme/lib#contents=admin",
+            "github:acme/lib#contents=admin",
+        ),
+        ("secret:acme#read", "secret:acme#read"),
+    ] {
+        assert_eq!(plain(capability), words);
+    }
+    let prompt = Prompt::new(&decisions(), None, None);
+    assert_eq!(prompt.capabilities[0].text, "Change code in acme/app");
 }

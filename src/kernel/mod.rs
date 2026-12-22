@@ -6,7 +6,8 @@
 //!   for how unaccepted project content can only tighten); the `policy` service and
 //!   `policy/decide` listeners run with the floor as the innermost default, and the final verdict
 //!   is the stricter of the floor and their answer. Plugins can tighten, never loosen.
-//! - Approving `strong` needs a factor record; approving `word` needs the recorded quote.
+//! - Approving `strong` needs a factor record; approving `word` needs the recorded quote or a
+//!   factor record.
 //! - The `policy` and `approvals` services can only be provided by the owner-designated plugin,
 //!   unless the owner config sets `[kernel] allow_policy_replacement = true` and a `strong` factor
 //!   record backs the replacement.
@@ -87,9 +88,9 @@ pub struct FactorRecord {
 /// What an approval brings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Approval {
-    /// The owner factor, required for `strong`.
+    /// The owner factor, required for `strong` and enough for `word`.
     pub factor: Option<FactorRecord>,
-    /// The owner's relayed words, required for `word`.
+    /// The owner's relayed words; `word` needs these or a factor.
     pub quote: Option<String>,
 }
 
@@ -110,8 +111,8 @@ pub enum KernelError {
     /// `strong` without a factor record.
     #[error("a `strong` verdict needs an owner factor record")]
     MissingFactor,
-    /// `word` without the quote.
-    #[error("a `word` verdict needs the owner's recorded quote")]
+    /// `word` with neither the quote nor a factor.
+    #[error("a `word` verdict needs the owner's recorded quote or an owner factor")]
     MissingQuote,
     /// `deny` is never approvable.
     #[error("a denied capability cannot be approved")]
@@ -395,10 +396,11 @@ impl Kernel {
         match verdict {
             Verdict::Auto => Ok(()),
             Verdict::Word
-                if approval
-                    .quote
-                    .as_deref()
-                    .is_some_and(|q| !q.trim().is_empty()) =>
+                if approval.factor.is_some()
+                    || approval
+                        .quote
+                        .as_deref()
+                        .is_some_and(|q| !q.trim().is_empty()) =>
             {
                 Ok(())
             }

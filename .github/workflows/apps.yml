@@ -1,0 +1,36 @@
+# The approver apps under apps/: package tests, an unsigned compile for macOS and iOS, and the
+# check scripts. A workflow of its own, so that it runs only when the apps or this file change and
+# no other pull request waits for it. No secrets, no signing.
+name: Apps
+
+on:
+  pull_request:
+    paths: ["apps/**", ".github/workflows/apps.yml"]
+  push:
+    branches: [main]
+    paths: ["apps/**", ".github/workflows/apps.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  apps:
+    name: approver apps (macos)
+    # The first image with Xcode 26, whose SDKs have the Liquid Glass components.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: Xcode version
+        run: xcodebuild -version
+      - name: apps/scripts/test.sh
+        run: apps/scripts/test.sh
+        env:
+          # The device compile covers the same code.
+          APPROVER_SKIP_SIMULATOR: "1"

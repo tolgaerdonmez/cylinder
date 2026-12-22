@@ -3,3 +3,8 @@
 /result-*
 __pycache__/
 /.private-words
+/apps/Signing.local.xcconfig
+/apps/build/
+/apps/*.xcodeproj/
+.build/
+.swiftpm/
