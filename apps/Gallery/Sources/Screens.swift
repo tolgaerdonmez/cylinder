@@ -1,0 +1,158 @@
+import ApprovalKeys
+import ApprovalProtocol
+import ApproverCore
+@testable import ApproverUI
+import FakeHub
+import Foundation
+import HubClient
+import SwiftUI
+
+/// What to show: a session, and where in the app.
+@MainActor
+struct Shot {
+    let session: any SessionProviding
+    let navigation = ApproverNavigation()
+    /// Open it scrolled to its end.
+    var atEnd = false
+    var clock = ApproverClock { Content.now }
+
+    static let names = [
+        "requests", "quiet", "normal", "strong", "strong-ready", "strong-one-missing", "long", "forged", "unknown-kind",
+        "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
+        "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "activity", "boxes", "box", "device",
+        "settings", "offline", "removed", "new-device", "pairing", "offered", "words", "pairing-failed", "locked",
+        "empty",
+    ]
+
+    /// `nil` for an unknown name.
+    init?(_ name: String) {
+        let two = Content.session(waiting: true)
+        let fixtures = Content.fixtures
+        func open(_ request: RequestModel, _ change: (FixtureDecision) -> Void = { _ in }) -> FixtureSession {
+            if !two.fixturePending.requests.contains(where: { $0.id == request.id }) {
+                two.fixturePending.requests.insert(request, at: 0)
+            }
+            if let decision = two.decision(for: request.id) as? FixtureDecision { change(decision) }
+            return two
+        }
+        func tick(_ decision: FixtureDecision, _ count: Int) {
+            for index in 0..<count { decision.confirm(index, true, of: decision.request!) }
+        }
+        var route: ApproverRoute?
+        func request(_ request: RequestModel, _ change: (FixtureDecision) -> Void = { _ in }) -> FixtureSession {
+            route = .request(id: request.id)
+            return open(request, change)
+        }
+
+        switch name {
+        case "requests": session = two
+        case "quiet": session = Content.session(waiting: false)
+        case "empty": session = FixtureSession.empty(fixtures)
+        case "normal": session = request(Content.normal)
+        case "strong": session = request(Content.strong)
+        case "strong-ready":
+            session = request(Content.strong) { tick($0, 3) }
+            atEnd = true
+        case "strong-one-missing": session = request(Content.strong) { tick($0, 2) }
+        case "long": session = request(fixtures.longRequest)
+        case "forged": session = request(fixtures.unverifiedRequest)
+        case "unknown-kind": session = request(fixtures.unknownKindRequest)
+        case "elsewhere": session = request(fixtures.notDecidableRequest)
+        case "refused-before": session = request(fixtures.refusedBeforeRequest)
+        case "changed": session = request(Content.normal) { $0.notice = .changed }
+        case "approved": session = request(Content.normal) { $0.phase = .decidedHere(fixtures.approvedReceipt) }
+        case "denied": session = request(Content.strong) { $0.phase = .decidedHere(fixtures.deniedReceipt) }
+        case "waiting-for-box":
+            session = request(Content.strong) {
+                $0.phase = .waitingForBox(fixtures.approvedReceipt, boxLastSeen: Content.ago(4))
+            }
+        case "not-delivered":
+            session = request(Content.normal) { $0.phase = .notDelivered(.approve, .hubMachineSilent) }
+        case "decided-elsewhere":
+            session = request(Content.normal) {
+                $0.phase = .decidedElsewhere(fixtures.approvedElsewhere, answerDropped: false)
+            }
+        case "refused": session = request(Content.normal) { $0.phase = .refusedByBox(fixtures.boxRefusal) }
+        case "expired": session = request(Content.normal) { $0.phase = .expired }
+        case "not-connected": session = request(Content.normal) { $0.isConnected = false }
+        case "access": session = two
+        case "grant":
+            session = two
+            route = .grant(GrantRef(box: "harbor", id: "g_12cc"))
+        case "activity", "boxes", "settings": session = two
+        case "box":
+            session = two
+            route = .box(name: "atlas")
+        case "device":
+            session = two
+            route = .device(id: "dv_90abcdef12345678")
+        case "offline": session = FixtureSession.offline(.hubMachineSilent, fixtures)
+        case "removed": session = FixtureSession.offline(.deviceRevoked, fixtures)
+        case "new-device":
+            two.fixtureRoster.notices = [fixtures.newDeviceNotice]
+            session = two
+        case "pairing", "offered", "words", "pairing-failed":
+            let new = FixtureSession.unpaired(.fresh, fixtures)
+            switch name {
+            case "offered": new.fixturePairing.phase = .offered(fixtures.offer)
+            case "words":
+                new.fixturePairing.phase = .keyCheck(
+                    words: Fixtures.words, ownerFingerprint: fixtures.offer.ownerFingerprint,
+                    expiresAt: fixtures.offer.expiresAt)
+            case "pairing-failed": new.fixturePairing.phase = .failed(.ownerMismatch)
+            default: break
+            }
+            session = new
+        case "locked":
+            let locked = FixtureSession.empty(fixtures)
+            locked.phase = .keysUnavailable(.keychain(-25_308))
+            session = locked
+        default: return nil
+        }
+        if let route { navigation.open(route) }
+        if let place = ApproverNavigation.Place(rawValue: name) { navigation.place = place }
+        if name == "settings" { navigation.showsSettings = true }
+        if case .request(let id)? = route { navigation.panelRequest = id }
+    }
+
+    /// A real session on the fake hub, paired by itself. `index` opens the request at that place.
+    init(scene: FakeScene, index: Int?) async throws {
+        let hub = FakeHubs.make(scene: scene)
+        let folder = FileManager.default.temporaryDirectory.appending(path: "approver-gallery-\(UUID().uuidString)")
+        let session = Sessions.live(
+            SessionConfiguration(
+                deviceModel: "gallery", cacheDirectory: folder, keyStore: KeyStores.inMemory(),
+                transport: { _ in hub.transport }))
+        self.session = session
+        clock = .system
+        await session.start()
+        let offer = await hub.openPairing(hub: "https://mac.example-tailnet.ts.net:8443")
+        await session.pairing.open(link: offer.link, source: .scanned)
+        let accept = Task { await session.pairing.accept(deviceName: "phone", presence: .biometry) }
+        while true {
+            if case .keyCheck = session.pairing.phase { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await hub.confirmPairing(offer.id, tiers: [.word, .strong])
+        await accept.value
+        session.setForeground(true)
+        while session.pending.state.asOf == nil || session.pending.earlier.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if let index, session.pending.requests.indices.contains(index) {
+            let id = session.pending.requests[index].id
+            navigation.open(.request(id: id))
+            navigation.panelRequest = id
+        }
+    }
+
+    /// `-screen <name>`, or `-scene <scene of the fake hub> [-index <n>]`.
+    static func fromArguments() async -> Shot? {
+        let options = UserDefaults.standard
+        if let scene = options.string(forKey: "scene").flatMap(FakeScene.init(rawValue:)) {
+            let index = options.object(forKey: "index") == nil ? nil : options.integer(forKey: "index")
+            return try? await Shot(scene: scene, index: index)
+        }
+        return Shot(options.string(forKey: "screen") ?? "requests")
+    }
+}

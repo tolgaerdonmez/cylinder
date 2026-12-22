@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status:** the package works against the hub, without screens. `ApproverUI` and the two apps are still placeholders; the widget and the notification extension are written.
+**Status:** the package works against the hub and has every screen. The two apps are still placeholders; the widget and the notification extension are written.
 
 ## Test
 
@@ -45,6 +45,7 @@ Each takes `--dry-run`. [docs/signing.md](docs/signing.md) has the modes, what n
 | `ApproverMac/`, `ApproverIOS/`, `ApproverWidget/` | The app targets: entry point, platform glue, `Info.plist`, entitlements. |
 | `ApproverNotificationService/` | Built only with `APPROVER_PUSH = YES` (`project.push.yml`). |
 | `project.yml`, `Config/` | The Xcode project (XcodeGen) and every build setting. |
+| `Gallery/` | The screens with made-up content, to look at. A package of its own; no app or test uses it. |
 | `scripts/` | `test.sh`, `gen.sh`, the build and install scripts, the checks, and what they share. |
 | `docs/signing.md` | Signing modes, installing, the device's keys. |
 
@@ -116,6 +117,24 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 - **Mac only**: `DeviceAdmins.live()` runs `cy device pair` and `cy device remove`. `phoneAccess` says when phones cannot reach this Mac. The Mac keeps the address it paired with first and tries the roster's after it.
 - **On disk** are three files for display: the last lists, the widget's counts, which notifications were posted. A request read from there is checked like any other.
 
+## ApproverUI
+
+Every screen of both apps. An app makes the session and one `ApproverNavigation`, and shows:
+
+| App | View |
+|---|---|
+| iPhone | `PhoneView(session:navigation:deviceName:scanner:)`, the whole app. `scanner` gets a `found` closure and returns a view with the camera; leave it out for pasting only |
+| Mac, menu bar | `MenuBarLabel(session.menuBar)` as the label, `PanelView(session:navigation:isOpen:maxHeight:openWindow:openSettings:quit:)` as the content. It sets its own width: 370, or 720 with a request open |
+| Mac, window | `WindowView(session:navigation:admin:)`, with one `DeviceAdmins.live()` that the app keeps |
+| Mac, Settings scene | `SettingsView(session:) { … }`, with the app's own rows inside |
+
+- **Links and notifications**: pass what `session.open(url)` returns to `navigation.follow`. For the Mac panel set `navigation.panelRequest`.
+- **`isOpen`** of the panel: `false` while it is closed, `true` under the Touch ID prompt. A closed panel must not count as "on screen", and one that counts as closed takes the prompt down.
+- **What an agent wrote** is in the serif face and in quotation marks, names included, and only from bytes that verify. Use `AgentTextView` or `Text.agent`, never the words alone in a sentence of ours.
+- **Order and actions of the request page** are in `RequestPlan`, the app's own words in `Wording`; both are plain values with tests. Further choices about an approval get a `TermRow` in `TermsSection`.
+- **Colours with a meaning** are in `Tone`, with values for light, dark and more contrast; a test measures them.
+- **To look at it**: `apps/scripts/gallery.sh`, which also saves pictures from the simulator and of the Mac panel.
+
 ## Fake hub
 
 A hub that pretends: for tests in process, and for scenes the real hub cannot produce on demand. For everything else use the real one, `cy-hub serve --dev`.
@@ -174,7 +193,7 @@ The widget and the extension read their keys through the shared keychain group. 
 
 `CylinderApproverKit/Package.swift`, every `API.swift`, `project.yml`, `project.push.yml`, `Config/` and `scripts/lib.sh` have one owner, the scaffold step of the plan.
 Ask for a change instead of editing them: other work compiles against them at the same time.
-`scripts/check-appearance.sh` keeps custom glass, bar backgrounds and code for older systems out of the sources; `Config/glass-allowlist.txt` names the exceptions, none so far.
+`scripts/check-appearance.sh` keeps custom glass, bar backgrounds and code for older systems out of the sources, and lets only the request page hide the tab bar; `Config/glass-allowlist.txt` names the exceptions, none so far.
 A new check is a new `scripts/check-<name>.sh` with a `--self-test` that proves it can fail; `test.sh` picks it up.
 
 ## Signing
