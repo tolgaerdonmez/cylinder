@@ -94,8 +94,12 @@ struct Gallery {
                 host.sceneBridgingOptions = .all
                 host.sizingOptions = .minSize
             }
-            let window = KeyLookWindow(contentViewController: host)
-            window.styleMask = isWindow ? [.titled, .fullSizeContentView, .closable, .resizable] : [.borderless]
+            // With its title bar from the start: a page tells the window its title only once.
+            let window = KeyLookWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: isWindow ? [.titled, .fullSizeContentView, .closable, .resizable] : [.borderless],
+                backing: .buffered, defer: false)
+            window.contentViewController = host
             window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
             if isWindow { window.setContentSize(size) }
             window.isReleasedWhenClosed = false
