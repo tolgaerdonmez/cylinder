@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.3, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.5, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -54,6 +54,14 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 - Ids: request `ar_…`, device `dv_…`, command `cm_…`, pairing `pr_…`, grant `g_…`. **Grant ids are unique per box only: always use them with `box`.**
 - `device id = "dv_" + first 16 hex characters of SHA-256(the 65 auth key bytes)`.
 - Fingerprint shown to people = first 16 hex characters of SHA-256(raw public key bytes), in groups of four.
+
+**Text rules.** They hold for every signed object and for the pairing claim.
+
+- Lengths count **Unicode scalar values** (Swift: `unicodeScalars.count`, not `count`).
+- **Plain text everywhere.** Every string value and every field name in a request, decision, command and roster body, unknown fields included, is free of control characters (tab and line breaks included), U+2028, U+2029 and the direction characters U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069, which could reorder what a person reads. The same holds for the pairing claim's `name` and `model`. Ordinary right-to-left letters are allowed. An object that breaks this is refused (`invalid`). Check the decoded strings, not the JSON text: `"\u202e"` is the same character.
+- In an agent's text the box replaces such characters with spaces before it signs.
+- The box sync and box pairing bodies are not covered, because audit data may hold any text; the requests inside a sync are checked when they are opened. A later kind that needs line breaks, such as the diff of `config.change`, will say so itself.
+- An optional field that is `null` counts as absent. (In the box's pairing call every field must be there, `null` where it does not belong to the action.)
 
 **Signed objects.** `signature = Sign(key, UTF8(domain) || 0x0A || body_bytes)`. The signer serializes the JSON body once; nobody re-serializes it. On the wire:
 
@@ -299,6 +307,7 @@ List paging is the same everywhere: results are newest first by `seq` (a number 
    ```
 
    `claim bytes = UTF8(id + "\n" + auth_key + "\n" + decide_key + "\n" + kem_key + "\n" + presence + "\n" + platform + "\n" + name)`; an absent `kem_key` is the empty string. `name` is at most 40 characters, one line. `platform`: `ios` or `macos`.
+   `model` (optional) is covered by neither the MAC nor the signatures. It may be shown as information, but it must not appear in the Touch ID prompt.
    `decide_sig` asks for Face ID once: it proves the key works before the owner relies on it.
    Response `200`: `{ "device_id": "dv_…", "state": "claimed" }`. A second claim for the same pairing gets `409 already_decided`.
 3. **Key check, six words.** The app computes its own: `SHA-256(UTF8("cylinder-pair-words/1\n" + auth_key + "\n" + decide_key + "\n" + kem_key))`, the first 66 bits read as six 11-bit big-endian numbers, each an index into the BIP-39 English word list. The Mac shows the words of the keys it received, in the terminal and inside the Touch ID prompt, which reads "add an approver device" with the device name and the words. This is the most dangerous prompt in the system: a device an agent adds can approve everything. Tell the owner to decline a pairing prompt he did not start. The owner compares them and confirms on the Mac. The app shows its words until step 4 answers.
@@ -523,7 +532,7 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
 
 ## 7. Test vectors, software keys, reference server
 
-- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `decision-approve.json`, `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
+- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `decision-approve.json`, `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
 - Software keys: every operation works with a plain P-256 key. `presence` is what the device declares; the hub cannot check it.
 - Reference server: `cy-hub serve --dev --dir <empty folder>` runs the real hub with no cylinder state. `cy-hub dev box …` plays a box (creates signed requests, reports grants and activity, applies decisions) and `cy-hub dev device …` plays a device with software keys. Use it instead of a fake once it exists; until then build the fake from this file.
 
@@ -618,3 +627,8 @@ Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed 
   - Added `capabilities[].text`, the capability in plain words (4.1).
   - Rule 6 and the display rule: the explanation may stand first, marked as the agent's; cylinder's facts stay on the same screen.
   - Grants carry `explanation` or `null` (5.3).
+- 2026-12-22, 1.4: clarifications from the first implementation. Additions only.
+  - Text rules (section 3): lengths in Unicode scalar values, one line, no bidirectional control characters, `null` counts as absent.
+  - The claim's `model` is unsigned and must not appear in the Touch ID prompt (5.3).
+  - Vector file `box-pairing.json` (section 7).
+- 2026-12-22, 1.5: the plain text rule of section 3 covers every string and field name in the four signed bodies, unknown fields included, instead of a list of fields.
