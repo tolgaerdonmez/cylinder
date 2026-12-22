@@ -319,8 +319,9 @@ in
         mac.succeed(f"cy-hub dev device --dir /root/device pair '{link}'")
 
     def by_timer(state, grant):
+        # `cy grant show` exits 3 until the grant is issued, and the test shell sets pipefail.
         box.wait_until_succeeds(
-            f"su orch -c 'cy --json grant show {grant}' | grep -q '\"state\":\"{state}\"'",
+            f"(su orch -c 'cy --json grant show {grant}' || true) | grep -q '\"state\":\"{state}\"'",
             timeout=150,
         )
 
