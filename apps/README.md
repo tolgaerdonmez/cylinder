@@ -74,7 +74,6 @@ Everything an app believes about a request goes through this module. It reads as
 - Everything signed is a `SignedObject`: the exact bytes, signed by a `MessageSigner` in a `SigningDomain`. `RequestDigest`, `PublicKey`, `Base64URL` and `AuthHeaders` are the other wire pieces; `Command` ends a grant (`GrantRef`), `Roster` lists each `RosterBox` and `RosterDevice`.
 - `Decision.approve` does not look at the clock or at this device's tiers (`RosterDevice.mayDecide`). The caller does.
 - `AgentText` is always one line without control or direction characters. Labels, risk lines and capability strings are not `AgentText`, and the contract sets no text rules for them: show them as plain text.
-- A roster with an ed25519 key that is no point of the curve is accepted, because CryptoKit does not report it; the box refuses it. Such a key verifies nothing, so nothing from that box can be approved.
 
 **Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
 

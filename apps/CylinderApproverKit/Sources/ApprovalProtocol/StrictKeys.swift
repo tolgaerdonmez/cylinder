@@ -5,15 +5,14 @@ import Foundation
 extension PublicKey {
     func isExactly(_ other: PublicKey) -> Bool { description.isExactly(other.description) }
 
-    /// The one text of a key that is on its curve and can be relied on. CryptoKit does not tell
-    /// when an ed25519 key is no point; such a key passes here and then verifies nothing.
+    /// The one text of a key that is on its curve and can be relied on.
     public var isWellFormed: Bool {
         guard let algorithm, let raw = rawBytes,
             "\(algorithm.rawValue):\(Base64URL.encode(raw))".isExactly(description)
         else { return false }
         switch algorithm {
         case .p256: return raw.first == 4 && (try? P256.Signing.PublicKey(x963Representation: raw)) != nil
-        case .ed25519: return !Self.isSmallOrder(raw)
+        case .ed25519: return !Self.isSmallOrder(raw) && CurvePoint.isOnCurve(raw)
         }
     }
 

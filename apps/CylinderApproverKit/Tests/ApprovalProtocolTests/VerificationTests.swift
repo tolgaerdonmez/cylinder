@@ -232,6 +232,15 @@ import Testing
         }
     }
 
+    /// Which small `y` belong to a point was computed apart from this code.
+    @Test func keysThatAreNoPoint() async throws {
+        let onCurve = (2..<30).filter { CurvePoint.isOnCurve(Data([UInt8($0)] + [UInt8](repeating: 0, count: 31))) }
+        #expect(onCurve == [3, 4, 5, 6, 9, 10, 14, 15, 16, 18, 19, 21, 23, 24, 25, 26, 27, 28, 29])
+        for _ in 0..<50 { #expect(EdSigner().publicKey.isWellFormed) }
+        #expect(!CurvePoint.isOnCurve(Data()))
+        #expect(!PublicKey("ed25519:" + Base64URL.encode(Data([2] + [UInt8](repeating: 0, count: 31)))).isWellFormed)
+    }
+
     @Test func hostileKeyStrings() {
         let good = world.auth.publicKey
         #expect(good.isWellFormed)
