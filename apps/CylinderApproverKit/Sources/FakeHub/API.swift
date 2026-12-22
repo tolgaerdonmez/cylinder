@@ -1,6 +1,5 @@
 // The frozen interface of FakeHub: the app-facing half of `cylinder-hub/1` for tests and
-// development, with software owner, box and device keys. Not linked by any app. Ask the owner of
-// the scaffold step before you change a declaration.
+// development, with software owner, box and device keys. Not linked by any app.
 import ApprovalKeys
 import ApprovalProtocol
 import Foundation
@@ -21,8 +20,13 @@ public enum FakeScene: String, Sendable, CaseIterable {
     case revoked
     case clockSkew = "clock-skew"
     case tooOld = "too-old"
-    /// A request signed by a key that is not in the roster.
+    /// Requests that no box signed as they are listed: another key, changed bytes, another id, a box
+    /// that is not in the roster, a body that is no request.
     case forgedRequest = "forged-request"
+    /// Requests that a box did sign and that mislead: a friendly explanation for an admin
+    /// permission, false claims, a list row that lies, a kind this app does not know, and direction
+    /// characters, which make a request unreadable.
+    case hostile
     /// A newer roster adds an approver device.
     case newDevice = "new-device"
     /// 8000 activity rows.
@@ -47,9 +51,10 @@ public protocol FakeHubControlling: Sendable {
     /// The owner removes a device, like `cy device remove`.
     func removeDevice(_ id: String) async throws
 
-    /// A box signs a request and hands it in. Returns the hub's row.
+    /// A box signs a request and hands it in, also one a real box would not sign. A request with an
+    /// id the hub has replaces it. Returns the hub's row. `SampleRequest` has believable ones.
     func addRequest(_ request: ApprovalRequest) async throws -> HubRequest
-    /// The requester gives up, or the request runs out.
+    /// The requester gives up, the request runs out, or the owner's other device decides it.
     func resolve(_ requestID: String, as state: RequestState) async throws
 
     /// Moves the fake's clock.

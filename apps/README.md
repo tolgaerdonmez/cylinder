@@ -77,6 +77,38 @@ Everything an app believes about a request goes through this module. It reads as
 
 **Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder exists, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
 
+## Fake hub
+
+A hub that pretends: for tests in process, and for scenes the real hub cannot produce on demand. For everything else use the real one, `cy-hub serve --dev`.
+
+```sh
+apps/scripts/fake-hub.sh --scene two-pending   # prints a pairing link; --help lists the options
+```
+
+Open the link in a debug build of the app, then type `yes`. While it runs, type the name of a scene to change to it, `request parser-fix` to let a request arrive, or `help`.
+It listens on 127.0.0.1 only. For an app that reaches it under another address, give that with `--hub`.
+
+| Scene | What happens |
+|---|---|
+| `quiet` | Nothing is pending; some grants run |
+| `two-pending` | A strong and a word request |
+| `strong-only` | One strong request with long texts |
+| `decided-elsewhere` | Every decision comes too late: the device `studio` was first |
+| `expired` | A request with half a minute left; every decision on it comes too late |
+| `submitted-then-refused` | A decision or command waits two seconds, then the box refuses it |
+| `revoked` | Every call answers `device_revoked` |
+| `clock-skew` | The hub's clock is 47 minutes ahead |
+| `too-old` | The hub speaks only `cylinder-hub/2` |
+| `forged-request` | Five requests that no box signed as they are listed; each fails another check |
+| `hostile` | Signed by a box, and misleading: friendly words for an admin permission, false claims, a list row that lies, an unknown kind, and two with direction characters, which are unreadable |
+| `new-device` | A device `kitchen tablet` joins: one second after the scene starts, or ten after the first pairing |
+| `busy-day` | 8000 activity rows in the last ten hours, 35 grants, four requests |
+
+- In a test: `FakeHubs.make(scene:)` and its `transport`. `advance(by:)` moves the hub's clock and ends waits; `failNextCalls` loses answers; a second fake hub plays another program on the port.
+- `SampleRequest` has the requests to hand to `addRequest`. The box `harbor` answers 20 seconds late, so decisions stay `submitted` and commands `queued`; `devbox` and `mac` answer at once.
+- **Software keys with presence `none` never decide `strong`**, here as on a real box. Declare `biometry` in a test that approves one.
+- Its keys are new on every start: pair again after a restart.
+
 ## Shared files
 
 `CylinderApproverKit/Package.swift`, every `API.swift`, `project.yml`, `project.push.yml`, `Config/` and `scripts/lib.sh` have one owner, the scaffold step of the plan.
