@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use cylinder_approval::sync::{
-    Audit, AuditRecord, CommandResult, CommandState, MAX_WAIT_SECONDS, Resolution, SyncAnswer,
-    SyncBody, Wait,
+    Audit, AuditRecord, CommandResult, CommandState, MAX_WAIT_SECONDS, RefusedRequest, Resolution,
+    SyncAnswer, SyncBody, Wait,
 };
 use cylinder_approval::{JsonText, PublicKey, Refusal, Signed, Verb, Verified};
 use cylinder_core::{Cause, Journal, Tx};
@@ -228,8 +228,16 @@ fn touched(conn: &Connection, records: &[AuditRecord]) -> rusqlite::Result<BTree
     Ok(out)
 }
 
-/// A grant as `GET /v1/grants` lists it (contract 5.3).
-fn snapshot(journal: &Journal, grant: &Grant) -> Value {
+fn children(conn: &Connection, grant: &str) -> rusqlite::Result<Vec<String>> {
+    conn.prepare_cached(
+        "SELECT id FROM grants WHERE json_extract(request, '$.parent') = ?1 ORDER BY created_at, id",
+    )?
+    .query_map([grant], |r| r.get(0))?
+    .collect()
+}
+
+/// A grant as `GET /v1/grants` lists it (contract 5.3), with every field a box knows.
+fn snapshot(journal: &Journal, grant: &Grant, children: &[String]) -> Value {
     let active = grant.state == State::Active;
     let idle_expires_at = grant
         .fiber_id
@@ -250,6 +258,7 @@ fn snapshot(journal: &Journal, grant: &Grant) -> Value {
         "harness": grant.request.harness,
         "requester": grant.requester,
         "parent_grant": grant.request.parent,
+        "children": children,
         "decided_by": grant.decided_by,
         "device": grant.device,
         "capabilities": request::capabilities(grant),
@@ -402,7 +411,10 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<(&str, u32)>) -> CyResult
     let grants = found
         .grants
         .iter()
-        .map(|id| Ok(snapshot(&journal, &grant::get(&journal, id)?)))
+        .map(|id| {
+            let children = journal.store().read(|conn| Ok(children(conn, id)?))?;
+            Ok(snapshot(&journal, &grant::get(&journal, id)?, &children))
+        })
         .collect::<CyResult<Vec<_>>>()?;
     let wait = wait.map(|(request, seconds)| Wait {
         request: request.to_owned(),
@@ -519,8 +531,8 @@ fn take_roster(
     Ok(None)
 }
 
-/// Remembers that the hub did not take a request: it is offered again only when the hub is full
-/// for now, and after the time the hub asked for. Anything else is final and goes into the audit
+/// Remembers that the hub did not take a request: it is offered again only when the hub names a
+/// time for it (it is full for now), and not before. Anything else is final and goes into the audit
 /// log once, so that the owner sees it. The request stays open at this box either way.
 fn not_taken(
     tx: &Tx<'_>,
@@ -530,12 +542,9 @@ fn not_taken(
 ) -> cylinder_core::Result<()> {
     let text = |s: &str| request::clean(s).chars().take(200).collect::<String>();
     let why = format!("{} ({})", text(&refused.message), text(&refused.code));
-    let retry_at = (refused.code == "rate_limited").then(|| {
-        now + refused
-            .retry_after_ms
-            .unwrap_or(MINUTE)
-            .clamp(1000, 60 * MINUTE)
-    });
+    let retry_at = refused
+        .retry_after_ms
+        .map(|ms| now + ms.clamp(1000, 60 * MINUTE));
     let Some(id) = &refused.request else {
         return Ok(());
     };
@@ -591,7 +600,11 @@ fn acknowledge(
             )?;
         }
         for refused in &answer.refused {
-            if refused.request.as_ref().is_some_and(|id| sent_ids.contains(id)) {
+            if refused
+                .request
+                .as_ref()
+                .is_some_and(|id| sent_ids.contains(id))
+            {
                 not_taken(tx, refused, now, report)?;
             }
         }

@@ -580,6 +580,11 @@ pub(super) fn resolution(conn: &Connection, row: &Stored) -> rusqlite::Result<Op
         at,
         note: row.note.clone(),
         refusal,
+        // A device's decision came from the hub; one the owner key signed here did not.
+        signed: row
+            .decision
+            .clone()
+            .filter(|_| row.decided_by.as_deref() == Some("owner-key")),
     }))
 }
 

@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::fmt::Write as _;
 use std::io::Read as _;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
@@ -83,11 +84,11 @@ impl Flow {
         for (key, value) in self.env.cy_process().get_envs() {
             if let Some(value) = value {
                 let pair = format!("{}={}", key.display(), value.display());
-                script.push_str(&format!(" '{}'", pair.replace('\'', "'\\''")));
+                let _ = write!(script, " '{}'", pair.replace('\'', "'\\''"));
             }
         }
         let cy = assert_cmd::cargo::cargo_bin("cy");
-        script.push_str(&format!(" '{}' \"$@\"\n", cy.display()));
+        let _ = writeln!(script, " '{}' \"$@\"", cy.display());
         self.env.fake_bin("local-cy", &script)
     }
 
