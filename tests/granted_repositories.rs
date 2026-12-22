@@ -3,6 +3,7 @@
 
 mod support;
 
+use serde_json::json;
 use support::{Env, show};
 
 fn id(v: &serde_json::Value) -> String {
@@ -124,7 +125,7 @@ fn a_waiting_grant_with_an_older_spelling_goes_on() {
     let lib = "github:acme/Lib#contents=write";
     let (_, v, out) = env.json(&["approve", &g, "--only", lib, "--reason", "only lib"]);
     assert_eq!(v["state"], "approved", "{}", show(&out));
-    assert_eq!(v["repos"], serde_json::json!(["acme/Lib"]));
+    assert_eq!(v["repos"], json!(["acme/Lib"]));
     assert_eq!(v["mode"], "app-bot");
 }
 
@@ -180,4 +181,179 @@ fn a_repository_the_profile_does_not_ask_for_is_refused() {
     assert_eq!(ask("docs", &["acme/app", "acme/lib"]), refused);
     assert_eq!(ask("docs", &["acme/app"]), (Some(0), None));
     assert_eq!(ask("org", &[]), (Some(0), None));
+}
+
+/// One repository is written, the other only read. An installation token has one permission set for
+/// all its repositories.
+#[test]
+fn a_token_writes_only_where_writing_was_granted() {
+    let env = Env::app_bot();
+    env.write_config(
+        "[profiles.mixed]\ncapabilities = [\"github:{repo}#contents=read\", \
+         \"github:acme/app#contents=write\"]\n",
+    );
+    let v = env.grant(
+        &[
+            "w1",
+            "--profile",
+            "mixed",
+            "--repo",
+            "acme/app",
+            "--repo",
+            "acme/lib",
+        ],
+        0,
+    );
+    let token = credential(&env, &id(&v), "acme/lib");
+    assert!(token.status.success(), "{}", show(&token));
+    let st = env.fake.state();
+    let mint = st
+        .requests
+        .iter()
+        .find(|r| r.path.ends_with("/access_tokens"))
+        .unwrap()
+        .json();
+    let writes_to_lib = mint["permissions"]["contents"] == "write"
+        && mint["repositories"]
+            .as_array()
+            .is_none_or(|r| r.contains(&json!("lib")));
+    assert!(!writes_to_lib, "{mint}");
+}
+
+/// Case 1 in `user` mode, the default. The token itself is wider there (documented), so the helper
+/// is what holds the grant's repositories.
+#[test]
+fn every_repository_of_a_user_mode_grant_was_decided() {
+    let env = Env::new();
+    env.write_config("[profiles.docs]\ncapabilities = [\"github:acme/app#contents=write\"]\n");
+    owner_policy(
+        &env,
+        "[[rule]]\ncapability = \"github:acme/lib#*\"\nverdict = \"deny\"\n",
+    );
+    let (_, v, out) = env.json(&["grant", "w1", "--profile", "docs", "--repo", "acme/lib"]);
+    let token = credential(&env, v["grant"].as_str().unwrap_or("g_0"), "acme/lib");
+    assert!(
+        !String::from_utf8_lossy(&token.stdout).contains("password="),
+        "the helper answered for a repository the owner denied\n{}",
+        show(&out)
+    );
+}
+
+/// The mints so far, without the account's installation id.
+fn mints(env: &Env) -> Vec<serde_json::Value> {
+    let st = env.fake.state();
+    let minted = st
+        .requests
+        .iter()
+        .filter(|r| r.path.ends_with("/access_tokens"));
+    minted.map(support::fake_github::Req::json).collect()
+}
+
+#[test]
+fn repositories_with_the_same_access_share_a_token() {
+    let env = Env::app_bot();
+    let args = [
+        "w1",
+        "--profile",
+        "github-reader",
+        "--repo",
+        "acme/app",
+        "--repo",
+        "Acme/lib",
+    ];
+    let g = id(&env.grant(&args, 0));
+    let first = credential(&env, &g, "acme/app").stdout;
+    assert_eq!(credential(&env, &g, "acme/lib").stdout, first);
+    let minted = mints(&env);
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert_eq!(minted[0]["repositories"], json!(["app", "lib"]));
+}
+
+#[test]
+fn each_repository_gets_its_own_access() {
+    let env = Env::app_bot();
+    env.write_config(
+        "[profiles.mixed]\ncapabilities = [\"github:{repo}#contents=read\", \
+         \"github:{repo}#metadata=read\", \"github:ACME/App#contents=write\"]\n",
+    );
+    let args = [
+        "w1",
+        "--profile",
+        "mixed",
+        "--repo",
+        "acme/app",
+        "--repo",
+        "acme/lib",
+    ];
+    let g = id(&env.grant(&args, 0));
+    for repo in ["acme/app", "acme/lib", "acme/APP"] {
+        let out = credential(&env, &g, repo);
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("password="),
+            "{}",
+            show(&out)
+        );
+    }
+    // A call that names no repository gets what holds for both.
+    env.fake_bin("gh", "#!/bin/sh\nexit 0\n");
+    let out = env
+        .cy()
+        .current_dir(env.dir.path())
+        .args(["gh-shim", "--grant", &g, "--", "api", "user"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    let of = |repos: &[&str], level: &str| json!({ "repositories": repos, "permissions": { "contents": level, "metadata": "read" } });
+    let expected = [
+        of(&["app"], "write"),
+        of(&["lib"], "read"),
+        of(&["app", "lib"], "read"),
+    ];
+    assert_eq!(mints(&env), expected);
+}
+
+#[test]
+fn access_to_one_repository_is_not_access_to_the_organization() {
+    let env = Env::app_bot();
+    env.write_config(
+        "[profiles.mixed]\ncapabilities = [\"github:{repo}#contents=write\", \
+         \"github:acme#members=read\"]\n",
+    );
+    let g = id(&env.grant(&["w1", "--profile", "mixed", "--repo", "acme/app"], 0));
+    env.fake_bin("gh", "#!/bin/sh\nexit 0\n");
+    credential(&env, &g, "acme/app");
+    let out = env
+        .cy()
+        .args(["gh-shim", "--grant", &g, "--", "api", "orgs/Acme/members"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    let expected = [
+        json!({ "repositories": ["app"], "permissions": { "contents": "write" } }),
+        json!({ "permissions": { "members": "read" } }),
+    ];
+    assert_eq!(mints(&env), expected);
+}
+
+/// A grant issued before every repository had to be asked for: the others go on, that one does not.
+#[test]
+fn an_older_grant_reaches_only_what_was_decided() {
+    let env = Env::app_bot();
+    let g = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let app = env.app();
+    app.journal()
+        .unwrap()
+        .store()
+        .write(|tx| {
+            tx.conn().execute(
+                "UPDATE grants SET request = json_set(request, '$.repos', json('[\"acme/app\",\"acme/lib\"]'))",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!credential(&env, &g, "acme/lib").status.success());
+    assert!(credential(&env, &g, "acme/app").status.success());
+    assert_eq!(mints(&env).len(), 1);
+    assert_eq!(mints(&env)[0]["repositories"], json!(["app"]));
 }

@@ -333,13 +333,10 @@ pub(super) fn can_pick(grant: &Grant) -> bool {
 pub(crate) fn no_token(grant: &Grant, what: &str) -> CyError {
     CyError::new(
         "cache.no_permission",
-        format!(
-            "grant `{}` was approved in part and allows nothing for {what}",
-            grant.id
-        ),
+        format!("grant `{}` gives no access that holds for {what}", grant.id),
     )
     .hint(format!(
-        "`cy grant show {}` lists what was refused",
+        "name one repository (`-R owner/repo`); `cy grant show {}` lists what the grant has",
         grant.id
     ))
 }
