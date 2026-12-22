@@ -1084,6 +1084,38 @@ fn a_worker_keeps_the_mode_of_its_grant() {
 }
 
 #[test]
+fn a_worker_cannot_ask_for_secrets_it_could_not_use() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, _) = approving(&env);
+    let mine = grant(&b, "w1");
+    let file = b.config().join("cylinder.toml");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n[profiles.ops]\ncapabilities = [\"secret:acme/ops/agent/age-key#read\"]\n");
+    std::fs::write(&file, text).unwrap();
+    // An orchestrator's own grant is not touched by this.
+    let first = json!({
+        "op": "grant", "subject": "w2", "profile": "ops",
+        "what": "Read the key", "why": "The deploy needs it",
+    });
+    let (_, v) = b.call(&first);
+    assert!(v["data"]["grant"].is_string(), "{v}");
+    b.become_worker();
+    let mut op = asking(&mine, &b.lease(&mine));
+    op["profile"] = json!("ops");
+    refused(&b, &op, "grant.request.secrets");
+    assert_eq!(
+        refusals(&b),
+        [(json!(mine), json!("grant.request.secrets"))]
+    );
+    // Nothing waits for the owner.
+    let requested = |r: &Value| r["action"] == "grant.pending" && r["data"]["requester"] == "job";
+    assert!(!b.audit().iter().any(requested));
+}
+
+#[test]
 fn a_job_request_records_what_the_box_observed() {
     if !enabled() {
         return;

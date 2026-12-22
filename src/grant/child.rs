@@ -1,8 +1,8 @@
 //! Child grants: what a running job asked for on top of its own grant (the parent).
 //!
 //! A child is decided by the job rules like any request; what it may be at most is decided here,
-//! by [`ends_by`] (how long), [`mode`] (with which kind of token) and [`admit`] (whether it may be
-//! asked for at all). It ends with its parent: [`super::end_with`] ends both, and
+//! by [`ends_by`] (how long), [`mode`] (with which kind of token), [`deliverable`] (whether the job
+//! could use it here) and [`admit`] (whether it may be asked for at all). It ends with its parent: [`super::end_with`] ends both, and
 //! [`super::maintain`] catches what expired.
 
 use cylinder_core::{Cause, Journal};
@@ -10,7 +10,9 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 
 use super::{Grant, KERNEL, NewGrant, State, get, live, load};
+use crate::app::App;
 use crate::github::Mode;
+use crate::kernel::Capability;
 use crate::output::{CyError, CyResult};
 
 /// How many requests of one parent may be pending or approved at a time.
@@ -104,6 +106,31 @@ pub(super) fn mode(journal: &Journal, parent: &str, asked: Option<Mode>) -> CyRe
         )
         .hint("ask without `--mode`; if you need `user` mode, an orchestrator can request it")),
         mode => Ok(mode),
+    }
+}
+
+/// Refuses `secret:` keys where a job could not use them: `cy run` does not deliver secrets through
+/// `cy-priv` yet, so the owner would approve something that cannot work, for one run or longer.
+///
+/// # Errors
+///
+/// `grant.request.secrets`.
+pub(super) fn deliverable(app: &App, capabilities: &[String]) -> CyResult<()> {
+    let secret = capabilities
+        .iter()
+        .find(|c| Capability::parse(c).is_ok_and(|c| c.provider() == "secret"));
+    match secret {
+        Some(secret) if app.is_privileged() => Err(CyError::new(
+            "grant.request.secrets",
+            format!(
+                "a job cannot ask for `{secret}` on this box: `cy run` cannot deliver secrets \
+                 through cy-priv yet"
+            ),
+        )
+        .hint(
+            "ask for a profile without `secret:` capabilities, and tell the owner what is missing",
+        )),
+        _ => Ok(()),
     }
 }
 

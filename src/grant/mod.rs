@@ -1127,6 +1127,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             .store()
             .read(|conn| Ok(child::admit(conn, parent)?))?
             .and_then(|()| {
+                child::deliverable(app, &capabilities)?;
                 let ends_by = child::ends_by(&journal, parent, now)?;
                 Ok((ends_by, child::mode(&journal, parent, new.mode)?))
             })
