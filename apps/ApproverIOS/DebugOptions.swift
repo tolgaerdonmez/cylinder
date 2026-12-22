@@ -8,8 +8,11 @@ import UIKit
 ///
 ///   -faceid YES   a dialog plays the Face ID prompt, so that a strong request can be approved. The
 ///                 keys say `biometry` and are software: for the fake hub, never for a real box
+///   -camera YES   offers the scanner although a simulator has none, to look at the pages around it
 @MainActor
 enum DebugOptions {
+    static var offersCamera: Bool { UserDefaults.standard.bool(forKey: "camera") }
+
     static func keyStore() -> (any KeyStore)? {
         UserDefaults.standard.bool(forKey: "faceid") ? PretendFaceStore() : nil
     }

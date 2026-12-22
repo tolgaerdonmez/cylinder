@@ -153,7 +153,7 @@ apps/scripts/ios-simulator.sh                                 # in a second term
 
 Choose "Paste a link" in the app, compare the six words, type `yes` in the hub's terminal.
 
-- A debug build has its keys in memory: pair again after each start. It can approve `word` requests and never `strong` ones, unless started with `-faceid YES`: then a dialog plays Face ID, for the fake hub only (`DebugOptions`).
+- A debug build has its keys in memory: pair again after each start. It can approve `word` requests and never `strong` ones, unless started with `-faceid YES`: then a dialog plays Face ID, for the fake hub only. `-camera YES` offers the scanner, whose camera then does not start (`DebugOptions`).
 - The simulator has no camera for the scanner and no background refresh. Links work: `xcrun simctl openurl booted cylinder-approver://pending`.
 - **Notifications**: the permission is asked for after pairing. The text names the box and whether the request is strong, more only with "Show details" on. The one action is "Open", the same as a tap. No banner while the list of requests is on screen.
 - **Background refresh** is `<bundle id>.refresh`, asked for when the app leaves the screen and again in each refresh. On an iPhone, a debugger can start it: `_simulateLaunchForTaskWithIdentifier:`.

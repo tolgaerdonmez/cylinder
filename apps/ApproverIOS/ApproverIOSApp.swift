@@ -29,10 +29,17 @@ struct ApproverIOSApp: App {
 private struct AppView: View {
     let app: AppModel
 
+    private var hasScanner: Bool {
+        #if DEBUG
+        if DebugOptions.offersCamera { return true }
+        #endif
+        return DataScannerViewController.isSupported
+    }
+
     var body: some View {
         PhoneView(
             session: app.session, navigation: app.navigation, deviceName: UIDevice.current.name,
-            scanner: DataScannerViewController.isSupported ? { QRScanner(found: $0) } : nil
+            scanner: hasScanner ? { QRScanner(found: $0) } : nil
         )
         .onOpenURL { url in Task { await app.open(url) } }
         .onChange(of: app.isPaired, initial: true) { app.askForNotifications() }
