@@ -1,0 +1,129 @@
+# Spec Delta
+
+## Purpose
+
+How the apps show a pending request and let the owner approve or deny it, how a dangerous request differs from a harmless one, and every state a request can end in.
+
+## ADDED Requirements
+
+### Requirement: Pending requests are listed with the dangerous ones first
+Each app SHALL list every pending request the hub reports, across all boxes, with dangerous requests first and then the soonest expiry first. A request is dangerous when its signed `tier` is `strong` or its signed `prompt.severity` is `high`; the apps SHALL NOT derive danger from any other text.
+
+#### Scenario: Order
+- **WHEN** a `word` request expiring in 5 minutes and a `strong` request expiring in 50 minutes are pending
+- **THEN** the `strong` request is listed first
+
+### Requirement: The request screen shows the signed bytes in a fixed order
+The request screen SHALL be built only from the verified signed body and SHALL show, in this order: the box and the requester, the tier, each capability with its verdict, access and labels, cylinder's risk lines, the lifetime and mode, the time left, and the requester's reason last.
+
+#### Scenario: Fixed order
+- **WHEN** a verified request is opened
+- **THEN** its sections appear in the order above and the requester's reason is the last content before the actions
+
+### Requirement: The request screen hides nothing and marks who says what
+What the box observed about the requester SHALL be shown apart from what the agent claims. Capability and risk text SHALL never be truncated. The raw JSON, the digest and the box key fingerprint SHALL be one action away.
+
+#### Scenario: Long capability
+- **WHEN** a capability string is longer than one line at the largest text size
+- **THEN** it wraps and is shown in full
+
+#### Scenario: Observed and claimed
+- **WHEN** a request carries both `requester.observed` and a `job` name
+- **THEN** the observed line is shown as written by the box and the job name is marked as claimed by the agent
+
+### Requirement: An unverified request can only be denied
+For a request the kit marks unverified the screen SHALL say that the request could not be verified, SHALL show which check failed, and SHALL offer deny only.
+
+#### Scenario: Forged request from a local program
+- **WHEN** a program answering on the hub's address returns a request not signed by a roster box key
+- **THEN** the screen shows "not verified" and has no approve action
+
+### Requirement: A dangerous request looks and behaves differently
+For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", SHALL make deny the default action, and SHALL enable approve only after the owner has acknowledged each risk line whose level is `warn` or `danger`. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no acknowledgement.
+
+#### Scenario: Strong request
+- **WHEN** a `strong` request with three risk lines is opened
+- **THEN** approve stays disabled until all three lines are ticked, and deny is the highlighted action throughout
+
+#### Scenario: Harmless request
+- **WHEN** a `word` request with severity `elevated` is opened
+- **THEN** approve is the highlighted action and no line needs ticking
+
+### Requirement: Every approval needs presence and names the request
+Approving SHALL sign with the decide key for both tiers, and the system presence prompt SHALL name the request's title and box. When the prompt is cancelled or fails, nothing SHALL be sent.
+
+#### Scenario: Face ID cancelled
+- **WHEN** the owner cancels the presence prompt
+- **THEN** no decision is posted and the request stays pending on the screen
+
+### Requirement: Approval happens only on the request screen
+The apps SHALL offer approve only on the request screen, never from a list row, a notification, a widget or a menu, and SHALL have no action that approves several requests. Approve SHALL be inactive for the first second after the screen appears.
+
+#### Scenario: Double tap from the list
+- **WHEN** the owner double-taps a row whose second tap lands where approve appears
+- **THEN** no approval starts
+
+### Requirement: Deny is quick and can carry a note
+Deny SHALL sign with the auth key without a presence prompt, and both deny and approve SHALL accept an optional single-line note of at most 200 characters that the requesting agent will read.
+
+#### Scenario: Deny with a note
+- **WHEN** the owner denies with the note "use the reader profile"
+- **THEN** one decision is posted carrying that note and no presence prompt appeared
+
+### Requirement: The owner can approve for a shorter time
+On approve the apps SHALL offer to shorten the grant's maximum lifetime from presets that lie between 5 minutes and the request's own maximum, and SHALL send the choice as `constraints.max_ttl_ms`. Without a choice no constraint SHALL be sent.
+
+#### Scenario: Preset above the request's maximum
+- **WHEN** the request's maximum lifetime is 2 hours
+- **THEN** the presets offered are at most 2 hours
+
+### Requirement: A request this device may not decide says so
+When the hub marks a request as not decidable by this device, the screen SHALL show the request read-only and SHALL name the devices from the roster whose tiers cover it.
+
+#### Scenario: Strong request on a word-only device
+- **WHEN** a device with tiers `word` opens a `strong` request
+- **THEN** the screen has no approve or deny action and names the devices that can decide it
+
+### Requirement: Every outcome has its own state
+The request screen SHALL show a distinct state for each of: approved or denied by this device; sent and waiting for a remote box; already decided, with who, which way and when, and that this device's answer was not sent; expired; withdrawn by the requester; refused by the box, with the box's reason; changed since it was shown; and device clock wrong, with the hub's time.
+
+#### Scenario: Decided elsewhere
+- **WHEN** the hub answers `409 already_decided`
+- **THEN** the screen shows the resolution's device, decision and time and says that this answer was not sent
+
+#### Scenario: Waiting for a remote box
+- **WHEN** the hub answers with state `submitted`
+- **THEN** the screen says the approval was sent, names the box and when it last checked in, and updates when the box confirms or refuses
+
+#### Scenario: Expired while open
+- **WHEN** the request's `expires_at` passes while its screen is open
+- **THEN** the actions are removed and the screen says nothing was granted
+
+#### Scenario: Request changed
+- **WHEN** the hub answers `409 digest_mismatch`
+- **THEN** the screen reloads the request, shows it from the start, and asks for the acknowledgements again
+
+#### Scenario: Box refused
+- **WHEN** a request carries a `last_refusal`
+- **THEN** the screen shows the box's reason and whether the request can be decided again
+
+### Requirement: Retrying never signs twice
+After a network failure the apps SHALL resend the same signed decision, and SHALL NOT create a second signature for a request without a new presence step.
+
+#### Scenario: Timeout after signing
+- **WHEN** posting a decision times out and the owner taps "Send again"
+- **THEN** the identical signed decision is posted and no presence prompt appears
+
+### Requirement: Requests from advisory boxes are labelled
+A request from a box whose roster entry has `enforced: false` SHALL carry the label "advisory" with one sentence saying that agents on that box could act without this approval.
+
+#### Scenario: Request from the Mac's own box
+- **WHEN** a request from a box with `enforced: false` is opened
+- **THEN** the header shows the advisory label and its explanation
+
+### Requirement: An open request follows live changes
+While a request screen is open and the hub is reachable, a change of that request reported by the event stream SHALL update the screen without the owner's action.
+
+#### Scenario: Approved on the Mac while open on the phone
+- **WHEN** the request is approved on another device
+- **THEN** the phone's screen switches to "already decided" and the actions are removed
