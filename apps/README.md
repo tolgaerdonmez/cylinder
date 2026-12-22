@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status:** the package works against the hub and has every screen. The two apps are still placeholders; the widget and the notification extension are written.
+**Status:** the package works against the hub and has every screen. The Mac app is built, the iPhone app is still a placeholder; the widget and the notification extension are written.
 
 ## Test
 
@@ -134,6 +134,47 @@ Every screen of both apps. An app makes the session and one `ApproverNavigation`
 - **Order and actions of the request page** are in `RequestPlan`, the app's own words in `Wording`; both are plain values with tests. Further choices about an approval get a `TermRow` in `TermsSection`.
 - **Colours with a meaning** are in `Tone`, with values for light, dark and more contrast; a test measures them.
 - **To look at it**: `apps/scripts/gallery.sh`, which also saves pictures from the simulator and of the Mac panel.
+
+## Mac app
+
+`ApproverMac/` is the menu bar app around `ApproverUI`. It has no sandbox, because it runs `cy device pair` and `cy device remove`.
+
+| File | What |
+|---|---|
+| `ApproverMacApp.swift` | The window and settings scenes, links, what a click on a notification opens |
+| `MacApp.swift` | The session, and `isAnswering`: a prompt is up or the six words are being compared |
+| `MenuBarItem.swift` | The menu bar item and its panel, when it closes, and `isPanelOpen` |
+| `MacNotifications.swift`, `LoginItem.swift`, `MacSettings.swift` | Notifications, "Start at login", their rows in the settings |
+| `DebugOptions.swift` | What a debug build does instead of touching the Mac it runs on |
+
+- **The panel is an `NSPopover`, not a `MenuBarExtra`**, so that the app decides when it closes: with a click outside, on the item, or when the screen sleeps or locks. While `isAnswering`, a click outside does not close it and a link does not change it.
+- **Closing the panel takes a Touch ID prompt down**, and nothing is sent.
+- A link or notification opens the panel. When the menu bar is hidden, it opens the window.
+- Start at login is off until you turn it on. The app asks for notifications once, right after it was paired.
+- "Your phone cannot reach this Mac" shows up in the panel, not on the menu bar item, which only counts what waits.
+
+**Run it against the fake hub.** Generate the project (`apps/scripts/gen.sh`), then:
+
+```sh
+xcodebuild build -quiet -project apps/CylinderApprover.xcodeproj -scheme ApproverMac \
+  -configuration Debug -derivedDataPath apps/build/DerivedData
+apps/scripts/fake-hub.sh --scene two-pending                       # in another terminal; prints the link
+APP=apps/build/DerivedData/Build/Products/Debug/ApproverMac.app
+open "$APP" --args -touchid YES
+open -a "$PWD/$APP" 'cylinder-approver://pair…'                    # then "Pair" in the panel, "yes" in the fake hub
+```
+
+A debug build keeps its keys in memory, prints its notifications to the log and only pretends to be a login item. Its options:
+
+| Option | What |
+|---|---|
+| `-touchid YES` | A dialog plays Touch ID, so that strong requests can be approved. For the fake hub only: the keys are software and say `biometry` |
+| `-cy <path>` | The `cy` for "Add an approver device". Without it `cy` counts as missing; the installed one is never used |
+| `-dark YES` or `NO` | The look, whatever the system has |
+
+To see the phone warning, start the fake hub with `--hub https://mac.example-tailnet.ts.net:8443` and change `hub=` in the link to `http%3A%2F%2F127.0.0.1%3A7727`. It appears after about 20 seconds.
+
+**Release build without an Apple account:** `apps/scripts/mac-build.sh adhoc`, then `apps/scripts/mac-install.sh`. It uses the Secure Enclave and one item in your login keychain. What only you can check is in [docs/manual-checks.md](docs/manual-checks.md).
 
 ## Fake hub
 
