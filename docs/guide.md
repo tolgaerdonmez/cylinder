@@ -85,7 +85,7 @@ cy approve g_… --scope job                      # or `once`; without the flag 
 ```
 
 - **`once`, only this run** (the default): one `cy run --grant g_…`, which starts the named command and refuses another. Without a named command the job picks one then. The grant gives out tokens only while that run lives and ends with it, after `[grants] once_ttl` (one hour by default) at the latest.
-- **`job`, until the job ends:** the job goes on in its own workspace, and git and `gh` there now reach the new repository too. The job's first grant does not change; the new access is a grant of its own, listed under the first and ended with it.
+- **`job`, until the job ends:** the job goes on in its own workspace, and git and `gh` there now reach the new repository too, and keep what they had on a repository the job could already use. The job's first grant does not change; the new access is a grant of its own, listed under the first and ended with it.
 
 What a rule gives a job at once (`auto`) is also for one run. An orchestrator picks the scope of a `word` request the same way, next to `--reason`.
 **The command is recorded, not checked.** [SECURITY.md](../SECURITY.md#a-grant-for-one-run) says what `once` does and does not limit.

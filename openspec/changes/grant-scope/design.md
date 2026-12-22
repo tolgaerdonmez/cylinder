@@ -128,7 +128,7 @@ An orchestrator may also deny a `strong` request, as before: that only takes acc
 - [The owner reads "only this command" as a checked limit] → the label is "Only this run", and the screen says what is not checked, on every such request.
 - [In `user` mode a token outlives the run] → already a documented limit of that mode; the mode is on the request screen; `app-bot` mode is the answer when it matters.
 - [A job keeps its one run open to keep the token] → the grant ends after `once_ttl` whatever the run does; default one hour, set by the owner in `[grants] once_ttl`.
-- [The newest extension is used for every call to its repositories, also for reads the parent could do] → intended: it is what the owner approved for that repository, and one rule is easier to predict than a choice per call.
+- [The newest extension is used for every call to its repositories] → its token also has what the job and its other extensions have on that repository, so nothing is taken away. It is on record under each of them and ends with the first. If the job's own grant is in `user` mode and the extension was asked for in `app-bot` mode, the job's own permissions are not added: the App may not have them.
 - [An agent asks for a harmless command and wants a broad profile] → the capabilities and risk lines are cylinder's and stay on the screen; the command is marked as the agent's text.
 - [A wrong orchestrator approves every `word` request] → that is what the level means, and the docs say so; what reaches secrets is `strong`, and an owner rule can make more so.
 - [An owner rule that says `word` was written when it meant asking him] → the guide says what it means now; it has to be read once after the update.

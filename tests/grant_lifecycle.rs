@@ -3,7 +3,9 @@
 
 mod support;
 
-use serde_json::Value;
+use cylinder::grant::{Scope, approve};
+use cylinder::redact::Secret;
+use serde_json::{Value, json};
 use support::{Env, show};
 
 fn id(v: &Value) -> String {
@@ -83,6 +85,12 @@ fn a_grant_whose_token_was_not_revoked_is_not_reported_as_ended() {
 
 const WORD: &str = "[[rule]]\ncapability = \"github:*#*\"\nverdict = \"word\"\n";
 
+fn said(args: &[&'static str]) -> Vec<&'static str> {
+    let mut all = args.to_vec();
+    all.extend(["--what", "Change a workflow", "--why", "The build needs it"]);
+    all
+}
+
 /// Issuing fails once: the App's installation is not visible. Nothing was given out.
 #[test]
 fn an_approval_survives_an_error_while_issuing() {
@@ -134,4 +142,77 @@ fn a_failed_issue_does_not_prolong_anything() {
         })
         .unwrap();
     assert_eq!(state, "failed", "policy gives it again at once");
+}
+
+/// What a job asked for with `profile` on `acme/app`, approved until the job ends and issued.
+fn extension(env: &Env, parent: &str, profile: &'static str) -> String {
+    let out = env
+        .cy()
+        .env("CYLINDER_GRANT", parent)
+        .args(["--json", "grant"])
+        .args(said(&["w1", "--profile", profile, "--repo", "acme/app"]))
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["state"], "pending", "{}", show(&out));
+    let child = id(&v);
+    let app = env.app();
+    let owner = Secret::new("correct horse battery");
+    app.rootstore().set_passphrase(&owner).unwrap();
+    let factor = approve::passphrase_factor(&app, &owner).unwrap();
+    let evidence = approve::Evidence::Factor(factor);
+    approve::approve_with(&app, &child, &evidence, Some(Scope::Job).into()).unwrap();
+    let (_, v, out) = env.json(&["grant", "resume", &child]);
+    assert_eq!(v["state"], "active", "{}", show(&out));
+    child
+}
+
+/// The token the job uses for `acme/app` now, and the permissions of the last one minted.
+fn serves(env: &Env, parent: &str) -> (Value, String) {
+    let out = token(env, parent);
+    assert!(out.status.success(), "{}", show(&out));
+    let state = env.fake.state();
+    let mint = state
+        .requests
+        .iter()
+        .rfind(|r| r.path.ends_with("/access_tokens"));
+    let answer = String::from_utf8(out.stdout).unwrap();
+    (mint.unwrap().json()["permissions"].clone(), answer)
+}
+
+/// A job that may push gets more on the same repository, twice: every time it keeps what it had,
+/// and what ends goes away at once, also from the token in use.
+#[test]
+fn more_access_takes_nothing_away() {
+    let env = Env::app_bot();
+    env.write_config(
+        "[profiles.wf]\ncapabilities = [\"github:{repo}#workflows=write\"]\n\
+         [profiles.rel]\ncapabilities = [\"github:{repo}#deployments=write\"]\n",
+    );
+    env.fake.state().app_permissions["deployments"] = json!("write");
+    let parent = id(&env.grant(&["w1", "--repo", "acme/app"], 0));
+    let (own, first_token) = serves(&env, &parent);
+    assert_eq!(own["contents"], "write");
+    let with = |more: &[&str]| {
+        let mut all = own.clone();
+        for name in more {
+            all[*name] = json!("write");
+        }
+        all
+    };
+    let first = extension(&env, &parent, "wf");
+    assert_eq!(serves(&env, &parent).0, with(&["workflows"]));
+    let second = extension(&env, &parent, "rel");
+    let (both, token) = serves(&env, &parent);
+    assert_eq!(both, with(&["workflows", "deployments"]));
+    assert_eq!(serves(&env, &parent).1, token, "the token is kept");
+    let before = revoked(&env);
+    env.json(&["grant", "end", &first]);
+    assert!(
+        revoked(&env) >= before + 2,
+        "its own token and the shared one"
+    );
+    assert_eq!(serves(&env, &parent).0, with(&["deployments"]));
+    env.json(&["grant", "end", &second]);
+    assert_eq!(serves(&env, &parent).1, first_token, "its own token again");
 }

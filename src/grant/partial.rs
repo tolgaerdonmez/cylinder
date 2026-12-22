@@ -263,23 +263,6 @@ pub(super) fn hold(decision: &mut Decision, refused: &[(Capability, Verdict)]) {
     }
 }
 
-/// The capabilities a token for `grant` is made of. An extension serves its repositories instead
-/// of the job's own grant, so one that was approved in part carries what the job has there anyway.
-///
-/// # Errors
-///
-/// A database error.
-pub fn of_token(journal: &Journal, grant: &Grant) -> CyResult<Vec<Capability>> {
-    let mut out = grant.request.parsed();
-    if let Some(parent) = &grant.request.parent
-        && grant.scope == Some(Scope::Job)
-        && per_repository(grant)
-    {
-        out.extend(super::get(journal, parent)?.request.parsed());
-    }
-    Ok(out)
-}
-
 /// The box's own answer to "what was refused": for the text of a grant that is approved or
 /// active. How to ask again is [`ask_again`].
 pub(super) fn told(grant: &Grant) -> Option<String> {
