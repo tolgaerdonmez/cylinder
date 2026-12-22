@@ -304,3 +304,54 @@ fn doctor_lists_the_default_plugins_without_owner_config() {
     assert_eq!(out["healthy"], true);
     assert!(!project.state().exists(), "doctor creates no state");
 }
+
+struct TestOwner(ed25519_dalek::SigningKey);
+
+impl cylinder::approval::owner::OwnerKey for TestOwner {
+    fn public(&self) -> cylinder::output::CyResult<cylinder_approval::PublicKey> {
+        Ok(cylinder_approval::Signer::public_key(&self.0))
+    }
+
+    fn confirm(&self, _: &str) -> cylinder::output::CyResult<ed25519_dalek::SigningKey> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn a_pending_acceptance_is_audited_as_waiting() {
+    let project = Project::new("main", &rule(CAP, "auto"));
+    let config = format!("box = \"mac\"\n{}", projects_table(&project.url()));
+    configure(&project, &config, "");
+    let waiting = || -> Vec<(String, serde_json::Value)> {
+        let journal = cylinder::state::open(&project.state()).unwrap();
+        cylinder_core::audit::records(journal.store())
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.action == "approval.waiting")
+            .map(|r| (r.subject, json(&r.data)))
+            .collect()
+    };
+    let accept = || run(cy(&project).args(["policy", "accept", "acme/app"])).0;
+    // Without a roster nobody reads it, and nothing is recorded.
+    assert_eq!(accept(), 3);
+    assert_eq!(waiting(), []);
+
+    let app = cylinder::app::App::new(
+        &project.state(),
+        &config_dir(&project),
+        std::sync::Arc::new(cylinder::clock::SystemClock),
+    )
+    .unwrap();
+    let options = cylinder::approval::owner::InitOptions {
+        hub_urls: vec!["http://127.0.0.1:9".to_owned()],
+        local_url: None,
+    };
+    let owner = TestOwner(cylinder_approval::soft::ed25519_from_seed(&[100; 32]));
+    cylinder::approval::owner::init(&app, &owner, &options).unwrap();
+    assert_eq!(accept(), 3);
+    let found = waiting();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "accepting the policy of acme/app");
+    assert_eq!(found[0].1["what"], "accepting the policy of acme/app");
+    assert!(found[0].1["where"].is_string());
+}
