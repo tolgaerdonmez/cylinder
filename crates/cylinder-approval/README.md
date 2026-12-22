@@ -1,0 +1,52 @@
+# cylinder-approval
+
+The signed objects of `cylinder-approval/1` and the checks that decide whether an approval counts.
+No I/O, no clock, no state: the caller passes the time and what it holds.
+The normative text is `contract.md` of the OpenSpec change `remote-approval`.
+
+- Sign with `Signed::seal`, read with `Signed::open`. A body reaches you only as `Verified`, after its signature was checked over the exact bytes it was read from.
+- `check_decision`, `check_command`, `accept_roster`, `verify_request`, `check_sync` and `check_box_pairing` return a typed `Refusal`; `Refusal::code` is its stable name.
+- `pairing`: the offer link, the claim, the six words and the box's pairing call. `hubauth`: signed API calls. `sync`: the box's sync call.
+- Feature `soft`: software keys for tests and development tools.
+
+The caller still has to refuse a nonce it has seen, remember handled command ids, and apply a decision and mark the request as decided in one transaction.
+
+## Reading rules
+
+- Decisions, commands and pairing calls with an unknown field are refused. Requests, rosters, claims and sync bodies ignore unknown fields.
+- A repeated known field, a value of the wrong JSON type, a float where an integer belongs, and padded base64 are refused.
+- An optional field that is `null` counts as absent (in a decision: `note`, `constraints`, `max_ttl_ms`).
+- "One line" means no control character (tab included) and no U+2028 or U+2029. Lengths count Unicode scalar values (Swift: `unicodeScalars.count`). "Blank" means only white space, control or zero-width characters.
+- Beyond single fields, a roster is refused when a name or a signing key appears twice, when a decide key is also an auth key, or when a device id does not belong to its auth key.
+
+## Test vectors
+
+`vectors/v1`, plain JSON:
+
+| File | Content |
+|---|---|
+| `request-grant.json` | requests, one with unknown fields |
+| `decision-approve.json` | approvals by a device (both forms of the P-256 `s`) and by the owner key |
+| `decision-deny.json` | denials by the auth key, the decide key and the owner key |
+| `command-grant-end.json` | the `grant.end` command |
+| `roster.json` | rosters |
+| `pairing.json` | the offer link, claim bytes, MAC, signatures, device id and the six words |
+| `box-pairing.json` | the box's `open`, `poll` and `reject` calls |
+| `api-auth.json` | signed API calls with their headers and signed bytes |
+| `negative.json` | objects, calls and claims that must be refused, each with the reason in `refusal` |
+
+- `keys` holds each test key: `private_b64` is the 32-byte P-256 scalar or ed25519 seed. They are derived from public text. Never use them for anything else.
+- `body` is the exact signed text and `signed` the wire form. `signed_bytes_b64` is what the signature covers.
+- `context` is what the object is checked against. In `negative.json` a case's own `context` replaces single values of it.
+- Signatures here are deterministic. A signer with random nonces (CryptoKit) makes other signatures that are just as valid, so compare by verifying.
+
+Regenerate after a change to the contract, and check the difference:
+
+```sh
+CYLINDER_WRITE_VECTORS=1 cargo test -p cylinder-approval --test generate
+cargo test -p cylinder-approval
+```
+
+Without the variable the first test only checks that the files are current.
+
+`src/words.txt` is the BIP-39 English word list.
