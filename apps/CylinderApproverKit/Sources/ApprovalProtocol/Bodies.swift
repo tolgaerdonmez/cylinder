@@ -96,7 +96,9 @@ extension ApprovalRequest: SignedBody {
                 command: grant.optional("command") == nil ? nil : try grant.strings("command"),
                 scopes: grant.optional("scopes") == nil
                     ? nil : try grant.strings("scopes").map(GrantScope.init(rawValue:)),
-                onceTtlMs: grant.optional("once_ttl_ms") == nil ? nil : try grant.integer("once_ttl_ms"))
+                onceTtlMs: grant.optional("once_ttl_ms") == nil ? nil : try grant.integer("once_ttl_ms"),
+                partial: grant.optional("partial") == nil
+                    ? nil : PartialOffer(required: try grant.fields("partial").strings("required")))
             try known.check(isFromJob: requester.parentGrant != nil)
             subject = known
         } else {
@@ -142,6 +144,9 @@ extension ApprovalRequest: SignedBody {
         guard nonce.isHex(32) else { throw .malformed("`nonce` is not 32 hex characters") }
         guard createdAt.rawValue >= 0, expiresAt > createdAt else {
             throw .malformed("`expires_at` is not after `created_at`")
+        }
+        guard subject?.partial?.fits(capabilities.map(\.capability)) ?? true else {
+            throw .malformed("`partial.required` does not fit the capabilities")
         }
     }
 }
@@ -238,10 +243,11 @@ extension Decision: SignedBody {
         let isConstrained = fields.optional("constraints") != nil
         if isConstrained {
             let limits = try fields.fields("constraints")
-            try limits.refuseUnknown(besides: ["max_ttl_ms", "scope"])
+            try limits.refuseUnknown(besides: ["max_ttl_ms", "scope", "capabilities"])
             constraints = DecisionConstraints(
                 maxTtlMs: limits.optional("max_ttl_ms") == nil ? nil : try limits.integer("max_ttl_ms"),
-                scope: limits.optional("scope") == nil ? nil : try limits.code("scope", [.once, .job]))
+                scope: limits.optional("scope") == nil ? nil : try limits.code("scope", [.once, .job]),
+                capabilities: limits.optional("capabilities") == nil ? nil : try limits.strings("capabilities"))
         }
         self.init(
             request: try fields.string("request"),

@@ -193,10 +193,13 @@ public struct HubInfo: Codable, Hashable, Sendable {
         /// Whether the hub takes a decision that names a scope. One without this refuses the whole
         /// decision (contract 1.9).
         public let scope: Bool
-        public init(events: Bool, push: Bool, scope: Bool = false) {
+        /// Whether it takes a decision that names capabilities (contract 1.11).
+        public let partial: Bool
+        public init(events: Bool, push: Bool, scope: Bool = false, partial: Bool = false) {
             self.events = events
             self.push = push
             self.scope = scope
+            self.partial = partial
         }
 
         public init(from decoder: any Decoder) throws {
@@ -204,6 +207,7 @@ public struct HubInfo: Codable, Hashable, Sendable {
             events = try c.decode(Bool.self, forKey: .events)
             push = try c.decode(Bool.self, forKey: .push)
             scope = try c.decodeIfPresent(Bool.self, forKey: .scope) ?? false
+            partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
         }
     }
 
@@ -655,13 +659,20 @@ public struct HubGrant: Codable, Hashable, Sendable {
     public let scope: GrantScope?
     /// What the job said it would run. The agent's words: show them through `AgentCommand`.
     public let command: [String]?
+    /// What a partial approval left out; `capabilities`, `repos` and `mode` are then what the grant
+    /// has now. Empty when nothing was, `nil` from a box of before contract 1.11.
+    public let refused: [RequestedCapability]?
+    /// When it was approved or denied, by a person or by policy. `nil` before that, and from a box of
+    /// before contract 1.11.
+    public let decidedAt: UnixMs?
     public init(
         box: String, id: String, seq: Int64, state: GrantState, tier: Tier, title: String,
         explanation: Explanation?, summary: String, job: String?, profile: String?, repos: [String], mode: String,
         harness: String?, requester: RequesterRole, parentGrant: String?, children: [String], decidedBy: DecidedBy?,
         device: String?, capabilities: [RequestedCapability], createdAt: UnixMs, issuedAt: UnixMs?,
         lastUsedAt: UnixMs?, idleExpiresAt: UnixMs?, maxExpiresAt: UnixMs?, ending: Bool, reportedAt: UnixMs,
-        scope: GrantScope? = nil, command: [String]? = nil
+        scope: GrantScope? = nil, command: [String]? = nil, refused: [RequestedCapability]? = nil,
+        decidedAt: UnixMs? = nil
     ) {
         self.box = box
         self.id = id
@@ -691,6 +702,8 @@ public struct HubGrant: Codable, Hashable, Sendable {
         self.reportedAt = reportedAt
         self.scope = scope
         self.command = command
+        self.refused = refused
+        self.decidedAt = decidedAt
     }
 
     public var ref: GrantRef { GrantRef(box: box, id: id) }
@@ -725,6 +738,8 @@ public struct HubGrant: Codable, Hashable, Sendable {
         reportedAt = try c.decode(UnixMs.self, forKey: .reportedAt)
         scope = try c.decodeIfPresent(GrantScope.self, forKey: .scope)
         command = try c.decodeIfPresent([String].self, forKey: .command)
+        refused = try c.decodeIfPresent([ReportedCapability].self, forKey: .refused)?.map(\.capability)
+        decidedAt = try c.decodeIfPresent(UnixMs.self, forKey: .decidedAt)
     }
 }
 

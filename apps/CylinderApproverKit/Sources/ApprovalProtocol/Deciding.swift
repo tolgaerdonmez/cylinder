@@ -8,6 +8,7 @@ enum DecisionImplementation {
         guard checked.isApprovable, let request = checked.request else { throw .notApprovable }
         if let constraints {
             guard constraints.fitScope(request) else { throw .scopeNotOffered }
+            guard constraints.fitCapabilities(request) else { throw .capabilitiesNotOffered }
             guard constraints.fit(request) else { throw .maxTtlOutOfRange }
         }
         return Decision(
@@ -37,6 +38,13 @@ extension DecisionConstraints {
     func fit(_ request: ApprovalRequest) -> Bool {
         guard let subject = request.subject else { return false }
         return maxTtlMs.map { $0 >= Self.shortestMaxTtlMs && $0 <= subject.maxTtlMs } ?? true && fitScope(request)
+            && fitCapabilities(request)
+    }
+
+    fileprivate func fitCapabilities(_ request: ApprovalRequest) -> Bool {
+        guard let capabilities else { return true }
+        guard let offer = request.subject?.partial else { return false }
+        return offer.takes(capabilities, of: request.prompt.capabilities.map(\.capability))
     }
 
     fileprivate func fitScope(_ request: ApprovalRequest) -> Bool {

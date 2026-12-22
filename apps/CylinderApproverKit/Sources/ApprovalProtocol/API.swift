@@ -386,9 +386,13 @@ public struct GrantSubject: Codable, Hashable, Sendable {
     public let scopes: [GrantScope]?
     /// The longest life of the grant with the scope `once`. Present with `scopes`.
     public let onceTtlMs: Int64?
+    /// Set when a decision may allow only some of the capabilities (contract 1.11). Ask
+    /// `ApprovalRequest.partialChoice` what can be picked.
+    public let partial: PartialOffer?
     public init(
         grant: String, profile: String?, repos: [String], mode: String, idleTtlMs: Int64, maxTtlMs: Int64,
-        command: [String]? = nil, scopes: [GrantScope]? = nil, onceTtlMs: Int64? = nil
+        command: [String]? = nil, scopes: [GrantScope]? = nil, onceTtlMs: Int64? = nil,
+        partial: PartialOffer? = nil
     ) {
         self.grant = grant
         self.profile = profile
@@ -399,6 +403,7 @@ public struct GrantSubject: Codable, Hashable, Sendable {
         self.command = command
         self.scopes = scopes
         self.onceTtlMs = onceTtlMs
+        self.partial = partial
     }
 
     /// Whether a decision may name `scope`.
@@ -691,9 +696,13 @@ public struct DecisionConstraints: Codable, Hashable, Sendable {
     /// One of the scopes the request offers. A decision without one on such a request counts as
     /// `once`.
     public let scope: GrantScope?
-    public init(maxTtlMs: Int64? = nil, scope: GrantScope? = nil) {
+    /// The capabilities that are allowed, exact strings of the request; the others are refused.
+    /// `nil`: all of them.
+    public let capabilities: [String]?
+    public init(maxTtlMs: Int64? = nil, scope: GrantScope? = nil, capabilities: [String]? = nil) {
         self.maxTtlMs = maxTtlMs
         self.scope = scope
+        self.capabilities = capabilities
     }
 }
 
@@ -704,6 +713,8 @@ public enum DecisionRefusal: Error, Hashable, Sendable {
     case maxTtlOutOfRange
     /// The signed request does not offer this scope.
     case scopeNotOffered
+    /// The signed request does not take this list of capabilities.
+    case capabilitiesNotOffered
     /// Longer than 200 characters or more than one line.
     case badNote
 }
