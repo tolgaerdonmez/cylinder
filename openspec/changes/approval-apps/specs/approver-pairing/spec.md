@@ -22,7 +22,7 @@ Each app SHALL accept a `cylinder-approver://pair` offer scanned as a QR code (i
 - **THEN** the app refuses it and makes no network call
 
 ### Requirement: Keys are made on the device and proven once
-On pairing the app SHALL create an auth key, a decide key that needs user presence for every signature, and a kem key, all in the Secure Enclave on a release build, SHALL send only their public halves, and SHALL sign the claim with the auth key and the decide key. A release build SHALL NOT pair with presence `none`.
+On pairing the app SHALL create an auth key, a decide key that needs user presence, and a kem key, all in the Secure Enclave on a release build, SHALL send only their public halves, and SHALL sign the claim with the auth key and the decide key. A release build SHALL NOT pair with presence `none`.
 
 #### Scenario: Claim
 - **WHEN** the app claims an offer

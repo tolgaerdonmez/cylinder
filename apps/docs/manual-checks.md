@@ -52,4 +52,13 @@ What the simulator cannot do. With a build of `ios-install.sh`, paired with the 
 | Tap it, and swipe it to "Open" | Both open the request; nothing is approved |
 | Decide it on the Mac, then wait for the next refresh | The notification and the badge are gone |
 | The Face ID prompt over an opened request | The app stays connected, and approve goes through |
+| **Face ID for five minutes**, in a build that passes `PhoneLock`. Approve one request with Face ID, then another | The second shows no Face ID and goes through. The app says until when |
+| Approve again just before and just after five minutes, counted from the Face ID | Before: no Face ID. After: Face ID, also when approvals came in between |
+| Approve, lock the phone at once with the side button, wait 15 seconds, unlock, approve | Face ID is asked for |
+| The same, but unlock within a few seconds | It may still be remembered: iOS reports the lock about ten seconds late. Unlocking needed a face or the passcode |
+| Approve, go to another app for 10 seconds, come back; the same with a minute | After 10 seconds no Face ID; after a minute Face ID |
+| End it in the app; end the app in the app switcher; pair again | The next approval asks each time |
+| With a remembered Face ID, turn on airplane mode and approve; then off again, "Send again" | The same signature is sent, without Face ID |
+| Cover the camera so that Face ID fails, then cancel | Nothing is approved and nothing is remembered |
+| The same app on a Mac ("iPhone apps on Mac"), if it installs there | Every approval asks |
 | Widget on the Home Screen and the Lock Screen | Count, nearest end and "as of" are right after leaving the app, and it asks the hub itself about every 30 minutes |

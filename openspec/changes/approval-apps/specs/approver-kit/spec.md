@@ -37,7 +37,7 @@ The kit SHALL sign `approve` decisions with the decide key, and SHALL sign `deny
 
 #### Scenario: Approve asks for presence
 - **WHEN** an approve decision is signed
-- **THEN** the decide key is used and the key store's presence step runs once
+- **THEN** the decide key is used and, unless an iPhone still remembers a Face ID, the key store's presence step runs once
 
 #### Scenario: Deny needs no presence
 - **WHEN** a deny decision or a `grant.end` command is signed

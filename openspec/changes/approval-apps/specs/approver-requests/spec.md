@@ -108,7 +108,7 @@ For a request the kit marks unverified the screen SHALL say that the request cou
 - **THEN** the screen shows "not verified" and the failed check, has no approve action, and shows no text of the request
 
 ### Requirement: A dangerous request looks and behaves differently
-For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", or "High-risk" when its tier is `word`, SHALL make deny the default action in the place approve has otherwise, and SHALL ask for the ticks of the next requirement. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no tick.
+For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", or "High-risk" when its tier is `word`, SHALL make deny the default action in the place approve has otherwise, and SHALL ask for the ticks of the next requirements. For any other request the apps SHALL show a neutral header, make approve the default action, and need no tick from the owner.
 
 #### Scenario: Strong request
 - **WHEN** a `strong` request with two capabilities that need the owner and one automatic capability is opened
@@ -119,18 +119,94 @@ For a dangerous request the apps SHALL show a danger header with a warning symbo
 - **THEN** approve is the highlighted action and nothing needs ticking
 
 ### Requirement: A dangerous request is confirmed capability by capability
-For a dangerous request approve SHALL be enabled only after the owner has ticked each capability whose verdict is not `auto`, or every capability when all are `auto`. The risk lines SHALL be shown and need no tick. The ticks SHALL be cleared when the signed bytes change and after a box refused the decision.
+For a dangerous request that can only be approved whole, approve SHALL be enabled only after the owner has ticked each capability whose verdict is not `auto`, or every capability when all are `auto`. The risk lines SHALL be shown and need no tick. The ticks SHALL be cleared when the signed bytes change and after a box refused the decision.
 
 #### Scenario: One tick missing
 - **WHEN** one capability that needs the owner is not ticked
 - **THEN** approve does nothing and no presence prompt appears
 
-### Requirement: Every approval needs presence and names the request
-Approving SHALL sign with the decide key for both tiers, and the system presence prompt SHALL name the request's title and box. When the prompt is cancelled or fails, nothing SHALL be sent.
+### Requirement: The owner can allow a part of a request
+When the signed request has `subject.partial` and the hub's `features.partial` is true, every capability not listed in `required` SHALL have a tick of its own, and a capability without a tick SHALL be shown as refused. The ones in `required` SHALL be shown as included with the others of their resource, and SHALL have no tick. Which ones these are SHALL come from the signed bytes and never from a capability's name. Otherwise a yes SHALL be for everything.
+
+#### Scenario: One repository of two
+- **WHEN** the owner takes the tick from the only capability of a repository that has one, and `metadata=read` of that repository is in `required`
+- **THEN** both are shown as refused, and the decision lists neither
+
+#### Scenario: Hub without partial approvals
+- **WHEN** a request with `subject.partial` arrives through a hub without `features.partial`
+- **THEN** it can only be approved whole, and the decision has no list
+
+### Requirement: A dangerous request starts with only what is automatic
+With `subject.partial` a harmless request SHALL start with every tick set, and a dangerous one with only the capabilities whose verdict is `auto`. Approve SHALL be disabled while nothing is ticked, and while only automatic ones are although others are on offer. The ticks SHALL go back to that start when the signed bytes change, when the offer changes, and after a box refused the decision.
+
+#### Scenario: Strong request in parts
+- **WHEN** a `strong` request with two capabilities that need the owner is opened and one of them is ticked
+- **THEN** approve is enabled, and the other one is shown as refused
+
+#### Scenario: Changed request
+- **WHEN** the owner took a tick away and the signed bytes change
+- **THEN** the ticks start again and a yes to the old request signs nothing
+
+### Requirement: The refused capabilities on screen are the ones left out
+A yes SHALL name what the screen shows as refused. When that differs from what the ticks give, nothing SHALL be signed. `constraints.capabilities` SHALL hold the exact strings of the signed request, and SHALL be absent when nothing is refused. The prompt SHALL say how many of how many are allowed, and the result SHALL name the refused ones.
+
+#### Scenario: A screen that forgot to show it
+- **WHEN** a tick is missing and the yes names no refused capability
+- **THEN** no presence prompt appears and nothing is sent
+
+### Requirement: The owner knows under whose name the work will appear
+When a partial yes to a request in `user` mode refuses GitHub access and leaves some, the screen SHALL say before the approval that the agent's work will appear under the name of the box's App.
+
+#### Scenario: A GitHub capability is refused
+- **WHEN** the owner refuses one repository of a `user` mode request and allows the other
+- **THEN** the screen says so next to the ticks
+
+#### Scenario: Only a secret is refused
+- **WHEN** the owner refuses a secret and allows all GitHub access
+- **THEN** nothing is said about the App
+
+### Requirement: Every approval is signed with presence and names the request
+Approving SHALL sign with the decide key for both tiers, one signature for each approval. Unless a Face ID is remembered, the system presence prompt SHALL appear and SHALL name the request's title and box. When the prompt is cancelled or fails, nothing SHALL be sent.
 
 #### Scenario: Face ID cancelled
 - **WHEN** the owner cancels the presence prompt
 - **THEN** no decision is posted and the request stays pending on the screen
+
+### Requirement: One Face ID can count for five minutes on an iPhone
+On an iPhone the app MAY use one Face ID for the approvals of the five minutes after it. It SHALL keep the system's evaluated authentication and nothing else for this, and invalidate it at the end, so that the decide key cannot sign after it. An approval SHALL NOT extend the time. A passcode SHALL NOT be remembered, and pairing SHALL NOT start the time.
+
+#### Scenario: Two approvals
+- **WHEN** the owner approves a second request three minutes after the Face ID of the first
+- **THEN** no prompt appears, the decision has a signature of its own, and the time still ends five minutes after the Face ID
+
+#### Scenario: Time over
+- **WHEN** five minutes have passed since the Face ID
+- **THEN** the next approval asks for Face ID
+
+### Requirement: A remembered Face ID ends with the lock
+The remembered Face ID SHALL end when the phone locks, when the owner ends it, when the pairing ends, and when the app was in the background for longer than it can notice a lock. An approval that finds it gone SHALL ask for Face ID.
+
+#### Scenario: Locked
+- **WHEN** the phone locks two minutes after a Face ID
+- **THEN** the next approval asks for Face ID
+
+#### Scenario: Nobody watched
+- **WHEN** the app comes back after a minute in the background
+- **THEN** the next approval asks for Face ID
+
+### Requirement: The owner sees whether the next yes asks
+While a Face ID is remembered the app SHALL say so and until when, SHALL offer to end it, and SHALL ask for more than a tap to approve. The first second on screen, the ticks and every check SHALL stay as they are.
+
+#### Scenario: Tap while remembered
+- **WHEN** a Face ID is remembered and the owner taps approve once
+- **THEN** nothing is approved
+
+### Requirement: A Mac asks for every approval
+The Mac app SHALL ask for Touch ID for every approval and SHALL have no way to remember one, and so SHALL an iPhone app that runs on a Mac.
+
+#### Scenario: Two approvals on a Mac
+- **WHEN** the owner approves two requests within a minute on a Mac
+- **THEN** the prompt appears twice
 
 ### Requirement: Approval happens only on the request screen
 The apps SHALL offer approve only on the request screen, never from a list row, a notification, a widget or a menu, and SHALL have no action that approves several requests. Approve SHALL be inactive for the first second after the screen appears.

@@ -88,7 +88,7 @@ Everything an app believes about a request goes through this module. It reads as
 - `Decision.approve` does not look at the clock or at this device's tiers (`RosterDevice.mayDecide`). The caller does.
 - `AgentText` is always one line without control or direction characters. A signed body with such a character in any text or field name is unreadable, so labels, risk lines and capability strings of a verified request have none; those of the hub's unsigned lists may.
 
-**Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/` when that folder is there and has the files of contract 1.9, and else the copy in `CylinderApproverKit/Tests/Vectors/provisional/`; it prints which. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
+**Test vectors.** `VectorTests` runs every file in `crates/cylinder-approval/vectors/v1/`. Not run: the reasons for refusing a box's pairing call and a hub's clock rules, which no app applies.
 
 ## ApproverCore
 
@@ -100,11 +100,14 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 |---|---|
 | Approve needs: verified, a known kind, a tier this device may decide by the owner's roster, a live hub, every tick, one second on screen, the app in front | `DecisionProviding.readiness` |
 | A dangerous request: tick every capability that is not automatic. The core keeps the ticks and clears them when the bytes change | `capabilitiesToConfirm`, `confirm` |
-| One prompt per approval, none for deny. A retry sends the same signature | `approve`, `deny`, `sendAgain` |
+| One signature per approval, and one prompt unless an iPhone still remembers a Face ID. No prompt for deny. A retry sends the same signature | `approve`, `deny`, `sendAgain` |
 | "Decided here" only when the hub's answer holds this device's own signature | `DecisionPhase` |
 | Boxes, devices, tiers and hub addresses come from the owner's roster; the hub adds counts and times | `RosterProviding` |
 | Keys go when the owner says so or signed a roster without this device. A hub's `device_revoked` only stops the app and asks: `Connection.saysDeviceWasRemoved`, `forgetPairing` | `SessionProviding` |
 
+- **Allowing a part** (contract 1.11): with `RequestModel.partial` each position of `tickable` has a tick, and one without it is refused; without `partial` every tick is needed. `DecisionProviding.answer` says what is allowed, refused and counted ("Allow 1 of 2"), and with `worksAsApp` that the work will appear under the App's name. **Show `answer.refused` and hand the same back** in `ApprovalOptions(refused:)`; a difference approves nothing. `partial.included` come along and have no tick. `DecisionReceipt.allowed` and `.refused` are read from what was signed.
+- **Face ID for five minutes** (iPhone): `SessionProviding.presence` says whether the next yes asks (`willAsk`), until when it does not (`rememberedUntil`), and ends it (`forget`). `PresenceMemory` keeps the evaluated `LAContext`, so the key stops signing when it goes. It is off until the app passes a `lockWatch` (`PhoneLock` in `ApproverIOS`). Do that together with screens that ask for more than a tap while `willAsk` is false. A Mac never remembers.
+- **When a grant was approved**: `GrantModel.decidedAt`, `nil` from an older box; `refused` is what was left out.
 - **A running job asks for more** (contract 1.9): `RequestModel.scopes` says what the owner may pick, `nil` when there is nothing to pick. Show `DecisionProviding.scope` as picked, change it with `pick`, offer the lifetimes of `lifetimes(for:)`, and approve with `ApprovalOptions(scope: decision.scope)`; "Only this run" is picked at first, and when a request offers only "Until the job ends" nothing is (`readiness` is `noScopePicked`); options that differ from the pick approve nothing. A hub without `features.scope` would refuse a scope, so the offer is then "Only this run" alone (`isSent` false) and the decision names none, which a box takes as one run.
 - **An orchestrator decided** (`decidedBy` `orchestrator`, only for `word`, at any moment): say "Your orchestrator approved this", never that the owner did. Its reason is `orchestratorReason`, an agent's words; `note` and `detail` are then `nil`.
 - **The command** (`RequestContent.command`, `GrantModel.command`) is the agent's text, and nobody checks what runs. `AgentCommand.arguments` has one text for each argument, quoted so that `rm "a b"` never looks like `rm a b`; `text` joins them. Show it whole, never cut.

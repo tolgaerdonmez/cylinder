@@ -7,7 +7,7 @@ The protocol is not designed here. The `remote-approval` change owns it, and its
 
 - **`cylinder-approval/1`**: signed objects. A box signs a request (ed25519). A device signs a decision or a command (P-256). The owner key signs the roster: who may approve, which boxes exist, where the hub is.
 - **`cylinder-hub/1`**: the HTTP API of `cy-hub`, a separate program on the owner's Mac that listens on loopback (or a Unix socket) and is published to the tailnet by Tailscale Serve. The hub carries and lists; only a box decides whether a decision counts.
-- A device has three keys in the Secure Enclave: an auth key (no prompt; API calls, deny, commands), a decide key (Face ID or Touch ID for every signature; approve) and a kem key (unused in milestone 1).
+- A device has three keys in the Secure Enclave: an auth key (no prompt; API calls, deny, commands), a decide key (Face ID or Touch ID; approve) and a kem key (unused in milestone 1).
 - Milestone 1 has no push, no end-to-end envelope and only `kind: grant`.
 
 Facts checked on 2026-12-22 that shape the design:
@@ -105,6 +105,10 @@ The actions are in a bar at the bottom; with the three largest text sizes on the
 
 When a running job asks for more (contract 1.9, `subject.scopes`), the owner picks "Only this run", picked at first, or "Until the job ends". The pick is signed as `constraints.scope`; changing it restarts the first second. If "Until the job ends" is the only offer, nothing is picked: the wide choice is never the default. The command the job names stands with it as the agent's words, whole, each argument with visible borders; nobody checks what runs. A hub without `features.scope` gets no scope, and only one run is offered. The picker stands above the lifetime. A request somebody else decided names no pick, because nobody here knows it.
 
+### Allowing a part
+
+When the box offers it (contract 1.11, `subject.partial`), each capability has a tick and a missing one means refused. A few come along with others of their resource; they are read from the signed list, never guessed, and have no tick. The core makes the signed list from the same verified bytes and the same ticks as the screen, and the screen hands back what it shows as refused: when the two differ, nothing is signed. GitHub cannot narrow the owner's own token, so refusing some of the GitHub access moves the work under the App's name, and the screen says so first. A yes to only what the rules allow anyway is no yes.
+
 ### Harmless and dangerous
 
 Danger is read from the signed request only: `tier` is `strong`, or `prompt.severity` is `high`.
@@ -115,9 +119,9 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Header | neutral | red danger header |
 | Capabilities | plain | the `high` ones marked |
 | Default action | Approve (prominent), right | Deny (prominent), in the place where approve is otherwise |
-| Before approve | nothing | tick each capability that is not automatic; approve is disabled until then |
+| Before approve | nothing; in parts every tick is set | tick each capability that is not automatic; in parts only the automatic ones are ticked, and one more is enough |
 | Presence prompt | names title and box | the same |
-| Both | approve only on this screen, inactive for the first second, one request at a time, Face ID or Touch ID every time | |
+| Both | approve only on this screen, inactive for the first second, one request at a time. A Mac asks for Touch ID every time; on an iPhone one Face ID can count for five minutes | |
 
 ### States
 
@@ -211,6 +215,7 @@ The panel is an `NSPopover` under an `NSStatusItem`, not a `MenuBarExtra` with t
 - **The Mac app is a device with its own keys.** Alternative: ask `cy` to run its presence prompt. That path writes cylinder's state as the owner's user and stops working when the Mac becomes a separated box; the contract and the Mac separation design both choose device keys. Approve needs Touch ID for `word` as well.
 - **Key storage behind one interface with three backends, never a file.** Data protection keychain when the build has a keychain access group (a signed team build); a Keychain item that trusts only this build otherwise (ad hoc); software keys for tests and debug builds (a debug Mac build declares presence `none`, which the real `cy device pair` accepts only with `--allow-no-presence`). The backend is chosen at run time from the signature, so the same source serves all signing modes. The pinned owner key, the highest roster version and the hub address are stored in the same item as the key blobs.
 - **Presence: `biometryCurrentSet` by default.** Alternative: also allow the passcode or password. Biometry-only means a Mac with the lid closed cannot approve (the phone can), and a changed fingerprint means pairing again; in return the factor cannot be typed by a program. The passcode variant exists for a device with no biometry and is declared as such in the roster.
+- **One Face ID can count for five minutes, on an iPhone only.** The owner's wish: several requests often come together. Alternative: a key whose access control allows reuse, or a timer in the app next to a key that still signs. Neither can be ended when the phone locks. So the app keeps the one `LAContext` the Secure Enclave accepted, uses it for the next signatures, and invalidates it; after that the key itself refuses. The time runs on a clock nobody can set, and does not move with later approvals. On a Mac it is left out when compiling, and an iPhone app on a Mac is asked at run time.
 - **Danger comes only from signed fields.** Alternative: the app classifies capability strings. The owner's policy already says what is `strong`, and cylinder computes severity; an app heuristic would drift and could be gamed by a capability name.
 - **An extra step by ticking each capability that is not automatic, not by holding a button.** Holding is a motor habit and is hard with assistive input; ticking puts the eyes on the text that matters and works with VoiceOver and Switch Control unchanged. The tick sits on the capability and not on the risk line, because cylinder's sentence about the capability is what the owner agrees to, and the risk lines mostly repeat it.
 - **The core holds the ticks and binds every action to the request on screen.** Alternative: the views keep them. The core knows first when the bytes change, so it clears the ticks and refuses a tap that was meant for the old request.
@@ -227,6 +232,7 @@ The panel is an `NSPopover` under an `NSStatusItem`, not a `MenuBarExtra` with t
 
 - [The phone hears about a request late, or not at all after a force-quit] → stated in the app; the Mac app is the live notifier; the nudge hook exists; push follows when a paid team is confirmed.
 - [The Mac is asleep or off the tailnet, so the phone sees nothing] → distinct screens; the Mac app's own tailnet check; requests stay pending on the box and can still be approved there.
+- [An unlocked iPhone in someone else's hand can approve for up to five minutes after a Face ID] → accepted by the owner for his iPhone. It ends with the lock, with leaving the app for about half a minute, and with one tap; the screen says that it runs, and a yes takes a held touch.
 - [The owner ticks the lines without reading] → cannot be excluded. The step is short, different from the harmless path, and happens at most a few times a week.
 - [On an advisory box an approval is a convenience, not a guard] → labelled on the box and on each of its requests.
 - [Ad hoc Mac build: one Keychain prompt per update, and a same-user program can delete the key item] → nothing can be forged; the owner pairs again. Team mode removes both, with development signing alone.
@@ -237,7 +243,7 @@ The panel is an `NSPopover` under an `NSStatusItem`, not a `MenuBarExtra` with t
 - [The simulator runtime is not installed] → compile-only checks and package tests run without it; screenshot and UI tests need either the download or the phone.
 - [Server-sent events or long waits through Tailscale Serve may be buffered or cut] → first check of the end-to-end task; the summary long-poll is the fallback transport for live updates.
 - [XcodeGen may lag behind a new Xcode project format] → the scaffold task proves it first; the fallback is a minimal committed project with folder references.
-- [The contract changes] → it is frozen (now 1.9) and only grows; models ignore unknown fields; the vectors gate the package.
+- [The contract changes] → it is frozen (now 1.11) and only grows; models ignore unknown fields; the vectors gate the package.
 
 ## Open Questions
 

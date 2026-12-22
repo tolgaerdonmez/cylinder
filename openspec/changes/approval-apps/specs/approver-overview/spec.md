@@ -89,6 +89,13 @@ The apps SHALL show as the time of an approval only the time of the request's re
 - **WHEN** a grant was asked for at 22:11 and approved at 22:21
 - **THEN** no text says that it was approved at 22:11
 
+### Requirement: A grant shows when it was approved and what was refused
+A grant's page SHALL show the time of `decided_at`, and SHALL list the capabilities a partial approval left out as refused. When the box sends no `decided_at`, the time SHALL come from the approved request where that is known, and otherwise SHALL be left out.
+
+#### Scenario: Older box
+- **WHEN** the box of a grant sends neither field and its request is not among the earlier ones
+- **THEN** the page names no time of approval and nothing as refused
+
 ### Requirement: A grant shows why an orchestrator approved it
 Where the approved request of a grant is among the earlier ones and verifies, and an orchestrator decided it, the grant's row and page SHALL show the orchestrator's reason as an agent's words.
 
