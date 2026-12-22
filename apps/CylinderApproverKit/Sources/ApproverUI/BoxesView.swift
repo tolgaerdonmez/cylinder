@@ -59,8 +59,7 @@ struct BoxRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: box.kind == "macos" ? "laptopcomputer" : "server.rack")
-                .foregroundStyle(.secondary).frame(width: 28).padding(.top, 2).accessibilityHidden(true)
+            RowSymbol(name: box.kind == "macos" ? "laptopcomputer" : "server.rack").accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 FlexRow {
                     Text(verbatim: box.id).font(.body.weight(.medium))
@@ -73,7 +72,7 @@ struct BoxRow: View {
                             Text(verbatim: seen(now)).font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
-                    .fixedSize()
+                    .keepsItsWidth()
                 }
                 Text(verbatim: "\(Wording.boxKind(box.kind)) · \(box.pending) waiting · \(Wording.count(box.activeGrants, "active grant"))")
                     .font(.footnote).foregroundStyle(.secondary)
@@ -134,8 +133,7 @@ struct DeviceRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: device.platform == .ios ? "iphone" : "laptopcomputer")
-                .foregroundStyle(.secondary).frame(width: 28).padding(.top, 2).accessibilityHidden(true)
+            RowSymbol(name: device.platform == .ios ? "iphone" : "laptopcomputer").accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 FlexRow {
                     Text(verbatim: device.name).font(.body.weight(.medium))

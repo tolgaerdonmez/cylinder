@@ -121,6 +121,62 @@ struct FlexRow<Content: View>: View {
     }
 }
 
+/// Fades what changes, and changes it at once when less motion is wanted.
+private struct CalmChange<Value: Equatable>: ViewModifier {
+    let value: Value
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: value)
+    }
+}
+
+/// For short texts at the end of a row, which others make room for. At the largest sizes nothing is short,
+/// so there they wrap like the rest.
+private struct KeepsItsWidth: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    func body(content: Content) -> some View {
+        content.fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+    }
+}
+
+/// One line, or three when the text is very large and one line holds next to nothing.
+private struct ShortName: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    func body(content: Content) -> some View { content.lineLimit(typeSize.isAccessibilitySize ? 3 : 1) }
+}
+
+extension View {
+    /// A button that is only its words, in the accent colour on both platforms.
+    func textButtons() -> some View {
+        #if os(macOS)
+        buttonStyle(.link)
+        #else
+        buttonStyle(.borderless)
+        #endif
+    }
+
+    func calmChange(of value: some Equatable) -> some View { modifier(CalmChange(value: value)) }
+    func keepsItsWidth() -> some View { modifier(KeepsItsWidth()) }
+    func shortName() -> some View { modifier(ShortName()) }
+}
+
+/// A symbol in front of a row, on a coloured tile or without one. It grows with the text, up to a point.
+struct RowSymbol: View {
+    let name: String
+    var tone = AnyShapeStyle(.secondary)
+    var tile: AnyShapeStyle?
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    var body: some View {
+        let side = 28 * min(scale, 1.7)
+        Image(systemName: name)
+            .font(.system(size: side * (tile == nil ? 0.6 : 0.46)))
+            .foregroundStyle(tone)
+            .frame(width: side, height: side)
+            .background { if let tile { RoundedRectangle(cornerRadius: side * 0.28).fill(tile) } }
+    }
+}
+
 /// Lets chips flow into the next line instead of being cut.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 5

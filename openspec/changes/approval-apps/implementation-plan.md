@@ -210,9 +210,10 @@ apps/
                                     ActivityStore, RosterStore, SnapshotCache, NotificationPolicy, PushRegistrar,
                                     NotificationRewriter, LaunchRoute, MenuBarState, WidgetEntry, CyDeviceCommand,
                                     TailnetCheck
-    Sources/ApproverUI/             NowView, RequestScreen, RequestSections, DangerHeader, CapabilityChecklist, DecisionBar,
-                                    RequestStateView, ActivityView, GrantsView, BoxesView, PairingViews, OfflineViews,
-                                    Theme; Resources/Assets.xcassets (colours with dark and high-contrast variants)
+    Sources/ApproverUI/             PhoneView, MacViews (panel, window), RequestsView, RequestRows, RequestView, RequestPlan,
+                                    RequestSections, DecisionBar, AgentWords, Wording, AccessView, ActivityView, BoxesView,
+                                    SettingsView, PairingView, AddDeviceView, SessionGate, Connection,
+                                    Style (colours with dark and high-contrast values)
     Sources/FakeHub/                FakeHub (state machine), Scenes, FakeBox, FakeHubTransport, FakeHubServer
     Sources/fake-hub/main.swift     the loopback server as a command
     Tests/ApprovalProtocolTests/    VectorTests, VerificationTests, AgentTextTests
@@ -225,6 +226,8 @@ apps/
                                     DevicesModelTests
     Tests/ApproverUITests/          RequestScreenModelTests, RenderSmokeTests
     Tests/Vectors/provisional/      vectors made by the Swift side until the shared ones exist
+
+  Gallery/                          the screens with made-up content, a package of its own; scripts/gallery.sh
 
   ApproverMac/                      ApproverMacApp, MenuBarLabel, PanelView, MainWindow, DevicesPane, MacNotifications,
                                     Info.plist, ApproverMac.entitlements
@@ -351,15 +354,17 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Fixed order; Long capability; Observed and claimed | `ApproverUITests/RequestScreenModelTests`; Manual at the largest text size |
 | Forged request from a local program | `ApproverCoreTests/HostileHubTests` |
 | Strong request; Harmless request | `RequestScreenModelTests`, `DecisionFlowTests` |
+| Two requests waiting; A name that speaks for cylinder | `ApproverUITests/RenderSmokeTests` (what VoiceOver finds) |
+| Earlier request of a box that is gone | `ApproverCoreTests/EarlierRequestsTests`, `RenderSmokeTests.earlierRequests` |
 | Friendly words for an admin permission | `HostileHubTests`; the marking in `RequestScreenModelTests` |
 | Changed before the tap; Changed under the prompt | `DecisionFlowTests` |
 | Face ID cancelled | `ApproverCoreTests/DecisionFlowTests.testPresenceCancelled` |
-| Double tap from the list | `RequestScreenModelTests.testApproveInactiveForFirstSecond` |
+| Double tap from the list; One tick missing | `RenderSmokeTests.testApproveInactiveForFirstSecond`, `.approveIsOffUntilEveryTick` |
 | Deny with a note; Preset above the request's maximum | `DecisionFlowTests` |
 | Strong request on a word-only device | `DecisionFlowTests.testNotDecidable` |
 | Decided elsewhere; Waiting for a remote box; Expired while open; Request changed; Box refused | `DecisionFlowTests` with the fake hub's scenes |
 | Timeout after signing | `DecisionFlowTests.testRetrySendsSameBytes` |
-| Request from the Mac's own box | `RequestScreenModelTests.testAdvisoryLabel` |
+| Request from the Mac's own box | `RenderSmokeTests.testAdvisoryLabel` |
 | Approved on the Mac while open on the phone | `DecisionFlowTests.testLiveResolution` |
 
 **approver-overview**
@@ -369,6 +374,8 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Quiet day; Opened from a link; One request pending | `ApproverCoreTests/LaunchRouteTests`, `PendingStoreTests` |
 | Two hundred automatic grants; Open a rollup | `ApproverCoreTests/ActivityTests` |
 | Report note | `ApproverUITests/RenderSmokeTests.testReportNote` |
+| Quiet, and the hub does not answer | `ApproverUITests/RenderSmokeTests.theFirstScreen` |
+| The earlier requests cannot be loaded | `ApproverCoreTests/EarlierRequestsTests` |
 | Thirty-one read-only grants; Remote box not yet reached; Refused | `ApproverCoreTests/GrantsTests` |
 | Stale box | `ApproverCoreTests/RosterTests` |
 | Remove a device from the phone | `ApproverCoreTests/DevicesModelTests` |
@@ -396,7 +403,7 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 |---|---|
 | Source check; Custom glass outside the allowlist; Deployment target | `apps/scripts/check-appearance.sh` (and its self-test with a planted file) |
 | Danger header; Colour removed | `ApproverUITests/RequestScreenModelTests`, `RenderSmokeTests` |
-| Largest text size; VoiceOver order; Reduce Motion | Manual (step 12) on the iPhone and the Mac |
+| Largest text size; VoiceOver order; Reduce Motion | `RenderSmokeTests.voiceOverOrder` on the Mac; Manual (step 12) on the iPhone and the Mac |
 
 **approver-build**
 

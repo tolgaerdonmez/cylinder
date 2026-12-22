@@ -10,7 +10,7 @@ struct RequestRow: View {
 
     var body: some View {
         Button(action: open) {
-            if let content = request.content, request.failure == nil {
+            if let content = request.verifiedContent {
                 verified(content)
             } else {
                 notVerified
@@ -32,8 +32,8 @@ struct RequestRow: View {
             }
         } text: {
             FlexRow {
-                AgentName(name: content.requester.claimedJob).font(.headline).lineLimit(1)
-                Text(verbatim: request.box).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                AgentName(name: content.requester.claimedJob).font(.headline).shortName()
+                Text(verbatim: request.box).font(.subheadline).foregroundStyle(.secondary).shortName()
                     .layoutPriority(1)
                 Spacer(minLength: 4)
                 HStack(spacing: 6) {
@@ -87,7 +87,7 @@ struct RequestRow: View {
     }
 
     private var spoken: String {
-        guard let content = request.content, request.failure == nil else {
+        guard let content = request.verifiedContent else {
             return "Request that is not verified. \(Wording.failure(request.failure)) You can only deny it."
         }
         let name = content.requester.claimedJob.map { "An agent that calls itself \($0.spoken)" } ?? "An agent without a name"
@@ -109,7 +109,7 @@ struct EarlierRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 FlexRow {
                     if let content = request.content {
-                        AgentName(name: content.requester.claimedJob).font(.body.weight(.medium)).lineLimit(1)
+                        AgentName(name: content.requester.claimedJob).font(.body.weight(.medium)).shortName()
                     } else {
                         Text(verbatim: request.title).font(.body.weight(.medium))
                     }
@@ -118,7 +118,7 @@ struct EarlierRow: View {
                         Text(verbatim: Wording.moment(request.resolution.at, now: now))
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .fixedSize()
+                    .keepsItsWidth()
                 }
                 if let content = request.content {
                     Text.agent(content.explanation.what).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)

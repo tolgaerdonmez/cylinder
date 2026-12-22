@@ -202,9 +202,9 @@ The module creates the `cylinder` user (state and root material in `/var/lib/cyl
 It adds two sudo rules: the orchestrators, the worker and the listed users may run `/run/current-system/sw/bin/cy-priv` without arguments as `cylinder` and nothing else; the orchestrators may run commands as the worker.
 The worker is never an orchestrator: the module refuses to evaluate if `orchestrators` names it, and `cy-priv` refuses it orchestrator operations even if a hand-edited config lists it.
 `cy-priv` reads one JSON request from stdin, ignores the caller's working directory, decides nothing from the caller's environment but the `SUDO_UID` sudo sets (sudo's default `env_reset` replaces the rest), and checks the caller per operation: orchestrators by user, jobs by their grant's lease, the owner by the passphrase at a terminal or a request signed with the owner key.
-On such a box `cy grant`, `cy run`, `cy approve`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`), for now also `cy deny` and `cy grant wait` (`cy grant show` tells when a request was decided).
+On such a box `cy grant`, `cy run`, `cy approve`, `cy deny`, `cy approvals sync`, `cy gc`, `cy doctor`, `cy box identity`, `cy github status`, `cy policy accept`, the git credential helper and the `gh` shim go through `cy-priv`; other commands that would touch the state refuse (`priv.unsupported`).
 When an orchestrator runs `cy run --grant g_… -- <agent>`, the agent starts as the worker (`sudo -n -u cylinder-worker`) with only the workspace environment, a `PATH` with the workspace `bin/` first, and the terminal and locale variables; nothing else of the orchestrator's environment, so give the worker its own agent login in its home. Start jobs from a directory the worker can read, such as a checkout shared through a group.
-The job reaches its grant's credentials through its lease, and `cy grant`, `cy approve` and `cy grant end` of other grants are refused (`priv.role`). The worker's own `cy run` starts directly; any other user's is refused (`run.worker`).
+The job reaches its grant's credentials through its lease. Approving, denying, listing and resuming grants are refused (`priv.role`), and so is any grant the job did not ask for (`priv.lease`). A job cannot ask for more access here yet (`grant.request.unavailable`); an orchestrator asks for it. The worker's own `cy run` starts directly; any other user's is refused (`run.worker`).
 `cy doctor` says `jobs: worker-user (worker cylinder-worker)`, or `jobs: shared-user` with a warning when jobs could run as the orchestrator.
 All jobs share the one worker user, so a job can still read another grant's lease and act under it; separating jobs from each other is on the roadmap.
 
@@ -215,12 +215,47 @@ cy box add devbox --ssh devbox --file agent        # the box makes its age ident
 cy github setup --box devbox --ssh devbox          # manifest flow here; the App goes into the box's root store
 cy github login --box devbox                        # device flow here; the user token goes to the box
 cy github rotate --box devbox --key ~/Downloads/ada-devbox.*.private-key.pem   # then delete the old key on the App page
-cy box remove devbox                                # recipient out of every file, its grants ended, its App listed for deletion
+cy box remove devbox                                # recipient out of every file, off the approvals roster, its grants ended, its App listed for deletion
 ```
 
 Each of these is signed with the owner key (Touch ID on a Mac whose owner key is in the Keychain, else your passphrase), checked by the box against `ownerKey`, and accepted once within ten minutes; nothing of the App key or token is written on your machine.
 Each box grants, renews and ends on its own.
 The VM test `nix build .#checks.x86_64-linux.linux-priv` checks the module on a Linux builder.
+
+### Approve a remote box from your devices
+
+When remote approvals are on for your machine (`cy approvals init`), turn them on for a box too:
+
+```sh
+cy approvals enable-box devbox                      # the SSH host from `cy box add`, or --ssh <host>
+```
+
+It asks you to confirm twice: once to reach the box, and once to put the box's approval key on the roster (the owner-signed list of your boxes and approver devices).
+The box makes that key itself and sends only its public half.
+It takes the roster only because `ownerKey` in its root-owned config signed it, so neither the hub nor a user of the box can give it another one.
+Run the command again if the box could not be reached; what is done already is not signed again.
+Devices you pair or remove later reach the box by themselves.
+
+The box must reach the hub under one of the roster's addresses (`--hub-url` of `cy approvals init`).
+It syncs with the hub when a request is made or decided there, while someone runs `cy grant wait`, and every minute from the timer `cylinder-sync.timer`:
+
+```sh
+systemctl status cylinder-sync.timer                # does nothing until the box holds a roster
+journalctl -u cylinder-sync                         # what each sync did
+systemctl --failed                                  # lists cylinder-sync when a sync went wrong; a hub that is away is no failure
+cy approvals sync                                   # sync now (orchestrators)
+```
+
+The timer runs as `cylinder-sync`, a user that may only hand over what `cy-priv` signed and bring the answer back; `cy-priv` never calls the hub itself.
+So an approval or an ended grant takes effect within about a minute, and at once when an agent waits for it.
+A job that waits carries only its own requests, and the hub tells it nothing about anyone else's.
+
+When the hub is away, for example because your Mac sleeps, the box goes on: grants that need nobody are issued, requests stay pending on the box until their deadline, and everything is handed over at the next sync.
+You can still decide at the box with `cy approve` or `cy deny`.
+A command tries the hub for at most two seconds and then leaves it alone for five minutes, unless a request waits.
+
+`cy box remove devbox` also takes the box off the roster, so the hub and your devices stop taking its requests.
+To turn remote approvals off on a box, remove `/var/lib/cylinder/roster.json` there as root.
 
 ## Kubernetes
 

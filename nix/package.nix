@@ -38,13 +38,15 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ../Cargo.lock;
 
-  # Install `cy`, `cy-priv` and the axi plugin; test the whole workspace, in a debug build: the
+  # Install `cy`, `cy-priv`, the approval hub `cy-hub` and the axi plugin; test the whole workspace, in a debug build: the
   # privileged interface's tests need its test root, which release builds compile out.
   cargoBuildFlags = [
     "--package"
     "cylinder"
     "--package"
     "cylinder-axi"
+    "--package"
+    "cylinder-hub"
   ];
   cargoTestFlags = [ "--workspace" ];
   checkType = "debug";

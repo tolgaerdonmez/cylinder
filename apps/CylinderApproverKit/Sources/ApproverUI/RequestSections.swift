@@ -58,6 +58,7 @@ struct RequesterSection: View {
     let request: RequestModel
     let content: RequestContent
     let showsTime: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var claims: Text {
         let requester = content.requester
@@ -71,7 +72,7 @@ struct RequesterSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
-                Avatar(name: content.requester.claimedJob, isWaiting: showsTime)
+                if !typeSize.isAccessibilitySize { Avatar(name: content.requester.claimedJob, isWaiting: showsTime) }
                 FlexRow(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         AgentName(name: content.requester.claimedJob).font(.headline)
@@ -310,7 +311,7 @@ struct TermsSection: View {
                         }
                         .pickerStyle(.inline)
                     } label: {
-                        Text(lifetime == nil ? "Shorten" : "Change").font(.subheadline.weight(.medium))
+                        Text(lifetime == nil ? "Shorten" : "Change").font(.subheadline.weight(.medium)).foregroundStyle(.tint)
                     }
                     .menuStyle(.button).buttonStyle(.borderless).fixedSize()
                     .accessibilityLabel("Shorten the time")

@@ -426,3 +426,100 @@ fn removing_an_unreachable_box_still_removes_it_and_says_so() {
             .contains("could not end the live grants")
     );
 }
+
+#[test]
+fn enable_box_installs_the_roster() {
+    if !enabled() {
+        return;
+    }
+    let mac = secret_fixture::Env::new();
+    let ssh = FakeSsh::new();
+    mac.configure_top("box = \"mac\"\n", &ssh.config());
+    let setup = |owner_key| BoxSetup {
+        github_url: "http://127.0.0.1:9",
+        owner_key: Some(owner_key),
+        orchestrators: None,
+        extra: "",
+    };
+    let b = PrivBox::new("devbox", &setup(&mac.owner_key));
+    ssh.add("devbox.lan", &b);
+    let enable = ["approvals", "enable-box", "devbox", "--ssh", "devbox.lan"];
+    // Nothing is asked of the box before approvals are on here.
+    let (code, out, err) = mac.run(&enable);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("approval.off"), "{err}");
+    assert_eq!(ssh.argv(), "");
+
+    mac.owner(
+        &["approvals", "init", "--hub-url", "http://127.0.0.1:9"],
+        None,
+    );
+    let report = mac.owner(&enable, None);
+    assert_eq!(report["enforced"], true, "{report}");
+    assert_eq!(report["roster_version"], 2, "{report}");
+    assert!(report["note"].as_str().unwrap().contains("next sync"));
+    let roster = |state: &std::path::Path| std::fs::read(state.join("roster.json")).unwrap();
+    assert_eq!(roster(&b.state()), roster(&mac.project.state()));
+    let owner = priv_support::unsealed(&mac.project.state());
+    let signed: cylinder_approval::Signed = serde_json::from_slice(&roster(&b.state())).unwrap();
+    let held = cylinder_approval::accept_roster(
+        &signed,
+        &cylinder_approval::Signer::public_key(&owner),
+        None,
+    )
+    .unwrap();
+    let entry = held.box_named("devbox").unwrap();
+    assert!(entry.enforced);
+    assert_eq!(entry.key.fingerprint(), report["key_fingerprint"]);
+    assert!(!held.box_named("mac").unwrap().enforced);
+    // The private half stayed on the box.
+    let key = std::fs::read_to_string(b.state().join("approval.key")).unwrap();
+    assert!(priv_support::any_file_contains(mac.root(), key.trim()).is_none());
+
+    // Again changes nothing, also when the box lost its roster.
+    std::fs::remove_file(b.state().join("roster.json")).unwrap();
+    let report = mac.owner(&enable, None);
+    assert_eq!(report["roster_version"], 2, "{report}");
+    assert_eq!(roster(&b.state()), roster(&mac.project.state()));
+
+    // A box that trusts another owner key refuses, and stays off the roster.
+    let stranger = cylinder::fsutil::hex(
+        ed25519_dalek::SigningKey::from_bytes(&[8; 32])
+            .verifying_key()
+            .as_bytes(),
+    );
+    let nas = PrivBox::new("nas", &setup(&stranger));
+    ssh.add("nas.lan", &nas);
+    let pass = mac.root().join("passphrase");
+    let (code, out, err) = mac.run(&[
+        "approvals",
+        "enable-box",
+        "nas",
+        "--ssh",
+        "nas.lan",
+        "--passphrase-file",
+        pass.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("priv.signature"), "{err}");
+    assert!(!nas.state().join("approval.key").exists());
+    assert_eq!(roster(&b.state()), roster(&mac.project.state()));
+
+    // Removing the box takes it off the roster too.
+    mac.owner(&["box", "add", "devbox", "--ssh", "devbox.lan"], None);
+    let report = mac.owner(&["box", "remove", "devbox"], None);
+    let notes = report["notes"].to_string();
+    assert!(
+        notes.contains("off the approvals roster (version 3)"),
+        "{notes}"
+    );
+    let signed: cylinder_approval::Signed =
+        serde_json::from_slice(&roster(&mac.project.state())).unwrap();
+    let left = cylinder_approval::accept_roster(
+        &signed,
+        &cylinder_approval::Signer::public_key(&owner),
+        None,
+    )
+    .unwrap();
+    assert!(left.box_named("devbox").is_none() && left.box_named("mac").is_some());
+}

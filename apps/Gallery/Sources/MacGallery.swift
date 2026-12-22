@@ -81,13 +81,13 @@ struct Gallery {
             }
             .environment(\.approverClock, shot.clock)
             .environment(\.controlActiveState, .key)
-            .tint(.blue)
             .preferredColorScheme(isDark ? .dark : .light)
 
             let host = NSHostingController(rootView: view)
             let window = KeyLookWindow(contentViewController: host)
             window.styleMask = options.bool(forKey: "window") ? [.titled, .fullSizeContentView, .closable, .resizable] : [.borderless]
             window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            window.title = shot.navigation.place.title
             window.isReleasedWhenClosed = false
             window.setFrameOrigin(NSPoint(x: 80, y: 80))
             window.orderFrontRegardless()

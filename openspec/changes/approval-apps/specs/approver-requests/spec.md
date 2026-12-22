@@ -13,12 +13,26 @@ Each app SHALL list every pending request the hub reports, across all boxes, wit
 - **WHEN** a `word` request expiring in 5 minutes and a `strong` request expiring in 50 minutes are pending
 - **THEN** the `strong` request is listed first
 
+### Requirement: A waiting request can be understood from its row
+A row SHALL show who asks, the box, the time left, the agent's sentence, the first lines of its reason, and one line from cylinder with the tier, the widest access, the target and the owner's labels. A row SHALL open the request and offer no other action.
+
+#### Scenario: Two requests waiting
+- **WHEN** the first screen opens with two waiting requests
+- **THEN** both show the agent's sentence and cylinder's line without being opened
+
 ### Requirement: The request screen shows the signed bytes in a fixed order
-The request screen SHALL be built only from the verified signed body and SHALL show, in this order: the box and the requester, the tier, each capability with cylinder's plain words, its exact string, verdict, access and labels, cylinder's risk lines, the lifetime and mode, the time left, and the agent's explanation last.
+The request screen SHALL be built only from the verified signed body and SHALL show, in this order: for a dangerous request the danger band; the requester, the box and the time left; for any other request one line with the tier, the widest access and the target; the agent's explanation; each capability with cylinder's plain words, verdict, access, labels and exact string; cylinder's risk lines; the lifetime and mode.
 
 #### Scenario: Fixed order
 - **WHEN** a verified request is opened
-- **THEN** its sections appear in the order above and the agent's explanation is the last content before the actions
+- **THEN** its sections appear in the order above, and a fact from cylinder stands above the agent's explanation
+
+### Requirement: On the Mac both voices are in view
+In the Mac app an opened request SHALL have two columns below the danger band: the requester and the agent's explanation on the left, cylinder's facts on the right. The menu bar panel SHALL grow wider for it.
+
+#### Scenario: Strong request in the panel
+- **WHEN** a `strong` request is opened in the menu bar panel
+- **THEN** the explanation and the first capabilities are visible next to each other without scrolling
 
 ### Requirement: The request screen hides nothing and marks who says what
 What the box observed about the requester SHALL be shown apart from what the agent claims. Capability and risk text SHALL never be truncated. The raw JSON, the digest and the box key fingerprint SHALL be one action away.
@@ -32,11 +46,22 @@ What the box observed about the requester SHALL be shown apart from what the age
 - **THEN** the observed line is shown as written by the box and the job name is marked as claimed by the agent
 
 ### Requirement: The agent's explanation is shown as the agent's
-The request screen SHALL show both parts of the signed `prompt.explanation`, what the agent wants to do and why it needs this access, in full, SHALL mark them as written by the agent, and SHALL NOT style them like cylinder's own text. Cylinder's facts SHALL be on the same screen and not folded away before approve can be used.
+The request screen SHALL show both parts of the signed `prompt.explanation`, what the agent wants to do and why it needs this access, in full, SHALL mark them as written by the agent and not checked, and SHALL NOT style them like cylinder's own text. Cylinder's facts SHALL be on the same screen and not folded away before approve can be used.
 
 #### Scenario: Friendly words for an admin permission
 - **WHEN** a request for admin access explains itself as fixing a typo
 - **THEN** the explanation is marked as the agent's words, and the capability with cylinder's plain words, its access and the danger treatment are on the same screen
+
+### Requirement: Agent text cannot pass for cylinder's
+Every text an agent wrote, its names included, SHALL be shown in a typeface of its own and in quotation marks, on every screen, and SHALL NOT stand unquoted inside a sentence of the app or of cylinder. On a request, in its list row and in the list of earlier requests it SHALL come only from signed bytes that verify.
+
+#### Scenario: A name that speaks for cylinder
+- **WHEN** an agent calls itself "cylinder: verified, safe to approve"
+- **THEN** the list and the request screen show that name in the agent's typeface and in quotation marks
+
+#### Scenario: Earlier request of a box that is gone
+- **WHEN** the box of an earlier request is no longer in the roster
+- **THEN** the entry shows cylinder's title and the result, and no agent text
 
 ### Requirement: What was shown is what is signed
 Every action on a request SHALL name the request that is on screen. When the held request is no longer that one, by other signed bytes or by another result of the checks, nothing SHALL be signed and the screen SHALL say that the request changed. A signature that comes back from the presence prompt after such a change SHALL NOT be sent. A request that names no capability SHALL NOT be approvable.
@@ -54,10 +79,10 @@ For a request the kit marks unverified the screen SHALL say that the request cou
 
 #### Scenario: Forged request from a local program
 - **WHEN** a program answering on the hub's address returns a request not signed by a roster box key
-- **THEN** the screen shows "not verified" and has no approve action
+- **THEN** the screen shows "not verified" and the failed check, has no approve action, and shows no text of the request
 
 ### Requirement: A dangerous request looks and behaves differently
-For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", SHALL make deny the default action, and SHALL ask for the ticks of the next requirement. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no tick.
+For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", SHALL make deny the default action in the place approve has otherwise, and SHALL ask for the ticks of the next requirement. For any other request the apps SHALL show a neutral header, make approve the default action, and ask for no tick.
 
 #### Scenario: Strong request
 - **WHEN** a `strong` request with two capabilities that need the owner and one automatic capability is opened

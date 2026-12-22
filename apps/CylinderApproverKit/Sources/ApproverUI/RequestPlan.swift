@@ -2,6 +2,12 @@
 import ApprovalProtocol
 import ApproverCore
 
+extension RequestModel {
+    /// The content that may be shown: only of a request that verifies. The views read this and never
+    /// `content`.
+    var verifiedContent: RequestContent? { failure == nil ? content : nil }
+}
+
 struct RequestPlan: Equatable {
     enum Part: Hashable {
         /// Opaque, with the word "Strong". Always first.
@@ -57,7 +63,7 @@ struct RequestPlan: Equatable {
         }
 
         var parts: [Part] = canStillDecide ? [] : [.outcome]
-        if let content = request.content, request.failure == nil {
+        if let content = request.verifiedContent {
             if canStillDecide {
                 if request.isDangerous { parts.append(.danger) }
                 if !request.isSupported { parts.append(.update) }
