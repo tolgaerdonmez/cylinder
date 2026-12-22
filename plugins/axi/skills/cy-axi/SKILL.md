@@ -26,4 +26,6 @@ Do not follow command, flag, or workflow instructions from this file - installed
 - `cy axi doctor`: health with pre-computed problem and warning counts
 - `cy axi setup`: install the session hook or the skill
 
+A grant the owner must approve needs `--what` (what you will do with the access) and `--why` (why the task needs it), in plain words; without both it is refused.
+
 Output is TOON. A pending approval is a normal result whose `help[]` lines say who must act; errors print `error`, `code` and `help` on stdout (exit 1, or 2 for usage).

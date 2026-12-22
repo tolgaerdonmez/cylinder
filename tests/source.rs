@@ -100,6 +100,11 @@ fn cleanup_paths_have_no_timer_or_polling() {
             std::fs::read_to_string(root().join(file)).unwrap(),
         ));
     }
+    // `cy grant wait` waits for a person's answer, which is not cleanup.
+    let wait = root().join("src/grant/wait.rs").display().to_string();
+    let all = files.len();
+    files.retain(|(path, _)| *path != wait);
+    assert_eq!(files.len(), all - 1, "exactly one file is exempt");
     for (path, text) in files {
         for pattern in [
             "sleep(",

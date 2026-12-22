@@ -209,6 +209,8 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
             harness,
             max_ttl,
             mode,
+            what,
+            why,
         } => {
             orchestrator(app, caller, name)?;
             crate::cli::maintain(app).await?;
@@ -220,6 +222,8 @@ async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
                 max_ttl,
                 mode,
                 requester: Some((Requester::Orchestrator, None)),
+                what,
+                why,
             };
             grant::request(app, new).await.map(Reply::Report)
         }
