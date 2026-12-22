@@ -92,11 +92,12 @@ async fn init(app: &App, key: &LocalOwner<'_>, options: &InitOptions) -> CyResul
         None => None,
     };
     let mut text = format!(
-        "remote approvals are on: roster version {}, hub {}\nowner key: {}\nnext: start the hub, \
-         then pair a device with `cy device pair`",
+        "remote approvals are on: roster version {}, hub {}\nowner key: {}\nnext: start the hub \
+         with `cy-hub serve --owner-key {}`, then pair a device with `cy device pair`",
         roster.version,
         roster.hub.urls.join(", "),
         group_fingerprint(&roster.owner_key.fingerprint()),
+        roster.owner_key,
     );
     if let Some(note) = &note {
         let _ = write!(text, "\nnote: {note}");
@@ -194,6 +195,7 @@ pub async fn status(app: &App) -> CyResult<Report> {
         .iter()
         .find(|b| b.key == public)
         .map_or_else(|| app.is_privileged(), |b| b.enforced);
+    let undelivered = sync::undelivered(app)?;
     let json = json!({
         "enabled": true,
         "box": me.name,
@@ -205,6 +207,7 @@ pub async fn status(app: &App) -> CyResult<Report> {
         "hub": hubs,
         "reachable_by_others": reachable,
         "enforced": enforced,
+        "undelivered": undelivered,
     });
     let mut text = format!(
         "box: {} (key {})\nroster: version {}, owner key {}\n",
@@ -232,6 +235,9 @@ pub async fn status(app: &App) -> CyResult<Report> {
         let _ = writeln!(text, "box {}: {kind}, {worth}", b.name);
     }
     text.push_str(&crate::device_cli::list_text(roster));
+    for request in &undelivered {
+        let _ = write!(text, "\nthe hub did not take request {request}");
+    }
     if !enforced {
         text.push_str(
             "\napprovals on this box are advisory: agents here run as the same user as cylinder",
@@ -296,6 +302,9 @@ fn report(total: &SyncReport) -> CyResult<Report> {
         Some(e) => format!("{text}\n{e}"),
         None => text,
     };
+    let text = total.undelivered.iter().fold(text, |text, request| {
+        format!("{text}\nthe hub did not take request {request}")
+    });
     Ok(Report::with(
         if total.reached {
             Outcome::Ok

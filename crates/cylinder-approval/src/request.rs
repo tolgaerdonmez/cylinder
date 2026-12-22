@@ -254,6 +254,7 @@ pub struct Request {
 
 impl Body for Request {
     const DOMAIN: Domain = Domain::Request;
+    const PLAIN_TEXT: bool = true;
 
     fn known(raw: &Value) -> Result<(), Refusal> {
         match raw.get("kind") {
@@ -265,23 +266,16 @@ impl Body for Request {
     }
 
     fn validate(&self) -> Result<(), Refusal> {
-        let plain = |text: &str| !is_blank(text) && is_plain_line(text);
         self.prompt.explanation.validate()?;
         if !is_id("ar_", &self.id) {
             Err(Refusal::malformed("`id` is not a request id"))
-        } else if self.box_name.is_empty() || !is_plain_line(&self.box_name) {
-            Err(Refusal::malformed("`box` is empty or not one line"))
-        } else if ![&self.requester.job, &self.requester.harness]
-            .into_iter()
-            .flatten()
-            .all(|text| is_plain_line(text))
+        } else if self.box_name.is_empty() {
+            Err(Refusal::malformed("`box` is empty"))
+        } else if is_blank(&self.title)
+            || self.prompt.capabilities.iter().any(|c| is_blank(&c.text))
         {
             Err(Refusal::malformed(
-                "`job` or `harness` is not one plain line",
-            ))
-        } else if !plain(&self.title) || !self.prompt.capabilities.iter().all(|c| plain(&c.text)) {
-            Err(Refusal::malformed(
-                "`title` or a capability's `text` is blank or not one line",
+                "`title` or a capability's `text` is blank",
             ))
         } else if !is_hex(&self.nonce, 32) {
             Err(Refusal::malformed("`nonce` is not 32 hex characters"))

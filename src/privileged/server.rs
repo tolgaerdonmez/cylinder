@@ -744,28 +744,15 @@ async fn rotate_key(app: &App, box_name: &str, rotate: RotateKey) -> CyResult<Re
     crate::rootstore::check_key(&rotate.key_pem)?;
     let cfg = app.github_config()?;
     let api = crate::github::api::Api::new(&cfg.api_url, &cfg.web_url);
-    let now_secs = app.clock.now_ms().div_euclid(1000);
-    let jwt = crate::rootstore::sign_jwt(&rotate.key_pem, &current.client_id, now_secs)?;
-    let resp = api
-        .rest(
-            reqwest::Method::GET,
-            "/app",
-            &crate::github::api::Auth::Bearer(&jwt),
-            None,
-        )
-        .await?;
-    if !resp.ok() || resp.body["id"].as_u64() != Some(current.app_id) {
-        return Err(CyError::new(
-            "github.rotate",
-            format!(
-                "GitHub does not accept the new key for App `{}` ({} {}); the stored key is unchanged",
-                current.slug,
-                resp.status.as_u16(),
-                resp.message()
-            ),
-        )
-        .hint("generate a new private key on the App's page and pass that file"));
-    }
+    crate::github::oauth::key_accepted(
+        &api,
+        &current.client_id,
+        current.app_id,
+        &current.slug,
+        &rotate.key_pem,
+        app.clock.now_ms().div_euclid(1000),
+    )
+    .await?;
     let previous = store.replace_key(box_name, rotate.key_pem, app.clock.now_ms())?;
     audit(
         app,

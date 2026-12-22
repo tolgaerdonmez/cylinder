@@ -77,6 +77,9 @@ pub struct Resolution {
     pub note: Option<String>,
     /// The last decision the box refused.
     pub refusal: Option<RefusalReport>,
+    /// The signed decision, when the owner key made it. The hub has a device's decision already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<Signed>,
 }
 
 /// One audit record, as the box stores it.
@@ -175,6 +178,8 @@ pub struct SyncBody {
 
 impl Body for SyncBody {
     const DOMAIN: Domain = Domain::BoxSync;
+    // Audit data may hold any text; requests are checked when they are opened.
+    const PLAIN_TEXT: bool = false;
 
     fn validate(&self) -> Result<(), Refusal> {
         if !is_hex(&self.nonce, 32) {
@@ -213,12 +218,29 @@ pub struct DecisionDelivery {
     pub signed: Signed,
 }
 
+/// A request the hub did not take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedRequest {
+    /// The id the request gives itself, or `None` when it cannot be read.
+    pub request: Option<String>,
+    /// An error code of contract 5.2, such as `rate_limited` or `invalid`.
+    pub code: String,
+    /// For people.
+    pub message: String,
+    /// When to try again; `None` when the same request will be refused again.
+    #[serde(default)]
+    pub retry_after_ms: Option<i64>,
+}
+
 /// The hub's answer. It is not signed: the box checks each signed object in it, the roster
 /// first, then decisions, then commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncAnswer {
     /// What need not be sent again.
     pub acked: Acked,
+    /// Requests the hub did not take.
+    #[serde(default)]
+    pub refused: Vec<RefusedRequest>,
     /// A newer roster, if there is one.
     pub roster: Option<Signed>,
     /// Decisions.
@@ -276,6 +298,18 @@ mod tests {
             seconds: MAX_WAIT_SECONDS + 1,
         });
         assert_eq!(Signed::seal(&longer, &key).unwrap_err().code(), "malformed");
+    }
+
+    #[test]
+    fn the_later_fields_may_be_left_out() {
+        let text = r#"{"request":"ar_1","state":"approved","decided_by":"owner-key","device":null,"at":1,"note":null,"refusal":null}"#;
+        let read: Resolution = serde_json::from_str(text).unwrap();
+        assert_eq!(read.signed, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), text);
+
+        let text = r#"{"acked":{"audit_seq":0,"requests":[],"resolutions":[],"commands":[]},"roster":null,"decisions":[],"commands":[],"time":1}"#;
+        let read: SyncAnswer = serde_json::from_str(text).unwrap();
+        assert_eq!(read.refused, []);
     }
 
     #[test]

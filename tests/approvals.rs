@@ -10,7 +10,7 @@ use cylinder::clock::{HOUR, MINUTE};
 use cylinder::grant::{self, DecidedBy, NewGrant, State, approve};
 use cylinder::kernel::{FactorRecord, Requester};
 use cylinder_approval::soft::ed25519_from_seed;
-use cylinder_approval::sync::{Acked, CommandState, ResolutionState};
+use cylinder_approval::sync::{Acked, CommandState, RefusedRequest, ResolutionState};
 use cylinder_approval::{Presence, Signed, Tier, Verb};
 use serde_json::json;
 
@@ -485,6 +485,11 @@ async fn the_owner_key_decides_through_the_same_check() {
     let key = cylinder_approval::Signer::public_key(&w.owner.key).to_string();
     let audit = &w.audited("grant.approved")[0]["data"];
     assert_eq!(audit["decision"]["key"], key.as_str());
+    // The hub never saw this decision, so it goes along with the result.
+    w.sync().await;
+    let told = &w.hub.last().resolutions[0];
+    assert_eq!(told.state, ResolutionState::Approved);
+    assert_eq!(told.signed.as_ref().unwrap().key, key);
     // Another key is a stranger's.
     let (g, request) = w.strong().await;
     let stranger = ed25519_from_seed(&[9; 32]);
@@ -765,6 +770,50 @@ async fn a_hub_that_is_away_is_left_alone_for_five_minutes() {
 }
 
 #[tokio::test]
+async fn a_request_the_hub_refuses_is_kept_and_shown() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let refuse = |code: &str, retry_after_ms| {
+        w.hub.with(|s| {
+            s.ack = Some(Acked::default());
+            s.refused = vec![RefusedRequest {
+                request: Some(request.id.clone()),
+                code: code.to_owned(),
+                message: "no".to_owned(),
+                retry_after_ms,
+            }];
+        });
+    };
+    let offered = || w.hub.last().requests.len();
+    // Full for now: left alone until then, and nothing to alarm the owner with.
+    refuse("rate_limited", Some(60_000));
+    assert_eq!(w.sync().await.undelivered.len(), 1);
+    assert_eq!(offered(), 1);
+    w.sync().await;
+    assert_eq!(offered(), 0);
+    assert_eq!(w.audited("approval.refused").len(), 0);
+    w.advance(2 * MINUTE);
+    // Final: audited once, shown, not offered again.
+    refuse("invalid", None);
+    w.sync().await;
+    assert_eq!(offered(), 1);
+    w.advance(MINUTE);
+    w.sync().await;
+    assert_eq!(offered(), 0);
+    let refused = w.audited("approval.refused");
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0]["data"]["kind"], "request");
+    assert_eq!(refused[0]["data"]["reason"], "invalid");
+    assert_eq!(refused[0]["data"]["grant"], g.as_str());
+    let shown = approval::sync::undelivered(&w.app).unwrap();
+    assert_eq!(shown, [format!("{}: no (invalid)", request.id)]);
+    // The owner can still decide it here.
+    approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None).unwrap();
+    assert_eq!(w.grant(&g).state, State::Approved);
+    assert_eq!(approval::sync::undelivered(&w.app).unwrap(), [""; 0]);
+}
+
+#[tokio::test]
 async fn a_job_gets_only_its_own_requests() {
     let w = World::new();
     let parent = issued(&w, strong()).await;
@@ -789,6 +838,117 @@ async fn a_job_gets_only_its_own_requests() {
     assert_eq!(body.commands, []);
     let e = sync_out(&w.app, &scope, Some((&other.id, 5))).unwrap_err();
     assert_eq!(e.code, "approval.scope");
+}
+
+/// `cy approve` and `cy deny` with the owner key in a Keychain root: a throwaway keychain file that
+/// only this test program may read, and a fixed answer instead of Touch ID.
+#[cfg(target_os = "macos")]
+mod keychain {
+    use std::process::Command;
+    use std::sync::Arc;
+
+    use cylinder::presence::{Fixed, PresenceError};
+
+    use super::*;
+
+    struct Keychain(String);
+
+    impl Keychain {
+        fn new(dir: &std::path::Path) -> Self {
+            let path = dir.join("cylinder-test.keychain-db");
+            let path = path.to_str().unwrap().to_owned();
+            for args in [
+                vec!["create-keychain", "-p", "test-only", &path],
+                vec!["set-keychain-settings", &path],
+                vec!["unlock-keychain", "-p", "test-only", &path],
+            ] {
+                assert!(security(&args).0, "{args:?}");
+            }
+            Self(path)
+        }
+    }
+
+    impl Drop for Keychain {
+        fn drop(&mut self) {
+            security(&["delete-keychain", &self.0]);
+        }
+    }
+
+    fn security(args: &[&str]) -> (bool, String) {
+        let out = Command::new("/usr/bin/security")
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.success(), text)
+    }
+
+    #[tokio::test]
+    async fn cy_approve_signs_with_the_owner_key() {
+        if std::env::var_os("CYLINDER_SKIP_MACOS_SECURITY_TESTS").is_some() {
+            return;
+        }
+        let mut w = World::plain();
+        let keychain = Keychain::new(&std::fs::canonicalize(w.env.dir.path()).unwrap());
+        cylinder::secrets::root::init(&w.env.state, Some(keychain.0.clone().into())).unwrap();
+        let yes = Arc::new(Fixed::confirm());
+        w.app = w.env.app_with(w.clock.clone()).with_presence(yes.clone());
+        let options = approval::owner::InitOptions {
+            hub_urls: vec!["https://mac.example.ts.net".to_owned()],
+            local_url: None,
+        };
+        let owner = approval::owner::LocalOwner::new(&w.app, None);
+        let roster = approval::owner::init(&w.app, &owner, &options).unwrap();
+        assert_eq!(yes.asked().len(), 1);
+
+        // Both tiers, without a quote.
+        for new in [strong(), word()] {
+            let (g, id) = w.ask(new).await;
+            let asked = yes.asked().len();
+            let report = approve::approve_strong(&w.app, &g).unwrap();
+            assert_eq!(report.json["state"], "approved");
+            assert_eq!(yes.asked().len(), asked + 1);
+            assert!(yes.asked()[asked].starts_with(&format!("approve grant {g}: ")));
+            let grant = w.grant(&g);
+            assert_eq!(grant.factor.as_deref(), Some("owner-key"));
+            assert_eq!(
+                w.closed(&id.unwrap()),
+                ("approved".into(), Some("owner-key".into()))
+            );
+            let audit = w.audited("grant.approved").pop().unwrap();
+            assert_eq!(
+                audit["data"]["decision"]["key"],
+                roster.owner_key.to_string().as_str()
+            );
+        }
+        let (g, _) = w.ask(strong()).await;
+        approve::deny_here(&w.app, &g, Some("not today")).unwrap();
+        let grant = w.grant(&g);
+        assert_eq!(grant.state, State::Denied);
+        assert_eq!(grant.decided_by.as_deref(), Some("owner-key"));
+        assert_eq!(grant.note.as_deref(), Some("not today"));
+
+        // A declined prompt changes nothing; where none can be shown it stays pending.
+        let (g, _) = w.ask(strong()).await;
+        for (answer, code) in [
+            (
+                PresenceError::Declined("no".to_owned()),
+                Some("approval.not_confirmed"),
+            ),
+            (PresenceError::Unavailable("no GUI".to_owned()), None),
+        ] {
+            let app = w
+                .env
+                .app_with(w.clock.clone())
+                .with_presence(Arc::new(Fixed::new(Err(answer))));
+            match (approve::approve_strong(&app, &g), code) {
+                (Err(e), Some(code)) => assert_eq!(e.code, code),
+                (Ok(report), None) => assert_eq!(report.json["reason"], "no presence prompt"),
+                (other, _) => panic!("{other:?}"),
+            }
+            assert_eq!(w.grant(&g).state, State::Pending);
+        }
+    }
 }
 
 impl World {

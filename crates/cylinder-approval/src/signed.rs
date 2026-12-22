@@ -72,6 +72,9 @@ pub fn digest(body: &[u8]) -> String {
 pub trait Body: Serialize + DeserializeOwned {
     /// The domain of its signature.
     const DOMAIN: Domain;
+    /// Whether every string and field name in the body, unknown ones included, must be free of
+    /// control, line-separator and direction characters. A person reads such a body.
+    const PLAIN_TEXT: bool;
 
     /// Refuses a kind this version does not know, before the fields are read.
     ///
@@ -93,7 +96,7 @@ pub trait Body: Serialize + DeserializeOwned {
     /// # Errors
     /// [`Refusal::Malformed`] or [`Refusal::Unsupported`], or what [`Self::validate`] returns.
     fn parse(bytes: &[u8]) -> Result<Self, Refusal> {
-        let body: Self = strict::from_slice(bytes, Self::known)?;
+        let body: Self = strict::from_slice(bytes, Self::PLAIN_TEXT, Self::known)?;
         body.validate()?;
         Ok(body)
     }

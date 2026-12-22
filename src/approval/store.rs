@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     decided_at INTEGER,
     note TEXT,
     sent INTEGER NOT NULL DEFAULT 0,
-    resolution_sent INTEGER NOT NULL DEFAULT 1
+    resolution_sent INTEGER NOT NULL DEFAULT 1,
+    hub_refusal TEXT,
+    retry_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS approval_commands (
     id TEXT PRIMARY KEY,
@@ -578,6 +580,11 @@ pub(super) fn resolution(conn: &Connection, row: &Stored) -> rusqlite::Result<Op
         at,
         note: row.note.clone(),
         refusal,
+        // A device's decision came from the hub; one the owner key signed here did not.
+        signed: row
+            .decision
+            .clone()
+            .filter(|_| row.decided_by.as_deref() == Some("owner-key")),
     }))
 }
 

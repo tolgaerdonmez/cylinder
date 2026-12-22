@@ -194,12 +194,22 @@ pub struct Request {
     pub secret_env: BTreeMap<String, String>,
 }
 
-impl Request {
-    /// The owners of the requested repositories and GitHub capabilities.
+/// What GitHub calls under a grant may target: its repositories and the accounts its
+/// capabilities name.
+#[derive(Debug, Clone, Copy)]
+pub struct Targets<'a> {
+    /// Canonical capabilities.
+    pub capabilities: &'a [String],
+    /// `owner/name` repositories.
+    pub repos: &'a [String],
+}
+
+impl Targets<'_> {
+    /// The owners of the repositories and GitHub capabilities.
     #[must_use]
     pub fn owners(&self) -> BTreeSet<String> {
         let mut owners = BTreeSet::new();
-        let capabilities = self.parsed();
+        let capabilities = parse_capabilities(self.capabilities);
         let candidates = self
             .repos
             .iter()
@@ -226,14 +236,41 @@ impl Request {
     pub fn covers(&self, repo: &str) -> bool {
         self.repos.iter().any(|r| r.eq_ignore_ascii_case(repo))
     }
+}
+
+fn parse_capabilities(capabilities: &[String]) -> Vec<Capability> {
+    capabilities
+        .iter()
+        .filter_map(|c| Capability::parse(c).ok())
+        .collect()
+}
+
+impl Request {
+    /// What GitHub calls under this request may target.
+    #[must_use]
+    pub fn targets(&self) -> Targets<'_> {
+        Targets {
+            capabilities: &self.capabilities,
+            repos: &self.repos,
+        }
+    }
+
+    /// See [`Targets::owners`].
+    #[must_use]
+    pub fn owners(&self) -> BTreeSet<String> {
+        self.targets().owners()
+    }
+
+    /// See [`Targets::covers`].
+    #[must_use]
+    pub fn covers(&self, repo: &str) -> bool {
+        self.targets().covers(repo)
+    }
 
     /// The parsed capabilities.
     #[must_use]
     pub fn parsed(&self) -> Vec<Capability> {
-        self.capabilities
-            .iter()
-            .filter_map(|c| Capability::parse(c).ok())
-            .collect()
+        parse_capabilities(&self.capabilities)
     }
 }
 

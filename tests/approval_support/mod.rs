@@ -17,7 +17,7 @@ use cylinder_approval::pairing::{
     BoxPairingAnswer, Claim, NewDevice, Offer, PairingAction, PairingState, RejectReason,
 };
 use cylinder_approval::soft::{P256Key, ed25519_from_seed};
-use cylinder_approval::sync::{Acked, DecisionDelivery, SyncAnswer, SyncBody};
+use cylinder_approval::sync::{Acked, DecisionDelivery, RefusedRequest, SyncAnswer, SyncBody};
 use cylinder_approval::{
     Command, CommandKind, Constraints, Decision, Device, JsonText, Platform, Presence, PublicKey,
     Request, Roster, Signed, Signer as _, Tier, Verb, Verified, accept_roster, check_box_pairing,
@@ -180,6 +180,8 @@ pub struct State {
     pub offer_roster: Option<Signed>,
     /// Overrides what is acknowledged.
     pub ack: Option<Acked>,
+    /// Requests that are not taken.
+    pub refused: Vec<RefusedRequest>,
     pub pairing: Option<(PairingState, Option<String>)>,
     pub rejected: Option<RejectReason>,
     /// Makes the claim when the box polls.
@@ -295,6 +297,7 @@ impl MemoryHub {
         let newer = (roster.version > body.roster_version).then(|| roster.signed().clone());
         let answer = SyncAnswer {
             acked,
+            refused: s.refused.clone(),
             roster: s.offer_roster.clone().or(newer),
             decisions: s.decisions.clone(),
             commands: s.commands.clone(),
