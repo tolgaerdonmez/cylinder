@@ -676,6 +676,7 @@ mod tests {
             audit: Audit::default(),
             commands: vec![],
             wait: None,
+            scope: None,
         };
         let check = |body: &SyncBody, key: &dyn Signer, now| {
             let signed = Signed::seal(body, key).unwrap();

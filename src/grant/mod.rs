@@ -454,8 +454,9 @@ pub fn list(journal: &Journal) -> CyResult<Vec<Grant>> {
         .collect()
 }
 
-/// Audits a decision about a grant that was not issued yet, inside the transaction that made it:
-/// every way out of `pending` and `approved` passes here.
+/// Audits a decision about a grant that was not issued yet, inside the transaction that made it,
+/// and closes its approval request: every way out of `pending` and `approved` passes here. The
+/// grant's row is already changed.
 fn audit_decision(
     tx: &Tx<'_>,
     action: &str,
@@ -464,6 +465,13 @@ fn audit_decision(
     mut data: Value,
 ) -> cylinder_core::Result<()> {
     data["decided_by"] = json!(by);
+    let state = match action {
+        "grant.approved" => "approved",
+        "grant.denied" => "denied",
+        "grant.expired" => "expired",
+        _ => "withdrawn",
+    };
+    crate::approval::on_resolution(tx, id, state, by, &data)?;
     tx.audit(&Cause::new(KERNEL), action, id, &data)
 }
 
@@ -563,6 +571,12 @@ fn decide_pending(
         decide(tx, &grant, now)
     })??;
     get(&journal, id)
+}
+
+/// A command error that must undo the transaction it happened in.
+#[allow(clippy::needless_pass_by_value)] // used as `map_err(rolled_back)`
+fn rolled_back(e: CyError) -> cylinder_core::Error {
+    cylinder_core::Error::Journal(e.message)
 }
 
 fn not_pending(grant: &Grant) -> CyError {
@@ -1156,6 +1170,17 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         .transpose()
         .map_err(CyError::internal)?;
     let decided_by = (!pending).then_some(DecidedBy::Policy);
+    let approvals = if pending {
+        crate::approval::usable(app)
+    } else {
+        None
+    };
+    if approvals.is_some()
+        && let Err(e) = crate::approval::request::check_capabilities(&request.capabilities)
+    {
+        host.stop().await;
+        return Err(e);
+    }
     let text = serde_json::to_string(&request).map_err(CyError::internal)?;
     journal.store().write(|tx| {
         tx.conn().execute(
@@ -1188,11 +1213,20 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             State::Pending => "grant.pending",
             _ => "grant.approved",
         };
+        let request = if let Some(me) = &approvals {
+            let grant = load(tx.conn(), &id)?.map_err(rolled_back)?;
+            stored_prompt(&grant)
+                .map(|p| crate::approval::on_pending(tx, me, &grant, &p, observed(app, None)))
+                .transpose()?
+        } else {
+            None
+        };
         tx.audit(
             &Cause::new(KERNEL),
             action,
             &id,
             &json!({
+                "request": request,
                 "subject": new.subject,
                 "profile": new.profile,
                 "requester": requester,
@@ -1508,6 +1542,34 @@ pub fn record_pushes(journal: &Journal, grant: &Grant, input: &str, now: i64) ->
     Ok(n)
 }
 
+/// Why a grant is ended, and by whom when that is not its requester.
+#[derive(Debug, Clone)]
+pub struct Ending<'a> {
+    /// The reason, for the audit record.
+    pub reason: &'a str,
+    /// Who ends it.
+    pub by: DecidedBy,
+    /// The approver device, for a device's command.
+    pub device: Option<&'a str>,
+    /// More fields for the audit record (an object), such as the signed command.
+    pub audit: Value,
+}
+
+impl Ending<'_> {
+    /// `data` with the reason and, unless the requester ends its own grant, who did.
+    fn audit(&self, mut data: Value) -> Value {
+        data["reason"] = json!(self.reason);
+        if self.by != DecidedBy::Requester {
+            data["decided_by"] = json!(self.by);
+            data["device"] = json!(self.device);
+        }
+        if let (Some(data), Some(more)) = (data.as_object_mut(), self.audit.as_object()) {
+            data.extend(more.clone());
+        }
+        data
+    }
+}
+
 /// Ends a grant: disposes its fiber (revoke, wipe) and records the pushed SHAs in audit.
 /// Ending a grant that is already over succeeds without doing anything.
 ///
@@ -1515,6 +1577,21 @@ pub fn record_pushes(journal: &Journal, grant: &Grant, input: &str, now: i64) ->
 ///
 /// `grant.not_found`, or a disposal that could not finish (it is retried by `cy gc`).
 pub async fn end(app: &App, host: &Host, id: &str, reason: &str) -> CyResult<Report> {
+    let ending = Ending {
+        reason,
+        by: DecidedBy::Requester,
+        device: None,
+        audit: Value::Null,
+    };
+    end_with(app, host, id, &ending).await
+}
+
+/// [`end`] for someone else than the requester, with what backs it.
+///
+/// # Errors
+///
+/// As [`end`].
+pub async fn end_with(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyResult<Report> {
     let journal = host.journal()?;
     let grant = get(&journal, id)?;
     let cause = Cause::new(KERNEL);
@@ -1529,9 +1606,10 @@ pub async fn end(app: &App, host: &Host, id: &str, reason: &str) -> CyResult<Rep
             let withdrawn = journal.store().write(|tx| {
                 let n = tx.conn().execute(
                     "UPDATE grants SET state = 'ended', ended_at = ?1,
-                                       decided_by = COALESCE(decided_by, 'requester')
+                                       decided_by = COALESCE(decided_by, ?3),
+                                       device = COALESCE(device, ?4)
                      WHERE id = ?2 AND state IN ('pending', 'approved')",
-                    params![app.clock.now_ms(), id],
+                    params![app.clock.now_ms(), id, ending.by.as_str(), ending.device],
                 )?;
                 if n == 0 {
                     return Ok(false);
@@ -1540,8 +1618,8 @@ pub async fn end(app: &App, host: &Host, id: &str, reason: &str) -> CyResult<Rep
                     tx,
                     "grant.ended",
                     id,
-                    DecidedBy::Requester,
-                    json!({ "reason": reason, "issued": false }),
+                    ending.by,
+                    ending.audit(json!({ "issued": false })),
                 )?;
                 Ok(true)
             })?;
@@ -1561,7 +1639,7 @@ pub async fn end(app: &App, host: &Host, id: &str, reason: &str) -> CyResult<Rep
     }
     let fiber = grant.fiber_id.clone().unwrap_or_default();
     let report = journal.dispose_fiber(&cause, &fiber).await?;
-    finish_end(app, &journal, &grant, &report, reason)
+    finish_end(app, &journal, &grant, &report, ending)
 }
 
 fn finish_end(
@@ -1569,7 +1647,7 @@ fn finish_end(
     journal: &Journal,
     grant: &Grant,
     report: &DisposeReport,
-    reason: &str,
+    ending: &Ending<'_>,
 ) -> CyResult<Report> {
     if !report.complete {
         return Err(CyError::new(
@@ -1594,7 +1672,7 @@ fn finish_end(
             &Cause::new(KERNEL),
             "grant.ended",
             &grant.id,
-            &json!({ "reason": reason, "pushed": pushed, "disposed": report.disposed }),
+            &ending.audit(json!({ "pushed": pushed, "disposed": report.disposed })),
         )
     })?;
     Ok(Report::ok(
