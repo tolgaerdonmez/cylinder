@@ -54,7 +54,17 @@ The activity and grant views SHALL state that their content is reported by the h
 - **THEN** a note names the hub as the source and says the list is not signed
 
 ### Requirement: Active grants are grouped by how they were approved
-The grants view SHALL list `strong` grants, then `word` grants, each with cylinder's plain words for what it allows, job, box, who approved it and when it ends, and on its own page every capability, idle and hard expiry and the agent's explanation when there is one, marked as reported by the hub; and SHALL fold `auto` grants into one line per profile that opens to the list.
+The grants view SHALL list `strong` grants, then `word` grants, each with cylinder's plain words for what it allows, job, box, who approved it and when it ends, and on its own page every capability, idle and hard expiry and the agent's explanation when there is one; and SHALL fold `auto` grants into one line per profile that opens to the list.
+
+The explanation SHALL be shown as the agent's words. It SHALL come from the signed request when that is among the earlier requests, was approved, names this grant on this box and verifies; otherwise from the hub's list, and then the page SHALL say once that nobody has checked it.
+
+#### Scenario: The signed request is at hand
+- **WHEN** the page of a grant is opened and its approved request is among the earlier ones and verifies
+- **THEN** the explanation comes from the signed bytes, without the note that nobody has checked it
+
+#### Scenario: Only the hub's report
+- **WHEN** no such request is at hand
+- **THEN** the explanation from the hub's list is shown as the agent's words, with the note that nobody has checked it
 
 #### Scenario: Thirty-one read-only grants
 - **WHEN** 31 automatic grants of one profile are active

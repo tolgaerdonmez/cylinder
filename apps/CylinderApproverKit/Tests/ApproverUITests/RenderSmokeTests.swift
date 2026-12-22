@@ -262,6 +262,35 @@ import Testing
         #expect(offline.isEnabled("Approve") == false && offline.isEnabled("Deny") == false)
     }
 
+    /// From the signed request without the note, otherwise with it, and the note only once.
+    @Test func aGrantSaysWhyItExists() throws {
+        let grant = try #require(fixtures.grants.first { $0.id == GrantRef(box: "devbox", id: "g_91ab") })
+        let signed = try #require(fixtures.earlierRequests.first { $0.content?.grant?.grant == "g_91ab" })
+        func earlier(_ box: String, _ content: RequestContent?, _ state: RequestState) -> EarlierRequestModel {
+            EarlierRequestModel(
+                id: signed.id, box: box, title: signed.title, content: content,
+                resolution: ResolutionModel(
+                    state: state, decision: nil, decidedBy: .device, deviceName: nil, at: fixtures.now, note: nil))
+        }
+        #expect(GrantReason(grant, [signed])?.isSigned == true)
+        #expect(GrantReason(grant, [signed])?.explanation == signed.content?.explanation)
+        // Not from bytes that do not verify, from another box, or from a request that was denied.
+        for other in [
+            earlier("devbox", nil, .approved), earlier("harbor", signed.content, .approved),
+            earlier("devbox", signed.content, .denied),
+        ] { #expect(GrantReason(grant, [other])?.isSigned == false) }
+
+        func notes(_ earlier: [EarlierRequestModel]) -> (count: Int, spoken: String) {
+            let session = FixtureSession(fixtures)
+            session.fixturePending.earlier = earlier
+            let spoken = Screen(GrantView(session: session, reference: grant.id), height: 1600).spoken
+            let all = spoken.joined(separator: "\n")
+            return (all.components(separatedBy: "Nobody has checked it").count - 1, all)
+        }
+        #expect(notes([signed]).count == 0 && notes([]).count == 1)
+        for spoken in [notes([signed]).spoken, notes([]).spoken] { #expect(spoken.contains("The agent writes: “")) }
+    }
+
     // MARK: Only this run, or until the job ends
 
     private func choice(_ command: [String]?, enforced: Bool? = true) -> ScopeChoice {
