@@ -77,15 +77,15 @@ The kit SHALL expose `prompt.explanation.what`, `prompt.explanation.why`, `reque
 - **THEN** it is shown as unreadable and offers deny only
 
 ### Requirement: Shared test vectors gate the package
-The kit's tests SHALL run every file in `crates/cylinder-approval/vectors/v1/`, including `negative.json`, and SHALL fail when that directory exists and a vector does not pass. Until the directory exists the tests SHALL run provisional vectors kept inside the package and say so in their output.
+The kit's tests SHALL run every file in `crates/cylinder-approval/vectors/v1/`, including `negative.json`, and SHALL fail when that directory is missing or a vector does not pass.
 
 #### Scenario: Negative vector
 - **WHEN** the test for `negative.json` runs the "wrong digest" case
 - **THEN** the kit refuses it with the reason the vector names
 
-#### Scenario: Vectors not yet shipped
+#### Scenario: Vectors missing
 - **WHEN** `crates/cylinder-approval/vectors/v1/` does not exist
-- **THEN** the suite passes on the provisional vectors and prints that the shared vectors are missing
+- **THEN** the suite fails
 
 ### Requirement: Everything works without a device
 Every operation of the kit SHALL work with software P-256 keys behind the same key interface as Secure Enclave keys, and the package test suite SHALL pass on a Mac with no network access and no system prompt.
