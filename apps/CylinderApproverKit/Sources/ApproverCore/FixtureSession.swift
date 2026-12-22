@@ -1,0 +1,293 @@
+#if DEBUG
+import ApprovalKeys
+import ApprovalProtocol
+import Foundation
+import HubClient
+import Observation
+
+/// A session without a hub or keys, for previews and UI tests. Every property can be set, and the
+/// actions move it the way the real session would: approve ends in `decidedHere`, end in
+/// `waitingForBox`. Not in release builds.
+@MainActor
+@Observable
+public final class FixtureSession: SessionProviding {
+    public var phase: SessionPhase
+    public var connection: Connection = .live
+    public var mustPairAgainToApprove = false
+
+    public let fixturePairing: FixturePairing
+    public let fixturePending: FixturePending
+    public let fixtureGrants: FixtureGrants
+    public let fixtureActivity: FixtureActivity
+    public let fixtureRoster: FixtureRoster
+    @ObservationIgnored private var decisions: [String: FixtureDecision] = [:]
+    @ObservationIgnored private let fixtures: Fixtures
+
+    public var pairing: any PairingProviding { fixturePairing }
+    public var pending: any PendingProviding { fixturePending }
+    public var grants: any GrantsProviding { fixtureGrants }
+    public var activity: any ActivityProviding { fixtureActivity }
+    public var roster: any RosterProviding { fixtureRoster }
+
+    /// Paired, live, with full lists and these pending requests.
+    public init(_ fixtures: Fixtures = .fixed, pending: [RequestModel] = []) {
+        self.fixtures = fixtures
+        phase = .paired(fixtures.thisDevice)
+        fixturePairing = FixturePairing(fixtures)
+        fixturePending = FixturePending(fixtures, requests: pending)
+        fixtureGrants = FixtureGrants(fixtures)
+        fixtureActivity = FixtureActivity(fixtures)
+        fixtureRoster = FixtureRoster(fixtures)
+    }
+
+    /// Nothing pending, no grants, no activity.
+    public static func empty(_ fixtures: Fixtures = .fixed) -> FixtureSession {
+        let session = FixtureSession(fixtures)
+        session.fixturePending.lastAskedAt = nil
+        session.fixtureGrants.grants = []
+        session.fixtureActivity.entries = []
+        return session
+    }
+
+    public static func unpaired(_ reason: UnpairedReason = .fresh, _ fixtures: Fixtures = .fixed) -> FixtureSession {
+        let session = empty(fixtures)
+        session.phase = .unpaired(reason)
+        session.connection = .connecting
+        return session
+    }
+
+    /// The hub went away: the lists keep their last content.
+    public static func offline(_ problem: HubProblem, _ fixtures: Fixtures = .fixed) -> FixtureSession {
+        let session = FixtureSession(fixtures, pending: [fixtures.wordRequest])
+        let since = fixtures.now.addingTimeInterval(-38 * 60)
+        session.connection = .unavailable(problem, since: since)
+        let state = ListState.stale(asOf: since, problem)
+        session.fixturePending.state = state
+        session.fixtureGrants.state = state
+        session.fixtureActivity.state = state
+        session.fixtureRoster.state = state
+        return session
+    }
+
+    public func decision(for requestID: String) -> any DecisionProviding {
+        if let known = decisions[requestID] { return known }
+        let request = fixturePending.requests.first { $0.id == requestID }
+        let decision = FixtureDecision(
+            fixtures, requestID: requestID, request: request, phase: request == nil ? .notFound : .open)
+        decisions[requestID] = decision
+        return decision
+    }
+
+    public func start() async {}
+    public func setForeground(_ isForeground: Bool) {}
+    public func reconnect() async { connection = .live }
+    public func unpair() async { phase = .unpaired(.unpairedHere) }
+}
+
+@MainActor
+@Observable
+public final class FixtureDecision: DecisionProviding {
+    public let requestID: String
+    public var request: RequestModel?
+    public var phase: DecisionPhase
+    public var notice: DecisionNotice?
+    public var revision = 0
+    /// What the screen asked for, in order.
+    public private(set) var approvals: [ApprovalInput] = []
+    public private(set) var denials: [String?] = []
+    @ObservationIgnored private let fixtures: Fixtures
+
+    public init(
+        _ fixtures: Fixtures = .fixed, requestID: String? = nil, request: RequestModel?,
+        phase: DecisionPhase = .open, notice: DecisionNotice? = nil
+    ) {
+        self.fixtures = fixtures
+        self.requestID = requestID ?? request?.id ?? "ar_unknown"
+        self.request = request
+        self.phase = phase
+        self.notice = notice
+    }
+
+    public func reload() async {}
+
+    public func approve(_ input: ApprovalInput) async {
+        guard phase == .open, let request, request.canApprove,
+            input.acknowledged.isSuperset(of: request.risksToAcknowledge)
+        else { return }
+        approvals.append(input)
+        phase = .decidedHere(fixtures.approvedReceipt)
+    }
+
+    public func deny(note: String?) async {
+        guard phase == .open, let request, request.canDeny else { return }
+        denials.append(note)
+        phase = .decidedHere(fixtures.deniedReceipt)
+    }
+
+    public func sendAgain() async {
+        guard case .notDelivered(let verdict, _) = phase else { return }
+        phase = .decidedHere(verdict == .approve ? fixtures.approvedReceipt : fixtures.deniedReceipt)
+    }
+
+    public func dismissNotice() { notice = nil }
+}
+
+@MainActor
+@Observable
+public final class FixturePending: PendingProviding {
+    public var state: ListState
+    public var requests: [RequestModel]
+    public var lastAskedAt: Date?
+
+    init(_ fixtures: Fixtures, requests: [RequestModel]) {
+        state = .loaded(asOf: fixtures.now)
+        self.requests = requests
+        lastAskedAt = fixtures.now.addingTimeInterval(-25 * 60)
+    }
+
+    public func refresh() async {}
+}
+
+@MainActor
+@Observable
+public final class FixtureGrants: GrantsProviding {
+    public var state: ListState
+    public var grants: [GrantModel]
+    public var counts: TierCounts {
+        TierCounts(
+            auto: grants.count { $0.tier == .auto }, word: grants.count { $0.tier == .word },
+            strong: grants.count { $0.tier == .strong })
+    }
+
+    init(_ fixtures: Fixtures) {
+        state = .loaded(asOf: fixtures.now)
+        grants = fixtures.grants
+    }
+
+    public func refresh() async {}
+
+    public func end(_ grant: GrantRef) async { setEnding(.waitingForBox(lastSeen: nil), of: grant) }
+
+    public func setEnding(_ ending: GrantEnding?, of grant: GrantRef) {
+        grants = grants.map { $0.id == grant ? $0.with(ending: ending) : $0 }
+    }
+}
+
+extension GrantModel {
+    /// A copy with another ending, for fixtures.
+    public func with(ending: GrantEnding?) -> GrantModel {
+        GrantModel(
+            id: id, state: state, tier: tier, title: title, summary: summary, explanation: explanation,
+            claimedJob: claimedJob, claimedHarness: claimedHarness, requester: requester, profile: profile,
+            repos: repos, mode: mode, capabilities: capabilities, decidedBy: decidedBy, deviceName: deviceName,
+            parent: parent, children: children, createdAt: createdAt, lastUsedAt: lastUsedAt,
+            idleExpiresAt: idleExpiresAt, maxExpiresAt: maxExpiresAt, ending: ending, reportedAt: reportedAt)
+    }
+}
+
+@MainActor
+@Observable
+public final class FixtureActivity: ActivityProviding {
+    public var state: ListState
+    public var filter: ActivityFilter = .notable
+    public var box: String?
+    public var entries: [ActivityEntry]
+    public var hasMore = false
+    public var days: [DayStats]
+    @ObservationIgnored private let fixtures: Fixtures
+
+    init(_ fixtures: Fixtures) {
+        self.fixtures = fixtures
+        state = .loaded(asOf: fixtures.now)
+        entries = fixtures.activity
+        days = fixtures.days
+    }
+
+    public func show(_ filter: ActivityFilter, box: String?) async {
+        self.filter = filter
+        self.box = box
+        entries =
+            switch filter {
+            case .notable: fixtures.activity
+            case .attention:
+                fixtures.activity.filter { if case .event(let event) = $0 { event.level == .attention } else { false } }
+            case .everything:
+                fixtures.activity.flatMap { entry in
+                    if case .rollup = entry { fixtures.rollupEvents.map(ActivityEntry.event) } else { [entry] }
+                }
+            }
+        if let box {
+            entries = entries.filter {
+                switch $0 {
+                case .event(let event): event.box == box
+                case .rollup(let rollup): rollup.box == box
+                }
+            }
+        }
+    }
+
+    public func refresh() async {}
+    public func loadMore() async {}
+    public func events(in rollup: ActivityRollupModel) async throws(HubProblem) -> [ActivityEventModel] {
+        fixtures.rollupEvents
+    }
+}
+
+@MainActor
+@Observable
+public final class FixtureRoster: RosterProviding {
+    public var state: ListState
+    public var boxes: [BoxModel]
+    public var devices: [DeviceModel]
+    public var notices: [DeviceNotice] = []
+
+    init(_ fixtures: Fixtures) {
+        state = .loaded(asOf: fixtures.now)
+        boxes = fixtures.boxes
+        devices = fixtures.devices
+    }
+
+    public func refresh() async {}
+    public func dismiss(_ notice: DeviceNotice) { notices.removeAll { $0 == notice } }
+}
+
+@MainActor
+@Observable
+public final class FixturePairing: PairingProviding {
+    public var phase: PairingPhase = .idle
+    @ObservationIgnored private let fixtures: Fixtures
+
+    public init(_ fixtures: Fixtures = .fixed, phase: PairingPhase = .idle) {
+        self.fixtures = fixtures
+        self.phase = phase
+    }
+
+    public func open(link: String, source: PairingLinkSource) async { phase = .offered(fixtures.offer) }
+    public func accept(deviceName: String, presence: DevicePresence) async {
+        phase = .keyCheck(
+            words: Fixtures.words, ownerFingerprint: fixtures.offer.ownerFingerprint,
+            expiresAt: fixtures.offer.expiresAt)
+    }
+    public func cancel() async { phase = .idle }
+}
+
+@MainActor
+@Observable
+public final class FixtureDeviceAdmin: DeviceAdminProviding {
+    public var phase: DeviceAdminPhase
+    public var cyPath: String? = "/usr/local/bin/cy"
+    @ObservationIgnored private let fixtures: Fixtures
+
+    public init(_ fixtures: Fixtures = .fixed, phase: DeviceAdminPhase = .idle) {
+        self.fixtures = fixtures
+        self.phase = phase
+    }
+
+    public func addDevice() async {
+        phase = fixtures.allDeviceAdminPhases.first { $0.name == "offer" }?.phase ?? .starting
+    }
+    public func cancel() async { phase = .rejected(reason: "declined") }
+    public func removeDevice(named name: String) async { phase = .removed(name: name) }
+    public func reset() { phase = .idle }
+}
+#endif

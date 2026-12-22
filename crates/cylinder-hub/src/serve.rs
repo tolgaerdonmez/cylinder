@@ -285,7 +285,8 @@ pub async fn start(options: Options) -> Result<Running, String> {
         return Err("nothing to listen on: give an address or a socket".to_owned());
     }
     private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let store = Store::open(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let store =
+        Store::open(dir, (options.clock.0)()).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (id, roster) = load(&store, options.owner_key.as_ref()).map_err(|e| e.message)?;
     let hub = Arc::new(Hub {
         store,

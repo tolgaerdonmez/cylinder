@@ -267,6 +267,7 @@ impl World {
             audit: Audit::default(),
             commands: vec![],
             wait: None,
+            scope: None,
         }
     }
 
@@ -371,7 +372,11 @@ pub fn wait(id: &str, seconds: u32) -> Wait {
 pub fn grant(id: &str, tier: &str, state: &str, job: &str) -> Value {
     json!({ "id": id, "state": state, "tier": tier, "title": "github-worker on acme/app",
             "job": job, "profile": "github-worker", "requester": "orchestrator",
-            "repos": ["acme/app"], "explanation": null })
+            "repos": ["acme/app"], "explanation": null, "summary": "a grant", "mode": "user",
+            "created_at": 1,
+            "capabilities": [{ "capability": "github:acme/app#contents=read", "verdict": "auto",
+                               "labels": [], "access": "read", "severity": "normal",
+                               "text": "Read the code in acme/app" }] })
 }
 
 /// An audit log that hands out chained records.

@@ -10,7 +10,7 @@ use cylinder::clock::{HOUR, MINUTE};
 use cylinder::grant::{self, DecidedBy, NewGrant, State, approve};
 use cylinder::kernel::{FactorRecord, Requester};
 use cylinder_approval::soft::ed25519_from_seed;
-use cylinder_approval::sync::{Acked, CommandState, RefusedRequest, ResolutionState};
+use cylinder_approval::sync::{Acked, CommandState, RefusedRequest, ResolutionState, SyncScope};
 use cylinder_approval::{Presence, Signed, Tier, Verb};
 use serde_json::json;
 
@@ -618,6 +618,7 @@ async fn acknowledged_records_are_not_sent_again() {
     assert_eq!(snapshot["explanation"]["what"], "Change the parser");
     assert_eq!(snapshot["capabilities"][0]["access"], "write");
     assert!(snapshot["idle_expires_at"].is_i64());
+    assert_eq!(snapshot["max_ttl_ms"], w.grant(&g).request.max_ttl_ms);
     w.sync().await;
     let second = w.hub.last();
     assert!(second.audit.records.is_empty(), "{second:?}");
@@ -778,6 +779,7 @@ async fn a_request_the_hub_refuses_is_kept_and_shown() {
             s.ack = Some(Acked::default());
             s.refused = vec![RefusedRequest {
                 request: Some(request.id.clone()),
+                grant: None,
                 code: code.to_owned(),
                 message: "no".to_owned(),
                 retry_after_ms,
@@ -806,10 +808,38 @@ async fn a_request_the_hub_refuses_is_kept_and_shown() {
     assert_eq!(refused[0]["data"]["reason"], "invalid");
     assert_eq!(refused[0]["data"]["grant"], g.as_str());
     let shown = approval::sync::undelivered(&w.app).unwrap();
-    assert_eq!(shown, [format!("{}: no (invalid)", request.id)]);
+    assert_eq!(shown, [format!("request {}: no (invalid)", request.id)]);
     // The owner can still decide it here.
     approval::owner::decide(&w.app, &w.owner.key, &request.id, Verb::Approve, None).unwrap();
     assert_eq!(w.grant(&g).state, State::Approved);
+    assert_eq!(approval::sync::undelivered(&w.app).unwrap(), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_grant_the_hub_refuses_is_shown_until_it_is_taken() {
+    let w = World::new();
+    let (g, _) = w.strong().await;
+    w.hub.with(|s| {
+        s.refused = vec![RefusedRequest {
+            request: None,
+            grant: Some(g.clone()),
+            code: "invalid".to_owned(),
+            message: "incomplete".to_owned(),
+            retry_after_ms: None,
+        }];
+    });
+    let expected = [format!("grant {g}: incomplete (invalid)")];
+    assert_eq!(w.sync().await.undelivered, expected);
+    let status = cylinder::approvals_cli::status(&w.app).await.unwrap();
+    let line = format!("the hub did not take {}", expected[0]);
+    assert!(status.text.contains(&line), "{}", status.text);
+    // Nothing new to say about the grant: still shown.
+    w.sync().await;
+    assert_eq!(approval::sync::undelivered(&w.app).unwrap(), expected);
+    // The grant changes and its next snapshot is taken.
+    w.hub.with(|s| s.refused.clear());
+    grant::deny(&w.app, &g, DecidedBy::Quote, None).unwrap();
+    w.sync().await;
     assert_eq!(approval::sync::undelivered(&w.app).unwrap(), [""; 0]);
 }
 
@@ -828,6 +858,8 @@ async fn a_job_gets_only_its_own_requests() {
         .open::<cylinder_approval::sync::SyncBody>(&me.public())
         .unwrap();
     assert_eq!(body.requests.len(), 1);
+    // The hub must answer with nothing about anyone else either.
+    assert_eq!(body.scope, Some(SyncScope::Requests));
     let request = w.request(&mine);
     assert_eq!(
         request.requester.parent_grant.as_deref(),

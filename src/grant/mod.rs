@@ -1251,14 +1251,15 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
 
 /// One process at a time issues approved grants: a waiting agent and a `cy grant resume` would
 /// otherwise both build the workspace, and the slower one's cleanup would remove it.
+///
+/// The system wakes the next holder and drops the lock of a process that dies. Waiting for it
+/// blocks, so it happens off the async threads.
 async fn issue_lock(app: &App) -> CyResult<std::fs::File> {
     let path = app.state_dir.join("resume.lock");
-    loop {
-        if let Some(lock) = fsutil::try_lock(&path).map_err(CyError::internal)? {
-            return Ok(lock);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+    tokio::task::spawn_blocking(move || fsutil::lock(&path))
+        .await
+        .map_err(CyError::internal)?
+        .map_err(CyError::internal)
 }
 
 /// `cy grant resume`: issues an approved grant; active grants are returned as they are.

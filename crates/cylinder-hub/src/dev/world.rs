@@ -680,6 +680,7 @@ pub(super) fn build(
             request: request.to_owned(),
             seconds,
         }),
+        scope: None,
     };
     let signed = Signed::seal(&body, &*key).map_err(text)?;
     Ok((hub, body, signed.signed().clone()))
@@ -710,8 +711,13 @@ pub(super) fn take(
 
     for refused in &answer.refused {
         lines.push(format!(
-            "{name}: the hub did not take {:?}: {}",
-            refused.request, refused.message
+            "{name}: the hub did not take {}: {}",
+            refused
+                .request
+                .as_ref()
+                .or(refused.grant.as_ref())
+                .map_or("something", String::as_str),
+            refused.message
         ));
         // Without a time to try again the same request would only be refused again.
         if refused.retry_after_ms.is_none()

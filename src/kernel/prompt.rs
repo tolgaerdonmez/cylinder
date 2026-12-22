@@ -256,18 +256,33 @@ pub fn plain(capability: &str) -> String {
     words.unwrap_or_else(|| capability.to_owned())
 }
 
-/// Flattens text to one line: line breaks, control and invisible characters become spaces.
+/// Flattens text to one line: line breaks and control characters become spaces, characters that
+/// change the writing direction are dropped. Text in which nothing can be seen (white space and
+/// zero-width characters only) becomes empty. What this returns is what a request may be signed
+/// with, so limits count its characters (Unicode scalar values).
 #[must_use]
 pub fn one_line(text: &str) -> String {
     let flat: String = text
         .chars()
+        .filter(|c| {
+            !matches!(c,
+                '\u{061c}' | '\u{200e}' | '\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
         .map(|c| {
-            let invisible = matches!(c,
-                '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}'
-                | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-            if c.is_control() || invisible { ' ' } else { c }
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
         })
         .collect();
+    let unseen = |c: char| {
+        c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
+    };
+    if flat.chars().all(unseen) {
+        return String::new();
+    }
     flat.trim().to_owned()
 }
 
