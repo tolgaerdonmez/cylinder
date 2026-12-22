@@ -77,6 +77,9 @@ pub struct Resolution {
     pub note: Option<String>,
     /// The last decision the box refused.
     pub refusal: Option<RefusalReport>,
+    /// The signed decision, when the owner key made it. The hub has a device's decision already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<Signed>,
 }
 
 /// One audit record, as the box stores it.
@@ -145,6 +148,15 @@ pub struct Wait {
     pub seconds: u32,
 }
 
+/// How much of what waits for the box the answer may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncScope {
+    /// Only decisions for requests this body names in `requests`, `resolutions` or `wait`, and no
+    /// commands: a job carries the answer, and it must not see what others asked for.
+    Requests,
+}
+
 /// What a box hands to the hub, signed by the box key as one body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncBody {
@@ -171,6 +183,9 @@ pub struct SyncBody {
     pub commands: Vec<CommandResult>,
     /// Wait for a decision on this request.
     pub wait: Option<Wait>,
+    /// Narrows the answer; absent, it holds everything that waits for the box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<SyncScope>,
 }
 
 impl Body for SyncBody {
@@ -215,12 +230,33 @@ pub struct DecisionDelivery {
     pub signed: Signed,
 }
 
+/// A request or a grant snapshot the hub did not take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedRequest {
+    /// The id the request gives itself; `None` when it cannot be read, or for a grant.
+    #[serde(default)]
+    pub request: Option<String>,
+    /// The grant whose snapshot this is about; `None` for a request.
+    #[serde(default)]
+    pub grant: Option<String>,
+    /// An error code of contract 5.2, such as `rate_limited` or `invalid`.
+    pub code: String,
+    /// For people.
+    pub message: String,
+    /// When to try again; `None` when the same request will be refused again.
+    #[serde(default)]
+    pub retry_after_ms: Option<i64>,
+}
+
 /// The hub's answer. It is not signed: the box checks each signed object in it, the roster
 /// first, then decisions, then commands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncAnswer {
     /// What need not be sent again.
     pub acked: Acked,
+    /// Requests and grants the hub did not take.
+    #[serde(default)]
+    pub refused: Vec<RefusedRequest>,
     /// A newer roster, if there is one.
     pub roster: Option<Signed>,
     /// Decisions.
@@ -266,6 +302,7 @@ mod tests {
                 request: "ar_1".into(),
                 seconds: MAX_WAIT_SECONDS,
             }),
+            scope: None,
         };
         let key = ed25519_from_seed(&[1; 32]);
         let read = Signed::seal(&body, &key).unwrap();
@@ -278,6 +315,44 @@ mod tests {
             seconds: MAX_WAIT_SECONDS + 1,
         });
         assert_eq!(Signed::seal(&longer, &key).unwrap_err().code(), "malformed");
+    }
+
+    #[test]
+    fn an_unknown_scope_is_refused() {
+        let body = |scope: &str| {
+            format!(
+                r#"{{"v":1,"box":"devbox","time":1,"nonce":"{}","roster_version":1,"requests":[],"resolutions":[],"grants":[],"audit":{{"after":0,"records":[]}},"commands":[],"wait":null{scope}}}"#,
+                "0".repeat(32)
+            )
+        };
+        let read = |scope: &str| SyncBody::parse(body(scope).as_bytes());
+        let full = read("").unwrap();
+        assert_eq!(full.scope, None);
+        assert_eq!(serde_json::to_string(&full).unwrap(), body(""));
+        let scoped = read(r#","scope":"requests""#).unwrap();
+        assert_eq!(scoped.scope, Some(SyncScope::Requests));
+        for bad in [
+            r#""all""#,
+            r#""""#,
+            "1",
+            r#"["requests"]"#,
+            r#"{"requests":null}"#,
+        ] {
+            let refused = read(&format!(r#","scope":{bad}"#)).unwrap_err();
+            assert_eq!(refused.code(), "malformed", "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_later_fields_may_be_left_out() {
+        let text = r#"{"request":"ar_1","state":"approved","decided_by":"owner-key","device":null,"at":1,"note":null,"refusal":null}"#;
+        let read: Resolution = serde_json::from_str(text).unwrap();
+        assert_eq!(read.signed, None);
+        assert_eq!(serde_json::to_string(&read).unwrap(), text);
+
+        let text = r#"{"acked":{"audit_seq":0,"requests":[],"resolutions":[],"commands":[]},"roster":null,"decisions":[],"commands":[],"time":1}"#;
+        let read: SyncAnswer = serde_json::from_str(text).unwrap();
+        assert_eq!(read.refused, []);
     }
 
     #[test]

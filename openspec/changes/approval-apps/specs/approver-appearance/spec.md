@@ -7,7 +7,7 @@ How both approver apps use Liquid Glass the way Apple's guidance describes, on w
 ## ADDED Requirements
 
 ### Requirement: System components carry the glass
-The apps SHALL build navigation and controls from standard system components (tab view, navigation stack and toolbars, sheets, menus, alerts, the menu bar window, the glass button styles) and SHALL NOT give these a custom background, material or shape.
+The apps SHALL build navigation and controls from standard system components (tab view, navigation stack and toolbars, sheets, menus, alerts, the menu bar window, the glass button styles) and SHALL NOT give these a custom background, material or shape. Only the page of an opened request SHALL hide the tab bar, for its own actions.
 
 #### Scenario: Source check
 - **WHEN** the appearance check script scans the app and UI sources
@@ -40,11 +40,11 @@ The apps SHALL remain fully usable with Reduce Transparency, Increase Contrast, 
 
 #### Scenario: VoiceOver order
 - **WHEN** VoiceOver moves through a dangerous request
-- **THEN** it reads the danger header first, then the sections in the fixed order, and the agent's explanation last
+- **THEN** it reads the danger header first, then the sections in the fixed order, and the explanation as the agent's words
 
 #### Scenario: Reduce Motion
 - **WHEN** Reduce Motion is on
-- **THEN** state changes cross-fade and no element morphs or slides
+- **THEN** state changes appear at once or fade, and no element morphs or slides
 
 ### Requirement: Minimum OS versions
 The apps SHALL require iOS 26.0 and macOS 26.0, the first versions with the Liquid Glass components, and SHALL contain no fallback path for older systems.

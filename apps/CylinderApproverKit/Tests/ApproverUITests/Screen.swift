@@ -1,0 +1,94 @@
+#if os(macOS)
+import AppKit
+import ApproverCore
+import SwiftUI
+
+@testable import ApproverUI
+
+/// A view in a window that is never shown: its picture, and what VoiceOver finds in it.
+@MainActor
+struct Screen {
+    private let window: NSWindow
+    private let host: NSHostingView<AnyView>
+
+    init(
+        _ view: some View, width: CGFloat = 400, height: CGFloat = 900, textSize: DynamicTypeSize = .large,
+        dark: Bool = false
+    ) {
+        // As with VoiceOver on: without it SwiftUI makes no accessibility elements.
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+        host = NSHostingView(
+            rootView: AnyView(
+                view
+                    .environment(\.approverClock, ApproverClock { Fixtures.fixed.now })
+                    .environment(\.dynamicTypeSize, textSize)
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                    .frame(width: width, height: height, alignment: .top)))
+        window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = host
+        settle()
+    }
+
+    /// Lets `onAppear` and the state it changes come through.
+    func settle() {
+        for _ in 0..<3 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    /// How many different colours the picture has. One: nothing was drawn.
+    var colours: Int {
+        guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return 0 }
+        host.cacheDisplay(in: host.bounds, to: picture)
+        var seen: Set<[Int]> = []
+        for x in stride(from: 0, to: picture.pixelsWide, by: 7) {
+            for y in stride(from: 0, to: picture.pixelsHigh, by: 3) {
+                var pixel = [0, 0, 0, 0]
+                picture.getPixel(&pixel, atX: x, y: y)
+                seen.insert(pixel)
+            }
+        }
+        return seen.count
+    }
+
+    /// Everything VoiceOver reads, in its order.
+    var spoken: [String] {
+        var found: [String] = []
+        visit { _, texts in
+            for text in texts where found.last != text { found.append(text) }
+        }
+        return found
+    }
+
+    /// Whether the button with this text can be pressed. `nil`: there is none.
+    func isEnabled(_ button: String) -> Bool? {
+        var isEnabled: Bool?
+        visit { element, texts in
+            let question = NSSelectorFromString("isAccessibilityEnabled")
+            guard texts.contains(button), element.responds(to: question) else { return }
+            typealias Answer = @convention(c) (NSObject, Selector) -> Bool
+            isEnabled = unsafeBitCast(element.method(for: question), to: Answer.self)(element, question)
+        }
+        return isEnabled
+    }
+
+    private func visit(_ body: (NSObject, [String]) -> Void) {
+        func visit(_ element: NSObject) {
+            // Not every element answers every question.
+            func ask(_ name: String) -> Any? {
+                let question = NSSelectorFromString(name)
+                return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
+            }
+            let texts = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { ask($0) as? String }
+            body(element, texts.filter { !$0.isEmpty })
+            for child in ask("accessibilityChildren") as? [NSObject] ?? [] { visit(child) }
+        }
+        visit(host)
+    }
+}
+#endif

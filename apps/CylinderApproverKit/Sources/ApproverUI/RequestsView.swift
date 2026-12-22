@@ -67,7 +67,7 @@ struct RequestsList: View {
             }
             .dimmed(isStale)
         }
-        .animation(.easeInOut(duration: 0.2), value: pending.requests.map(\.id))
+        .calmChange(of: pending.requests.map(\.id))
     }
 
     @ViewBuilder private var waiting: some View {
@@ -156,9 +156,10 @@ struct RequestsList: View {
 struct QuietRow: View {
     let lastAskedAt: Date?
     let isStale: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
             Image(systemName: isStale ? "questionmark.circle" : "checkmark.circle.fill").font(.title)
                 .foregroundStyle(isStale ? AnyShapeStyle(.secondary) : AnyShapeStyle(Tone.good))
                 .accessibilityHidden(true)

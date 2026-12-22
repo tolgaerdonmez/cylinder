@@ -190,7 +190,7 @@ public struct WindowView: View {
                 .id(navigation.place)
             }
         }
-        .frame(minWidth: 760, minHeight: 480)
+        .frame(minWidth: 780, minHeight: 480)
         .alreadyPairedAlert(navigation)
     }
 

@@ -165,7 +165,7 @@ struct EventRow: View {
                     Text(verbatim: event.title).font(.body.weight(event.level == .routine ? .regular : .medium))
                     Spacer(minLength: 4)
                     Text(event.at, format: Date.FormatStyle(locale: Wording.locale).hour().minute())
-                        .font(.subheadline).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                        .font(.subheadline).foregroundStyle(.secondary).monospacedDigit().keepsItsWidth()
                 }
                 second.font(.footnote).foregroundStyle(.secondary)
             }

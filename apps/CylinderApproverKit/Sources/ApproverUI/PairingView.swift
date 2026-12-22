@@ -44,7 +44,7 @@ public struct PairingView<Scanner: View>: View {
                 .frame(maxWidth: 520)
                 .padding(.horizontal, Metrics.pad).padding(.bottom, 10)
         }
-        .animation(.easeInOut(duration: 0.2), value: pairing.phase)
+        .calmChange(of: pairing.phase)
         .onChange(of: pairing.phase) {
             isScanning = false
             isPasting = false
@@ -142,7 +142,7 @@ public struct PairingView<Scanner: View>: View {
             )
             .padding(.horizontal, -Metrics.pad)
         }
-        TimeLeft(end: offer.expiresAt)
+        TimeLeft(end: offer.expiresAt, urgentBelow: 120)
     }
 
     @ViewBuilder private func keyCheck(_ words: [String], _ owner: String, _ expiresAt: Date) -> some View {
@@ -153,7 +153,7 @@ public struct PairingView<Scanner: View>: View {
             ProgressView().controlSize(.small)
             Text("Waiting for your Mac").foregroundStyle(.secondary)
             Spacer(minLength: 0)
-            TimeLeft(end: expiresAt)
+            TimeLeft(end: expiresAt, urgentBelow: 120)
         }
     }
 

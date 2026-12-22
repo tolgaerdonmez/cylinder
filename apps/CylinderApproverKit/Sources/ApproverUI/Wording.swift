@@ -25,8 +25,8 @@ enum Wording {
         return Locale(components: parts)
     }()
 
+    /// From here on the time that is left is red.
     static let urgentBelow: TimeInterval = 15 * 60
-    static func isUrgent(_ end: Date, now: Date) -> Bool { end.timeIntervalSince(now) < urgentBelow }
 
     /// `40 s`, `41 min`, `23 h`, `6 days`.
     static func short(_ seconds: TimeInterval) -> String {
@@ -181,7 +181,7 @@ enum Wording {
                 switch seen.via {
                 case "lease"?: ", known by its lease"
                 case "orchestrator"?: ", your orchestrator"
-                case "env"?: ", which only says itself who it is"
+                case "env"?: ", by its own word only"
                 case let via?: ", \(via)"
                 case nil: ""
                 }
@@ -277,7 +277,7 @@ enum Wording {
             look: .danger, symbol: "xmark.shield.fill", title: "Not verified",
             lines: [
                 Self.failure(failure),
-                "None of your boxes stands behind this request, so its content is not shown and it can only be denied.",
+                "So its content is not shown here, and it can only be denied.",
             ])
     }
 
@@ -303,7 +303,7 @@ enum Wording {
 
     /// The danger band's second line.
     static func danger(_ content: RequestContent) -> String {
-        (["\(content.highestAccess?.rawValue ?? "unknown") access"] + content.labels.map { "labelled \($0)" })
+        ([content.highestAccess.map { "\($0) access" } ?? content.title] + content.labels.map { "labelled \($0)" })
             .joined(separator: " · ")
     }
 

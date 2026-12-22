@@ -65,32 +65,43 @@ Data flow for one approval: the event stream says a request changed → `Approve
 
 ### What is shown first, and the structure
 
-**iPhone**: four tabs in a standard tab view. A `cylinder-approver://request/<id>` link opens that request; otherwise the app always opens on Now.
+The owner chose the layout "Inbox" (2026-12-22) out of three that were built as real screens: a request is read like a short letter, and the agent's sentence is visible before anything is opened.
+
+**iPhone**: four tabs in a standard tab view. A `cylinder-approver://request/<id>` link opens that request; otherwise the app always opens on Requests.
 
 | Tab | Content |
 |---|---|
-| **Now** (first) | "Needs you": pending requests, dangerous first. With none: one row "Nothing needs you" and when the owner was last asked. Then "Running now": active grants a person approved (`strong`, `word`), automatic ones as one line. Then "Today": one line and a bar from the hub's daily statistics. Connection state under the title. |
+| **Requests** (first) | Which boxes are connected, under the title. "Waiting for you": each request a row like a mail: who, the agent's sentence, two lines of its reason, one line from cylinder; dangerous first. With none: "Nothing is waiting for you" and when the owner was last asked. "Holding access now": while something waits, one line with the counts; on a quiet day the grants a person approved, in cylinder's plain words, and the automatic ones as one line. "Earlier requests" with the agent's sentence and the result. Last, one line and a bar from the hub's daily statistics. |
+| **Access** | Active grants grouped Strong, Your word, Automatic (folded per profile); each with job, box, who approved, idle and hard end; End. |
 | **Activity** | Default "Notable": each attention and notable event, routine events as the hub's hourly rollups. Filters "Asked you" and "Everything", a box filter. A note says the list is a report from the hub. |
-| **Grants** | Active grants grouped Strong, Word, Automatic (folded per profile); each with job, box, who approved, idle and hard end; End. |
 | **Boxes** | Boxes (kind, enforced or advisory, fingerprint, last seen, fresh, counts), approver devices (presence, tiers, last decision), this device, unpair. |
 
-Settings sit behind the toolbar button: notifications and their detail level, the hub address and owner key fingerprint (read only), the late-notification notice, about.
+Settings sit behind the toolbar button of the first tab: notifications and their detail level, the hub address and owner key fingerprint (read only), the late-notification notice.
 
-**Mac**: one menu bar item. Its panel is the Now view (needs you, running now, today) at 360 points wide; a request opens inside the panel. Activity, Grants, Devices and Settings open in a normal window with a sidebar, because lists of this length do not belong in a menu bar panel. The Devices pane pairs a phone and removes devices by running `cy device pair --json` and `cy device remove`.
+**Mac**: one menu bar item. Its panel is the Requests list without the earlier requests, 370 points wide. An opened request widens the panel to 720 points and two columns: the agent's words left, cylinder's facts right, both in view at once. Requests, Access, Activity and Boxes and devices are also in a normal window with a sidebar, because lists of this length do not belong in a menu bar panel, and a link needs a place to open. The Boxes pane pairs a phone and removes devices by running `cy device pair --json` and `cy device remove`.
+
+### Two voices
+
+A reader can tell who speaks without reading a label.
+
+- **What an agent wrote** is in the serif face and in quotation marks, on every screen: its sentence, its reason, and the names it gives itself. It never stands unquoted inside a sentence of cylinder or of the app, which therefore say "this agent" and not its name. On a request it is signed "Written by the agent. cylinder has not checked it."
+- **What cylinder or the app says** is in the system face; on a request it stands under "cylinder checked".
+- **Agent text on a request, in its row and in the earlier requests comes only from signed bytes that verify.** A request that does not verify shows the check that failed, and none of its content. Grants and activity have no signature: there the agent's words are marked as what the hub reports.
 
 ### Request screen
 
-Built only from the verified signed body, in the contract's fixed order:
+Built only from the verified signed body, in this order (contract 1.8 allows the explanation to stand first):
 
-1. Header: title, box, requester. What the box observed (`requester.observed`) is plain text; what the agent claims (`job`, `harness`) is marked "claims". The advisory label when the box is not enforced.
-2. Tier and time left.
-3. Capabilities: cylinder's plain words first, then the canonical string in a monospaced face, never truncated, with verdict, access and the owner's labels.
-4. Risk lines, as cylinder wrote them.
-5. Lifetime and mode.
-6. The agent's explanation, what it wants to do and why: quoted and marked as the agent's words, last. The contract also allows it to stand first; the layout decides.
-7. Actions in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint.
+1. Dangerous only: the danger band with the word "Strong", the widest access, the owner's labels and the time left.
+2. Who asks. What the agent claims (job, harness) is quoted, with "names given by the agent"; what the box observed (`requester.observed`) is a line of its own. The advisory label when the box is not enforced. The time left.
+3. Not dangerous: cylinder's one line, with tier, widest access, target and longest lifetime. So a fact stands above the agent's words in both cases.
+4. The agent's explanation, what it wants to do and why, as a letter, in full.
+5. "cylinder checked": each capability with cylinder's plain words, verdict, access and the owner's labels, then the canonical string in a monospaced face, never truncated. On a dangerous request with a tick.
+6. Cylinder's risk lines, without a tick.
+7. The terms: lifetime and mode, and a shorter lifetime (presets up to the request's maximum). Further choices about an approval, such as its scope, get a row here.
+8. A one-line note for the agent, sent with an approval or a denial. On the Mac it is next to the buttons.
 
-Optional on approve: a shorter lifetime (presets up to the request's maximum) and a one-line note for the agent. Deny takes a note too.
+The actions are in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint. When the request is over, how it ended stands on top and the request stays readable below.
 
 ### Harmless and dangerous
 
@@ -98,10 +109,10 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 
 | | Harmless | Dangerous |
 |---|---|---|
-| In lists | normal row, key symbol | first, opaque red-outlined card, warning symbol, the word "Strong" |
+| In lists | normal row, dot | first, opaque tinted row with a red edge, warning symbol, the word "strong" |
 | Header | neutral | red danger header |
 | Capabilities | plain | the `high` ones marked |
-| Default action | Approve (prominent) | Deny (prominent) |
+| Default action | Approve (prominent), right | Deny (prominent), in the place where approve is otherwise |
 | Before approve | nothing | tick each capability that is not automatic; approve is disabled until then |
 | Presence prompt | names title and box | the same |
 | Both | approve only on this screen, inactive for the first second, one request at a time, Face ID or Touch ID every time | |
@@ -118,8 +129,8 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Already decided | Who, which way, when; "your answer was not sent" |
 | Expired; withdrawn | Nothing was granted; the agent has to ask again |
 | Box refused the decision | The box's reason; whether it can be decided again |
-| Request changed (`digest_mismatch`) | Reloaded from the start; ticks cleared |
-| Not verified | Which check failed; deny only |
+| Request changed (`digest_mismatch`) | Reloaded from the start; ticks, note and shorter lifetime cleared |
+| Not verified | Which check failed, nothing of its content; the raw bytes one action away; deny only |
 | Not decidable on this device | Read only; which devices can decide it |
 | Unknown kind or version | "Update the app to decide this"; deny only |
 | Tailnet off on this device | "Tailscale is off"; Try again |
@@ -131,9 +142,9 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Device removed, agreed by the owner or stated by an owner-signed roster | Keys deleted; pairing start with the reason |
 | Keychain locked | "Unlock this device"; no pairing offered |
 | Biometry changed | Reading still works; pair again to approve |
-| New approver device | Attention notice on Now and one notification |
+| New approver device | Attention notice on Requests and Boxes, and one notification |
 
-The mockups of the main screens are outside the repository; the report of this planning task names them.
+`apps/scripts/gallery.sh` shows each of them with made-up content.
 
 ### Liquid Glass
 
@@ -147,15 +158,15 @@ Apple's guidance ("Adopting Liquid Glass", the Human Interface Guidelines page o
 | `Button` with `.glass` and `.glassProminent`: the decision bar | The six key-check words |
 | `safeAreaBar` for the decision bar, with the scroll edge effect | Anything inside a sheet or the Mac panel that is content |
 | The Mac menu bar window, the window sidebar, the Settings scene | |
-| On iPhone, the tab view's bottom accessory: "2 requests need you" while on another tab | |
 
 - **Custom `glassEffect`: none planned.** The decision bar is two system glass buttons in one `GlassEffectContainer`. An allowlist file names where a custom effect may appear; it starts empty, and a check script enforces it. (If the owner picks "hold to approve", that one control goes on the list.)
-- **Tint** only on the prominent action; red only on the danger header and destructive actions.
+- **Tint** only on the prominent action; red only for danger and destructive actions.
+- **The tab bar** gives way to the actions of an opened request; no other page hides it.
 - **No custom backgrounds** on bars, sheets or the tab bar; no clear variant.
 - **Widget**: `containerBackground(for: .widget)`, `widgetAccentable` for the count, a layout for the accented rendering mode.
 - **Minimum OS: iOS 26.0 and macOS 26.0.** These are the first versions with the glass components, so the code needs no second, older design. The owner's devices run 27.x; nothing was tested on 26.
 
-Accessibility: semantic text styles only; rows and the action bar stack vertically at accessibility sizes; capability and risk text wraps and is never truncated; colours come from an asset catalog with light, dark and high-contrast variants; Reduce Transparency and Increase Contrast are handled by the system components (and checked for the danger header and the widget); Reduce Motion turns transitions into cross-fades; VoiceOver reads the fixed order with one element per capability; danger is also a symbol, a word and a position.
+Accessibility: semantic text styles only; rows and the action bar stack vertically at accessibility sizes; capability and risk text wraps and is never truncated; colours with a meaning have light, dark and high-contrast values in code, so that a test measures their contrast; Reduce Transparency and Increase Contrast are handled by the system components (and checked for the danger header and the widget); with Reduce Motion states change at once; VoiceOver reads the fixed order with one element per capability; danger is also a symbol, a word and a position.
 
 ### Before push, and where push plugs in
 
