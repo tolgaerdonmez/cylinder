@@ -20,7 +20,7 @@ struct Shot {
         "requests", "quiet", "normal", "strong", "strong-ready", "strong-one-missing", "long", "forged", "unknown-kind",
         "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
         "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "activity", "boxes", "box", "device",
-        "settings", "offline", "removed", "new-device", "pairing", "offered", "words", "pairing-failed", "locked",
+        "settings", "offline", "removed", "new-device", "pairing", "paste", "offered", "words", "pairing-failed", "locked",
         "empty", "phone-cut-off", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
     ]
 
@@ -113,7 +113,7 @@ struct Shot {
         case "new-device":
             two.fixtureRoster.notices = [fixtures.newDeviceNotice]
             session = two
-        case "pairing", "offered", "words", "pairing-failed":
+        case "pairing", "paste", "offered", "words", "pairing-failed":
             let new = FixtureSession.unpaired(.fresh, fixtures)
             switch name {
             case "offered": new.fixturePairing.phase = .offered(fixtures.offer)

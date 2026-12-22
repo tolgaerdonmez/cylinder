@@ -18,7 +18,7 @@ Each app SHALL open on one view, "Requests", that shows in this order: the reque
 - **THEN** the view is shown with that request in its list, not the request screen
 
 ### Requirement: A quiet day says what the agents hold
-With nothing pending the first view SHALL say so with the time the owner was last asked, and SHALL list the grants a person approved in cylinder's plain words; with something pending the grants SHALL be one line.
+With nothing pending the first view SHALL say so with the time the owner was last asked, and SHALL list the grants a person approved in cylinder's plain words, and SHALL count those an orchestrator approved in one line that names it; with something pending the grants SHALL be one line.
 
 #### Scenario: Quiet day
 - **WHEN** no request is pending

@@ -116,7 +116,10 @@ struct RequestsList: View {
                 .buttonStyle(.row)
                 Divider().padding(.leading, Metrics.pad)
             } else {
-                ForEach(approved.prefix(Self.mostHoldings)) { grant in
+                // One by one only what the owner approved. The rest is one line, by who gave it.
+                let own = approved.filter { $0.giver == .owner }
+                let rest = own.dropFirst(Self.mostHoldings) + approved.filter { $0.giver != .owner }
+                ForEach(own.prefix(Self.mostHoldings)) { grant in
                     Button { openRoute(.grant(grant.id)) } label: {
                         GrantRow(grant: grant, reach: grant.reach(among: grants.grants))
                             .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
@@ -124,9 +127,9 @@ struct RequestsList: View {
                     .buttonStyle(.row)
                     Divider().padding(.leading, Metrics.pad + 40)
                 }
-                if approved.count > Self.mostHoldings || automatic > 0 {
+                if !rest.isEmpty || automatic > 0 {
                     Button(action: openAccess) {
-                        AutomaticRow(text: restText(Array(approved.dropFirst(Self.mostHoldings)), automatic))
+                        AutomaticRow(text: restText(Array(rest), automatic, isMore: !own.isEmpty))
                             .padding(.horizontal, Metrics.pad).padding(.vertical, 10)
                     }
                     .buttonStyle(.row)
@@ -136,10 +139,10 @@ struct RequestsList: View {
         }
     }
 
-    private func restText(_ more: [GrantModel], _ automatic: Int) -> String {
-        more.isEmpty
+    private func restText(_ rest: [GrantModel], _ automatic: Int, isMore: Bool) -> String {
+        rest.isEmpty
             ? "\(Wording.count(automatic, "grant")), given automatically"
-            : "And \(Wording.holdings(more, automatic: automatic))"
+            : (isMore ? "And " : "") + Wording.holdings(rest, automatic: automatic)
     }
 
     @ViewBuilder private var earlier: some View {
