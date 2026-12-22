@@ -13,7 +13,10 @@ public struct PairingView<Scanner: View>: View {
     @State private var isPasting = false
     @State private var pasted = ""
     @State private var deviceName: String
+    @FocusState private var focused: Field?
     @Environment(\.approverClock) private var clock
+
+    private enum Field { case link, name }
 
     /// - Parameters:
     ///   - deviceName: the system's name of this device, as a start.
@@ -31,12 +34,22 @@ public struct PairingView<Scanner: View>: View {
     private var pairing: any PairingProviding { session.pairing }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Metrics.gap + 4) { content }
-                .padding(Metrics.pad)
-                .frame(maxWidth: 520, alignment: .leading)
-                .frame(maxWidth: .infinity)
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Metrics.gap + 4) { content }
+                    .padding(Metrics.pad)
+                    .frame(maxWidth: 520, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+            }
+            // The keyboard lifts the bar over the field that is filled in. The field also grows with
+            // the link.
+            .onScrollGeometryChange(for: CGFloat.self) {
+                $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom
+            } action: { _, _ in show(focused, scroll) }
+            .onChange(of: focused) { show(focused, scroll) }
+            .onChange(of: pasted) { show(focused, scroll) }
         }
+        .onChange(of: isPasting, initial: true) { if isPasting { focused = .link } }
         .plainContent()
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 10) { actions }
@@ -62,6 +75,18 @@ public struct PairingView<Scanner: View>: View {
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { isScanning = false } } }
             }
         }
+    }
+
+    private func show(_ field: Field?, _ scroll: ScrollViewProxy) {
+        if let field { scroll.scrollTo(field, anchor: .center) }
+    }
+
+    /// For the gallery: as after "Paste a link".
+    func pasting(_ link: String) -> Self {
+        var copy = self
+        copy._isPasting = State(initialValue: true)
+        copy._pasted = State(initialValue: link)
+        return copy
     }
 
     // MARK: What it says
@@ -112,6 +137,7 @@ public struct PairingView<Scanner: View>: View {
                 .textInputAutocapitalization(.never).keyboardType(.URL)
                 #endif
                 .accessibilityLabel("Pairing link")
+                .focused($focused, equals: .link).id(Field.link)
         }
     }
 
@@ -128,6 +154,7 @@ public struct PairingView<Scanner: View>: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Name of this device").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
             TextField("Name", text: $deviceName).textFieldStyle(.roundedBorder)
+                .focused($focused, equals: .name).id(Field.name)
             if !DeviceName.isAllowed(deviceName) {
                 Text("One line, 1 to 40 characters.").font(.footnote).foregroundStyle(Tone.caution)
             }

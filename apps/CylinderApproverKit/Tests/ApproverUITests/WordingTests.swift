@@ -13,7 +13,8 @@ import Testing
     @Test func times() {
         func left(_ seconds: Double) -> String { Wording.timeLeft(until: now.addingTimeInterval(seconds), now: now) }
         #expect(left(52 * 60) == "52 min left" && left(40) == "40 s left" && left(3 * 3600 + 60) == "3 h left")
-        #expect(left(3599) == "1 h left" || left(3599) == "0 h left")
+        #expect(left(3569) == "59 min left" && left(3570) == "1 h left" && left(3599) == "1 h left")
+        #expect((0..<200_000).allSatisfy { !Wording.short(Double($0)).hasPrefix("0 ") || $0 == 0 })
         #expect(left(5 * 86_400) == "5 days left" && left(0) == "Ended" && left(-5) == "Ended")
         #expect(Wording.ago(now.addingTimeInterval(-10), now: now) == "just now")
         #expect(Wording.ago(now.addingTimeInterval(-240), now: now) == "4 min ago")
