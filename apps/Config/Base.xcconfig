@@ -1,0 +1,80 @@
+// Build settings of every app target. Owned by the scaffold step (apps/README.md, "Shared files").
+// No team, organisation or bundle prefix belongs here: they come from the ignored local file.
+
+// Defaults, for a clone without a local file: ad hoc on the Mac, unsigned on iOS.
+APPROVER_SIGN_MODE = adhoc
+APPROVER_TEAM_ID =
+APPROVER_BUNDLE_PREFIX = dev.cylinder.local
+APPROVER_PUSH = NO
+
+#include? "../Signing.local.xcconfig"
+
+// Versions and language. The first systems with the Liquid Glass components.
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+MACOSX_DEPLOYMENT_TARGET = 26.0
+SWIFT_VERSION = 6.0
+MARKETING_VERSION = 0.1.0
+CURRENT_PROJECT_VERSION = 1
+TARGETED_DEVICE_FAMILY = 1
+
+PRODUCT_NAME = $(TARGET_NAME)
+GENERATE_INFOPLIST_FILE = NO
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+CLANG_ENABLE_MODULES = YES
+SWIFT_EMIT_LOC_STRINGS = YES
+ALWAYS_SEARCH_USER_PATHS = NO
+LD_RUNPATH_SEARCH_PATHS[sdk=macosx*] = $(inherited) @executable_path/../Frameworks
+LD_RUNPATH_SEARCH_PATHS[sdk=iphone*] = $(inherited) @executable_path/Frameworks @executable_path/../../Frameworks
+
+DEBUG_INFORMATION_FORMAT[config=Debug] = dwarf
+DEBUG_INFORMATION_FORMAT[config=Release] = dwarf-with-dsym
+ENABLE_TESTABILITY[config=Debug] = YES
+ONLY_ACTIVE_ARCH[config=Debug] = YES
+SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug] = DEBUG
+SWIFT_OPTIMIZATION_LEVEL[config=Debug] = -Onone
+SWIFT_OPTIMIZATION_LEVEL[config=Release] = -O
+SWIFT_COMPILATION_MODE[config=Release] = wholemodule
+VALIDATE_PRODUCT[config=Release] = YES
+
+// Names derived from the prefix. The apps read them from their Info.plist.
+APPROVER_KEYCHAIN_SERVICE = $(APPROVER_BUNDLE_PREFIX).approver
+APPROVER_APP_GROUP = group.$(APPROVER_BUNDLE_PREFIX).approver
+// `$(AppIdentifierPrefix)` is the team prefix with its dot, empty without a team.
+APPROVER_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(APPROVER_BUNDLE_PREFIX).approver
+
+// Signing, chosen by APPROVER_SIGN_MODE: adhoc | personal | team | release.
+APPROVER_TEAM_adhoc =
+APPROVER_TEAM_personal = $(APPROVER_TEAM_ID)
+APPROVER_TEAM_team = $(APPROVER_TEAM_ID)
+APPROVER_TEAM_release = $(APPROVER_TEAM_ID)
+DEVELOPMENT_TEAM = $(APPROVER_TEAM_$(APPROVER_SIGN_MODE))
+
+APPROVER_STYLE_adhoc = Manual
+APPROVER_STYLE_personal = Automatic
+APPROVER_STYLE_team = Automatic
+APPROVER_STYLE_release = Manual
+CODE_SIGN_STYLE = $(APPROVER_STYLE_$(APPROVER_SIGN_MODE))
+
+APPROVER_MAC_IDENTITY_adhoc = -
+APPROVER_MAC_IDENTITY_personal = Apple Development
+APPROVER_MAC_IDENTITY_team = Apple Development
+APPROVER_MAC_IDENTITY_release = Developer ID Application
+CODE_SIGN_IDENTITY[sdk=macosx*] = $(APPROVER_MAC_IDENTITY_$(APPROVER_SIGN_MODE))
+
+APPROVER_IOS_IDENTITY_adhoc =
+APPROVER_IOS_IDENTITY_personal = Apple Development
+APPROVER_IOS_IDENTITY_team = Apple Development
+APPROVER_IOS_IDENTITY_release = Apple Distribution
+CODE_SIGN_IDENTITY[sdk=iphone*] = $(APPROVER_IOS_IDENTITY_$(APPROVER_SIGN_MODE))
+
+// An ad hoc signature cannot carry a keychain access group: macOS refuses to start such an app.
+APPROVER_MAC_ENTITLEMENTS_adhoc = ApproverMac/ApproverMac.adhoc.entitlements
+APPROVER_MAC_ENTITLEMENTS_personal = ApproverMac/ApproverMac.entitlements
+APPROVER_MAC_ENTITLEMENTS_team = ApproverMac/ApproverMac.entitlements
+APPROVER_MAC_ENTITLEMENTS_release = ApproverMac/ApproverMac.entitlements
+APPROVER_MAC_ENTITLEMENTS = $(APPROVER_MAC_ENTITLEMENTS_$(APPROVER_SIGN_MODE))
+
+// The Mac app is hardened in every mode, and its release configuration never carries the debugging
+// entitlement that Xcode otherwise adds to a development-signed build.
+ENABLE_HARDENED_RUNTIME[sdk=macosx*] = YES
+CODE_SIGN_INJECT_BASE_ENTITLEMENTS[config=Release][sdk=macosx*] = NO
