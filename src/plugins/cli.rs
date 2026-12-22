@@ -671,7 +671,7 @@ fn abandon_capability(name: &str) -> String {
     format!("cylinder:plugins/{name}#abandon")
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one match over every plugin command")]
 async fn dispatch(
     command: PluginCommand,
     app: &App,
@@ -1148,7 +1148,10 @@ async fn verify_pin(
 }
 
 /// `cy plugin sync`: installs every pin of the owner config on this machine.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear flow over every pin, with one report at the end"
+)]
 async fn sync(app: &App, dirs: &Dirs, reason: Option<String>) -> Result<Option<Report>, CyError> {
     let env = env(app, dirs)?;
     let fetcher = fetcher(&env.config)?;

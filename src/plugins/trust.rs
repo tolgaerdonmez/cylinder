@@ -235,7 +235,10 @@ fn io(path: &Path, e: &impl std::fmt::Display) -> TrustError {
 
 /// A plugin's pin in the owner config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[allow(clippy::struct_excessive_bools)] // each is a key of its own in the owner config
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a key of its own in the owner config"
+)]
 pub struct Pin {
     /// The plugin name.
     pub name: String,

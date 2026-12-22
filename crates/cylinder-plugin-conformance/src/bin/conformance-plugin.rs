@@ -22,13 +22,19 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-#[allow(clippy::needless_pass_by_value)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the callers build the value inline with json!"
+)]
 fn put(ctx: &Context, key: &str, value: Value) -> HandlerResult<()> {
     ctx.call("state", "put", json!({ "key": key, "value": value }))
         .map(|_| ())
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "the whole sample plugin, one handler after the other"
+)]
 fn main() {
     let greeter = format!("greeter-{S}");
     Plugin::new()

@@ -168,7 +168,7 @@ fn json_schema_is_available() {
 #[test]
 fn sections_are_read_typed_and_located() {
     #[derive(Debug, Deserialize)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "only that the section parses is tested")]
     struct Kernel {
         strict: bool,
     }

@@ -208,7 +208,10 @@ pub fn waiting(app: &App, what: &str, capability: Option<&str>) {
 
 /// A [`Refusal`] as a command error.
 #[must_use]
-#[allow(clippy::needless_pass_by_value)] // used as `map_err(refusal_error)`
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "used as `map_err(refusal_error)`"
+)]
 pub fn refusal_error(refusal: Refusal) -> CyError {
     CyError::new("approval.refused", refusal.to_string())
 }

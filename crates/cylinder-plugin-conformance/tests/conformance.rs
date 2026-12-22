@@ -25,7 +25,7 @@ async fn harness(dir: &Path, suffix: &str) -> Harness {
 }
 
 /// Scenarios that only exist across the process boundary.
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one scenario over every sample")]
 async fn protocol_only(h: &Harness, s: &str) {
     let svc = format!("greeter-{s}");
     let p = format!("conformance-{s}");

@@ -1,7 +1,10 @@
 //! Shell-script fakes for `kubectl` and `gh`, so the k8s and ssh-keys tests run anywhere `/bin/sh`
 //! does (including the nix build sandbox), and a sandboxed `cy` home for driving the CLI.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

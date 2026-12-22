@@ -137,7 +137,7 @@ fn percent_decode(text: &str) -> Result<String, Refusal> {
     let mut out = Vec::with_capacity(text.len());
     while let Some(b) = bytes.next() {
         out.push(if b == b'%' {
-            nibble(bytes.next())? * 16 + nibble(bytes.next())?
+            (nibble(bytes.next())? << 4) | nibble(bytes.next())?
         } else {
             b
         });
@@ -529,6 +529,7 @@ pub fn words(auth: &PublicKey, decide: &PublicKey, kem: Option<&PublicKey>) -> [
         .iter()
         .fold(0_u128, |bits, b| (bits << 8) | u128::from(*b));
     std::array::from_fn(|i| {
+        #[expect(clippy::arithmetic_side_effects, reason = "`i` is below 6")]
         let index = usize::try_from((bits >> (72 - 11 * (i + 1))) & 0x7ff).unwrap_or_default();
         WORDS.lines().nth(index).unwrap_or_default()
     })

@@ -1,5 +1,9 @@
 //! A hub in this process with a made-up owner, two boxes and two devices.
-#![allow(dead_code, clippy::missing_panics_doc)]
+#![allow(
+    dead_code,
+    clippy::missing_panics_doc,
+    reason = "test support: used in parts, and it panics on purpose"
+)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};

@@ -55,6 +55,10 @@ impl Signer for P256Key {
 ///
 /// # Errors
 /// [`Refusal::Signature`] when `signature` is not a pair of scalars.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the negative of a scalar is a scalar"
+)]
 pub fn other_s(signature: &[u8; 64]) -> Result<[u8; 64], Refusal> {
     let signature =
         p256::ecdsa::Signature::from_slice(signature).map_err(|_| Refusal::Signature)?;

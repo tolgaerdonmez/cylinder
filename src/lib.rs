@@ -5,6 +5,8 @@
 //! project policy inputs and their acceptance, sops-encrypted agent secrets, the `github-app`
 //! plugin, workspaces, the token cache and the `cy` command line.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 pub mod app;
 pub mod approval;
 pub mod approvals_cli;

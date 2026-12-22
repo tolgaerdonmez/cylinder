@@ -14,6 +14,17 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+# Silencing a lint takes a reason, and `expect` reports itself when it is no longer needed.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Leftovers of a session.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+# A forgotten value is not wiped from memory.
+mem_forget = "warn"
+# Joining an absolute path throws the folder away.
+path_buf_push_overwrite = "warn"
 
 [package]
 name = "cylinder"
@@ -82,3 +93,8 @@ trybuild = "1"
 
 [lints]
 workspace = true
+
+# Times, sizes and counts come from strangers too: a number that does not fit stops the call
+# instead of wrapping around into a small one.
+[profile.release]
+overflow-checks = true

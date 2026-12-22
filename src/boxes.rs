@@ -323,7 +323,10 @@ pub fn owner_key(
 
 /// A secrets-path error as a command error.
 #[must_use]
-#[allow(clippy::needless_pass_by_value)] // used as `map_err(secret_error)`
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "used as `map_err(secret_error)`"
+)]
 pub fn secret_error(e: crate::secrets::Error) -> CyError {
     let exit = e.exit_code();
     CyError::new("secret.error", e.to_string()).exit(exit)

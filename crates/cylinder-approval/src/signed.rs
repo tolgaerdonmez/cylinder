@@ -54,11 +54,7 @@ impl Domain {
     /// crate is made and checked over the result of this function.
     #[must_use]
     pub fn signing_bytes(self, body: &[u8]) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.as_str().len() + 1 + body.len());
-        bytes.extend_from_slice(self.as_str().as_bytes());
-        bytes.push(b'\n');
-        bytes.extend_from_slice(body);
-        bytes
+        [self.as_str().as_bytes(), b"\n", body].concat()
     }
 }
 
