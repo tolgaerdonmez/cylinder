@@ -12,6 +12,7 @@ Each numbered group is one piece of implementation-plan.md and one pull request.
 - [x] 1.6 Decide `cy plugin disable` and `remove` of a plugin with a guard as `cylinder:plugins/<name>#disable`, never ask guards about `cylinder:` capabilities, let `disable` work without starting or reading any plugin (every guard broken, files missing), and give the exact command in the refusal and in `cy doctor`; verify the scenarios of "A broken plugin refuses", "Only the owner turns a guard off" and "A guard can always be turned off" pass
 - [x] 1.7 Report `decided_by: "plugin"` in the hub and in `cy axi`; refuse plugins with a guard or a kind on a box with `cy-priv`; list profiles nobody stands behind in `cy doctor`; verify the hub, axi and priv tests named `plugin` pass
 - [x] 1.8 Add the sample `plugins/samples/office-hours`, update `SECURITY.md`, the README, the guide and the replaced requirements in `openspec/changes/plugin-protocol`; verify the guide's commands run as written and `openspec validate plugin-protocol --strict` passes
+- [x] 1.9 Ask the guards in `cy k8s kubeconfig` (view and role), shorten the token, audit a refusal, and name the places that do not ask in `SECURITY.md` and the guide; verify the guard tests in `cargo test --test k8s` pass
 
 ## 2. Kinds
 

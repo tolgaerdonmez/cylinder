@@ -89,10 +89,11 @@ They are removed when the job exits; after a crash or `kill -9` they stay on dis
 There is no plugin sandbox.
 Installs are pinned by content hash, approved per machine, `strong` by default and run no plugin code, but a plugin that is installed and loaded can do anything the owner's user can, including reading cylinder's state.
 Install only plugins you would run as yourself.
-A plugin can declare a guard. Then `cy` asks it about every new request, and it can refuse the request, raise the level of a capability or shorten the lifetime, never the opposite.
+A plugin can declare a guard. Then `cy` asks it about every new request, `cy k8s kubeconfig` included, and it can refuse the request, raise the level of a capability or shorten the lifetime, never the opposite.
 What it answers is checked as untrusted data, and its reason is shown in quotes as the plugin's words. A guard that hangs, crashes, writes too much, answers something else or no longer matches its pin refuses the request; only the owner turns it off (`cy plugin disable <name>`, `strong` by default).
 `cy` starts a guard without the caller's environment and tells it neither a lease nor a token. On a Mac, and on Linux without `cy-priv`, that is a courtesy and no boundary: the guard runs as the same user and could read cylinder's state itself. For the same reason a guard there stops no agent that goes around `cy` or edits the owner config.
 A box with `cy-priv` runs no plugins yet and refuses every new request while a plugin with a guard is enabled in its config.
+Guards are not asked where the owner confirmed the access in person: `cy ssh-keys register` (always `strong`, and a registered key has no lifetime) and `cy exec` (only secrets the owner bound to exactly that program). They are not asked again for what an active or approved grant already covers, so a guard installed later does not stop it: end the grant.
 Nothing else in a grant comes from an installed plugin: none can issue capabilities yet, and none can take the name of a built-in part or replace one.
 
 ### Manifest rollback and the default branch

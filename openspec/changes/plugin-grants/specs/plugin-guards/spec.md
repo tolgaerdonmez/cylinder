@@ -17,8 +17,26 @@ A plugin whose manifest declares a guard SHALL be asked once about every new req
 - **WHEN** a guard denies `github:acme/lib#contents=write` and `cy policy check` is asked about it
 - **THEN** it answers `deny` and names the plugin
 
+### Requirement: Guards are asked about a kubeconfig
+`cy k8s kubeconfig` hands out access without a grant. When the rules make it `auto`, the guards SHALL be asked before anything is minted, with the requester, the capability and the lifetime of the token. Without an installed plugin the command SHALL read and start nothing more than before.
+
+#### Scenario: A role the rules allow
+- **WHEN** an owner rule makes `k8s:acme-data#dagster-operator` `auto` and a guard denies it
+- **THEN** no kubeconfig is written, the command exits 4 with `grant.denied_by_plugin`, and the audit log names the plugin
+
+### Requirement: What a guard does to a kubeconfig
+A shorter lifetime SHALL shorten the token, and SHALL refuse it where Kubernetes gives none that short. A raised or denied capability, or a failed guard, SHALL mint nothing. The refusal SHALL read like that of a grant and SHALL be audited with the plugin's name and reason.
+
+#### Scenario: A shorter kubeconfig
+- **WHEN** a guard shortens a kubeconfig of one hour to fifteen minutes
+- **THEN** the token is asked for with fifteen minutes
+
+#### Scenario: Shorter than Kubernetes can
+- **WHEN** a guard allows five minutes
+- **THEN** no kubeconfig is written
+
 ### Requirement: Guards are asked about nothing else
-Guards SHALL NOT be asked when every capability is already denied, about `cylinder:` capabilities, or when a request is approved, resumed, used or ended.
+Guards SHALL NOT be asked when every capability is already denied, about `cylinder:` capabilities, or when a request is approved, resumed, used or ended. They SHALL NOT be asked by `cy ssh-keys register`, which always needs the owner in person, nor by `cy exec`, which delivers only what the owner bound to that program; the guide and `SECURITY.md` SHALL say so.
 
 #### Scenario: Already denied
 - **WHEN** an owner rule denies the only capability of a request

@@ -25,6 +25,7 @@ use super::approvals;
 use super::trust::{self, OwnerConfig, Pin};
 use crate::app::App;
 use crate::clock::{HOUR, MINUTE, parse_duration};
+use crate::grant::requester_from_env;
 use crate::kernel::prompt::{quoted, sanitize};
 use crate::kernel::{Decision, Verdict};
 use crate::output::{CyError, CyResult};
@@ -520,6 +521,55 @@ fn combine(
     out
 }
 
+/// Asks the guards about `decision`, which the rules made `auto`, before a command hands the access
+/// out at once and without a grant; it is to last `ttl_ms`, and cannot last less than `least_ms`. A
+/// guard that wants it shorter than that refuses it. Without a guard this reads nothing.
+///
+/// # Errors
+///
+/// The pinned plugins cannot be read, and as [`review`].
+pub async fn review_direct(
+    app: &App,
+    decision: &mut Decision,
+    ttl_ms: i64,
+    least_ms: i64,
+) -> CyResult<Reviewed> {
+    let guards = Guards::of(app)?;
+    if guards.is_empty() {
+        return Ok(Reviewed::default());
+    }
+    let (role, parent) = requester_from_env();
+    let mut request = question(app, role)?;
+    request.job = match &parent {
+        Some(id) => crate::grant::get(&*app.journal()?, id)
+            .ok()
+            .map(|g| g.subject),
+        None => None,
+    };
+    request.requester.parent_grant = parent;
+    request.idle_ttl_ms = ttl_ms;
+    request.max_ttl_ms = ttl_ms;
+    let mut reviewed = review(app, &guards, request, std::slice::from_mut(decision)).await?;
+    for note in &mut reviewed.notes {
+        let Some(ms) = note.max_ttl_ms.filter(|ms| *ms < least_ms) else {
+            continue;
+        };
+        if note.code().is_none() {
+            decision.verdict = Verdict::Deny;
+            note.effect = Effect::Denied;
+            note.level = Some(Verdict::Deny);
+            note.capabilities = decision.capability.iter().cloned().collect();
+            decision.reason = Some(format!(
+                "{}\nit allows at most {}, and this access cannot be given for less than {}",
+                refusals(std::slice::from_ref(note)),
+                short(ms),
+                short(least_ms)
+            ));
+        }
+    }
+    Ok(reviewed)
+}
+
 /// Asks every guard about a harmless request nobody makes, for `cy doctor`: what is wrong with each
 /// broken one, by plugin name.
 ///
@@ -542,8 +592,8 @@ pub async fn broken(app: &App) -> CyResult<BTreeMap<String, String>> {
         .collect())
 }
 
-/// A request by `role` that nobody makes: for `cy policy check` and `cy doctor`, with the box's
-/// defaults and without a job, a profile or an explanation.
+/// A request by `role` without a job, a profile or an explanation, with the box's defaults: for
+/// `cy policy check` and `cy doctor`, and the start of what [`review_direct`] asks.
 ///
 /// # Errors
 ///

@@ -788,6 +788,13 @@ pub trait Kube: Send + Sync {
     /// No minter stored, or the review could not run.
     fn check(&self, cluster: &Cluster) -> Result<Review, K8sError>;
 
+    /// The lifetime in seconds of a token asked for with `duration_secs`, or without one.
+    ///
+    /// # Errors
+    ///
+    /// [`K8sError::Usage`] for a duration out of range.
+    fn duration(&self, duration_secs: Option<u32>) -> Result<u32, K8sError>;
+
     /// Mints a view token and writes a view-only kubeconfig to `out` (mode 0600).
     ///
     /// # Errors
@@ -1209,17 +1216,6 @@ impl KubectlProvider {
         Ok((minter, ns, path))
     }
 
-    fn duration(&self, duration_secs: Option<u32>) -> Result<u32, K8sError> {
-        let duration = duration_secs.unwrap_or(self.max_duration_secs);
-        if duration > self.max_duration_secs || duration < MIN_DURATION_SECS {
-            return Err(K8sError::Usage(format!(
-                "duration must be {MIN_DURATION_SECS} to {} seconds",
-                self.max_duration_secs
-            )));
-        }
-        Ok(duration)
-    }
-
     /// Reviews every declared role the minter (at `path`, namespace `ns`, review `minter`) can
     /// mint, each with a fresh shortest-lived token that never leaves a scratch file.
     fn review_roles(
@@ -1365,6 +1361,17 @@ impl Kube for KubectlProvider {
         let mut review = self.kubectl().review_all(&path, &ns, &self.accounts())?;
         review.roles = self.review_roles(&path, &minter, &ns, &review)?;
         Ok(review)
+    }
+
+    fn duration(&self, duration_secs: Option<u32>) -> Result<u32, K8sError> {
+        let duration = duration_secs.unwrap_or(self.max_duration_secs);
+        if duration > self.max_duration_secs || duration < MIN_DURATION_SECS {
+            return Err(K8sError::Usage(format!(
+                "duration must be {MIN_DURATION_SECS} to {} seconds",
+                self.max_duration_secs
+            )));
+        }
+        Ok(duration)
     }
 
     fn mint_view(

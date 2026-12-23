@@ -301,3 +301,25 @@ async fn a_refusal_by_a_plugin_names_it() {
     assert_eq!(item["level"], "notable");
     assert_eq!(item["detail"], reason);
 }
+
+#[tokio::test]
+async fn a_kubeconfig_refused_by_a_plugin_is_notable() {
+    let world = World::new().await;
+    let reason = "refused by plugin office-hours: \"not at night\"";
+    let data = json!({
+        "role": "view", "capability": "k8s:acme-data#view", "verdict": "deny",
+        "decided_by": "plugin", "plugin": "office-hours", "reason": reason,
+    });
+    let record = Log::default().add(world.now(), "k8s.view.refused", "acme-data", &data);
+    world.sync("devbox", |b| b.audit.records.push(record)).await;
+    let feed = world.get("/v1/activity?box=devbox").await;
+    let item = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["action"] == "k8s.view.refused")
+        .unwrap();
+    assert_eq!(item["level"], "notable");
+    assert_eq!(item["decided_by"], "plugin");
+    assert_eq!(item["detail"], reason);
+}

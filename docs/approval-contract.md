@@ -462,7 +462,7 @@ Posting the same signed decision again returns the same `200` (safe to retry). T
   "next_before": 10100 }
 ```
 
-- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by the owner; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by an orchestrator, or before 1.9 by a relayed quote; any denial by an orchestrator; a job got more without the owner being asked; policy or a plugin denied a request; a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
+- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by the owner; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by an orchestrator, or before 1.9 by a relayed quote; any denial by an orchestrator; a job got more without the owner being asked; policy or a plugin denied a request; a plugin refused a kubeconfig (`k8s.view.refused`, `k8s.role.refused`); a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
 - The `title` of `grant.approved` names the scope of what a job asked for ("for one run", "until fix-123 ends"); `detail` does not repeat it. After a partial approval the title says "approved in part" and `detail` names what was refused. `detail` of an orchestrator's decision carries its reason.
 - `decided_by` on events: the values of 5.3 `resolution`, plus `policy` (granted or denied by policy alone, that is `auto` and `deny`) and `plugin` (refused by the guard of an installed plugin; `detail` names the plugin and carries its reason in quotes, which is the plugin's text and not cylinder's).
 - Default `level=notable`: `attention` and `notable` events one by one, `routine` only as one rollup per box per hour. `level=routine` lists every event (use `box`, `from`, `to` to open one rollup). `level=attention` lists only those.
@@ -737,4 +737,5 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - Vectors `request-grant-partial.json` and `decision-approve-partial.json`, and negative cases (section 7).
 - 2026-12-23, 1.12: the guard of an installed plugin can refuse a request. Additions only.
   - `decided_by: "plugin"` on grants and events, `plugin` on grants (5.3); a box says it so that an older hub takes it (appendix).
+  - A kubeconfig that a guard refused is an event of its own (`k8s.view.refused`, `k8s.role.refused`), `notable`; an older hub lists it as `routine`.
   - What a guard raised or shortened stands in `prompt.risk` as one line per plugin, so an older app shows it.

@@ -490,6 +490,7 @@ rules = [
 The manifest then adds an `agent-dagster-operator` service account and a `Role` with exactly those rules; import and `cy k8s check` mint a short token for every role and refuse anything the cluster says it can do beyond its declaration.
 The checked namespaces are the role's, the minter's, `kube-system` and `default` (rules from cluster-wide bindings show up in each); a RoleBinding in any other namespace is not seen, so keep other namespaces' bindings away from these service accounts.
 `cy k8s kubeconfig <cluster> --role dagster-operator --out <file>` is decided as `k8s:<cluster>#dagster-operator` (`strong` until an owner rule says otherwise), re-checks the freshly minted token the same way before writing the file, and records `k8s.role.mint` in audit.
+The guards of installed plugins are asked about both kinds of kubeconfig (see [Guards](#guards-plugins-that-can-refuse)).
 Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`/`bind`/`impersonate` or `kube-system`.
 A role that can create pods can still start a pod that mounts any Secret or runs as any service account of its namespace, so give such a role a namespace that holds nothing else it should not reach.
 
@@ -519,7 +520,7 @@ On a new machine, copy the owner config and run `cy plugin sync`: every pin is f
 
 ### Guards: plugins that can refuse
 
-A plugin with a `[guard]` in its manifest is asked about every new request, from `cy grant` and from a running job, after your rules and the projects' rules have spoken and before anything is stored. It can do three things:
+A plugin with a `[guard]` in its manifest is asked about every new request, from `cy grant`, from a running job and from `cy k8s kubeconfig`, after your rules and the projects' rules have spoken and before anything is stored. It can do three things:
 
 - raise the level of a capability to `word`, `strong` or `deny`; one denied capability denies the request;
 - shorten the lifetime, to five minutes at the least;
@@ -527,7 +528,7 @@ A plugin with a `[guard]` in its manifest is asked about every new request, from
 
 It cannot approve, lower a level, add a capability or lengthen anything. With several guards all are asked at once and the strictest answer counts. `cy policy check` asks them too and gives the same answer as a grant.
 
-The sample `plugins/samples/office-hours` refuses write access outside office hours. Its guard is one script that gets the request as JSON on standard input and prints its answer as JSON (`{}` for "no objection"). From a checkout of this repository:
+The sample `plugins/samples/office-hours` refuses write access outside office hours. Its guard is a script that gets the request as JSON on standard input and prints its answer as JSON (`{}` for "no objection"). From a checkout of this repository:
 
 ```sh
 cy plugin add plugins/samples/office-hours --unsigned
@@ -560,6 +561,18 @@ That is for you to confirm (`strong`, as `cylinder:plugins/<name>#disable`), lik
 
 A guard gets what an approver's device would show of the request, and no lease, token or variable of the caller. It has no sandbox: on a Mac it runs as your user like every plugin. A box with `cy-priv` runs no plugins yet; it refuses every new request while its config enables a plugin with a guard.
 Without an installed plugin nothing is looked up or started for a request.
+
+`cy k8s kubeconfig` gives access at once and without a grant, so a guard decides more there:
+
+- A shorter lifetime shortens the token. Kubernetes gives none for less than ten minutes, so a guard that allows less refuses.
+- A level raised to `word` or `strong` means no kubeconfig, as when your own rules say so: nobody can approve one.
+- The audit log has `k8s.view.refused` or `k8s.role.refused` with the plugin and its reason.
+
+Guards are not asked where access goes out that you confirmed yourself:
+
+- `cy ssh-keys register` always needs you in person, whatever the rules say, and a registered key has no lifetime to shorten.
+- `cy exec` gives a program only the secrets you bound to exactly that program, and you confirmed the binding. It is no request, and schedulers call it often.
+- Active grants go on: running a command, minting a token or resuming an approved grant asks no guard again. End a grant with `cy grant end`.
 
 ## Agent interface: `cy axi`
 
