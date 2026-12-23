@@ -44,6 +44,30 @@ extension CoreTests {
             #expect(await rig.decisions.isEmpty)
         }
 
+        /// A notification starts the app: the link is there before the pairing is read and long before the list.
+        @Test func aLinkStartsTheApp() async throws {
+            let rig = try await Rig.live(.twoPending)
+            await until("both are listed") { rig.session.pending.requests.count == 2 }
+            // Not the one that would be on top by itself.
+            let id = try #require(rig.session.pending.requests.last?.id)
+            rig.session = rig.newSession()
+            let session = rig.session, navigation = PhoneNavigation()
+            session.setForeground(true)
+            let deck = Deck(session: session)
+            deck.isShown = true
+            navigation.showsPages = true
+            #expect(session.phase == .starting && deck.cards.isEmpty)
+            let starts = Task { await session.start() }
+            let route = await session.open(try #require(URL(string: "cylinder-approver://request/\(id)")))
+            navigation.follow(try #require(route), deck)
+            await starts.value
+            #expect(deck.top?.id == id && !navigation.showsPages)
+            await until("the list is there") { deck.cards.count == 2 && deck.top?.content != nil }
+            await ready(try #require(deck.top))
+            #expect(deck.top?.id == id && deck.top?.stand == .open)
+            #expect(await rig.decisions.isEmpty)
+        }
+
         @Test func oneOfTwoIsWhatIsSigned() async throws {
             let rig = try await Rig.live(.inPart)
             let deck = await deck(rig)

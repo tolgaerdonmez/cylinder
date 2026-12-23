@@ -255,6 +255,29 @@ final class TouchTests: XCTestCase {
         waits(1)
     }
 
+    /// What a notification and the widget open, while the app is on another page: the right card comes to the
+    /// top, and nothing is answered.
+    func testALinkOpensItsCard() throws {
+        try start("quiet")
+        isEmpty()
+        let hub = try Hub()
+        _ = try hub.request("docs-typo")
+        waits(1)
+        let id = try hub.request("read-pulls")
+        waits(2)
+        has("Change code in acme/docs")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'access now'")).firstMatch.tap()
+        XCTAssert(app.navigationBars["Access now"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "cylinder-approver://request/\(id)")))
+        // iOS asks when it was not the app itself.
+        let question = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if question.waitForExistence(timeout: 3) { question.buttons.element(boundBy: 1).tap() }
+        has("Read pull requests in acme/site")
+        XCTAssertFalse(app.navigationBars["Access now"].exists)
+        waits(2)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
     // MARK: Pages
 
     func testEndingAccessTakesTwoTaps() throws {
