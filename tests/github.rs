@@ -439,7 +439,7 @@ fn mixed_grant_omits_repositories_only_for_organization_owner() {
     assert_eq!(mints.len(), 2);
     assert_eq!(
         mints[0].json(),
-        json!({"permissions": {"organization_self_hosted_runners": "write", "metadata": "read"}})
+        json!({"permissions": {"organization_self_hosted_runners": "write"}})
     );
     assert_eq!(
         mints[1].json(),
