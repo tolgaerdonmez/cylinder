@@ -14,5 +14,5 @@
 
 ## 3. Proof
 
-- [ ] 3.1 Break every rule once in the real tree, note the message, take it back
-- [ ] 3.2 Run `cargo test --workspace` and time `cargo xtask check` with a warm build
+- [x] 3.1 Break every rule once in the real tree, note the message, take it back
+- [x] 3.2 Run `cargo test --workspace` and time `cargo xtask check` with a warm build

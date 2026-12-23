@@ -515,10 +515,6 @@ pub fn apply_factor(app: &App, id: &str, applied: Applied) -> CyResult<Report> {
 
 /// The one approve transaction: checks `reason` (else the factor in `applied`) against the grant
 /// as it is now and moves it to `approved`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one transaction: check, narrow, store, audit"
-)]
 fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResult<Report> {
     let Applied {
         factor,
