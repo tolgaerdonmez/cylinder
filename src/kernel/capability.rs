@@ -34,11 +34,41 @@ fn word(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// The canonical form of a GitHub name, `owner` or `owner/name` with an optional rest: GitHub
+/// does not tell `Acme/App` from `acme/app`, nor `acme/app.git` from `acme/app`.
+fn github_name(resource: &str) -> Result<String, &'static str> {
+    let mut parts: Vec<String> = resource.split('/').map(str::to_ascii_lowercase).collect();
+    if let Some(name) = parts.get_mut(1) {
+        *name = without_git(name).to_owned();
+    }
+    if parts.iter().any(|p| matches!(p.as_str(), "" | "." | "..")) {
+        return Err("a GitHub resource must be owner or owner/name");
+    }
+    if parts.get(1).is_some_and(|name| without_git(name) != name) {
+        return Err("a repository name cannot end in .git");
+    }
+    Ok(parts.join("/"))
+}
+
+/// `name` without one trailing `.git`, in any case: how git addresses a repository.
+#[must_use]
+pub fn without_git(name: &str) -> &str {
+    name.len()
+        .checked_sub(4)
+        .filter(|i| name.is_char_boundary(*i) && name[*i..].eq_ignore_ascii_case(".git"))
+        .map_or(name, |i| &name[..i])
+}
+
 impl Capability {
     /// Parses `provider:resource#access`.
     ///
     /// Provider: `[a-z0-9-]+`. Resource: 1 to 256 of `[A-Za-z0-9._/-]`. Access: `[a-z0-9-]+`,
     /// optionally `=` and another such word (`contents=write`).
+    ///
+    /// The result is canonical: a `github:` or `policy:` resource is in lower case and without a
+    /// trailing `.git`, whoever wrote it how. A `secret:` resource keeps its spelling, since its
+    /// file and key are told apart by case; only `.git` after the project is dropped. Rules
+    /// compare names as GitHub does ([`super::rules::matches`]).
     ///
     /// # Errors
     ///
@@ -69,9 +99,23 @@ impl Capability {
         if !access_ok {
             return Err(err("access must be [a-z0-9-]+ or name=value"));
         }
+        let resource = match provider {
+            "github" | "policy" => github_name(resource).map_err(err)?,
+            "secret" => {
+                let mut parts: Vec<&str> = resource.split('/').collect();
+                if let Some(name) = parts.get_mut(1) {
+                    *name = without_git(name);
+                }
+                if parts.iter().any(|p| matches!(*p, "" | "." | "..")) {
+                    return Err(err("a secret resource must not have empty or dot segments"));
+                }
+                parts.join("/")
+            }
+            _ => resource.to_owned(),
+        };
         Ok(Self {
             provider: provider.to_owned(),
-            resource: resource.to_owned(),
+            resource,
             access: access.to_owned(),
         })
     }
@@ -119,5 +163,44 @@ impl<'de> Deserialize<'de> for Capability {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         Self::parse(&s).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repository_has_one_spelling() {
+        for spelling in ["acme/lib", "Acme/Lib", "ACME/LIB.git", "acme/lib.GIT"] {
+            let c = Capability::parse(&format!("github:{spelling}#contents=read")).unwrap();
+            assert_eq!(c.to_string(), "github:acme/lib#contents=read");
+        }
+        let c = Capability::parse("policy:Acme/Lib#accept").unwrap();
+        assert_eq!(c.resource(), "acme/lib");
+        let c = Capability::parse("secret:Acme/Ops.git/Agent/Key#read").unwrap();
+        assert_eq!(c.resource(), "Acme/Ops/Agent/Key");
+        let c = Capability::parse("deploy:Web#run").unwrap();
+        assert_eq!(c.resource(), "Web");
+    }
+
+    #[test]
+    fn what_has_no_canonical_form_is_refused() {
+        for bad in [
+            "github:acme/lib/#contents=read",
+            "github:/acme/lib#contents=read",
+            "github:acme//lib#contents=read",
+            "github:acme/./lib#contents=read",
+            "github:acme/../lib#contents=read",
+            "github:acme/lib.git.git#contents=read",
+            "github:acme/.git#contents=read",
+            "github:acme/%6cib#contents=read",
+            "github:acme/l\u{131}b#contents=read",
+            "github:\u{212a}acme/lib#contents=read",
+            "secret:acme/ops//key#read",
+            "secret:acme/ops/../key#read",
+        ] {
+            assert!(Capability::parse(bad).is_err(), "{bad}");
+        }
     }
 }

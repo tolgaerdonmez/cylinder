@@ -331,7 +331,7 @@ impl Checkout {
             .map_err(|_| Error::Failed("the secrets manifest is not UTF-8".to_owned()))?;
         let sig = String::from_utf8_lossy(&sig);
         let m = manifest::verify(&text, &sig, key)?;
-        if m.project != project {
+        if !m.project.eq_ignore_ascii_case(project) {
             return Err(Error::Failed(format!(
                 "the secrets manifest is for `{}`, not `{project}`",
                 m.project

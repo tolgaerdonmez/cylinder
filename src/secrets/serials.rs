@@ -79,12 +79,17 @@ fn keychain_root(state_dir: &Path) -> Result<Option<Root>> {
     }
 }
 
+/// The highest serial recorded for `project` under any spelling of its name.
 fn seen_in(file: &BTreeMap<String, u64>, root: Option<&Root>, project: &str) -> u64 {
-    let in_file = file.get(project).copied().unwrap_or(0);
-    let in_root = root
-        .and_then(|r| r.serials.get(project).copied())
-        .unwrap_or(0);
-    in_file.max(in_root)
+    let of = |serials: &BTreeMap<String, u64>| {
+        serials
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(project))
+            .map(|(_, serial)| *serial)
+            .max()
+            .unwrap_or(0)
+    };
+    of(file).max(root.map_or(0, |r| of(&r.serials)))
 }
 
 /// The highest serial this box has accepted for `project`; 0 when none.
@@ -163,6 +168,17 @@ pub fn admit(state_dir: &Path, project: &str, serial: u64) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_has_one_serial_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path();
+        admit(state, "Acme/App", 7).unwrap();
+        assert_eq!(highest(state, "acme/app").unwrap(), 7);
+        admit(state, "acme/app", 6).unwrap_err();
+        assert_eq!(admit(state, "acme/app", 8).unwrap(), 7);
+        admit(state, "Acme/App", 7).unwrap_err();
+    }
 
     #[test]
     fn first_use_then_only_forward() {

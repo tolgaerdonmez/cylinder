@@ -1,8 +1,8 @@
 //! The per-grant token cache shared by the credential helper and the `gh` shim (L-3, L-10).
 //!
 //! `state/tokens/<grant>/<owner>.json` holds the token a grant uses for one owner and when it
-//! expires. A grant that was approved in part may allow different things on its repositories, which
-//! one token cannot: it has one per repository, in `<owner>@<repo>.json`. Readers never lock: entries are replaced by atomic rename. A process that finds fewer
+//! expires. A grant may allow different things on its repositories, which one token cannot: it then has one
+//! per repository, in `<owner>@<repo>.json`. Readers never lock: entries are replaced by atomic rename. A process that finds fewer
 //! than ten minutes left takes `<owner>.lock`, re-reads (another process may have minted while it
 //! waited) and only then mints, so at most one mint per grant and owner is in flight.
 //!
@@ -66,12 +66,53 @@ fn valid_owner(owner: &str) -> CyResult<()> {
     }
 }
 
+/// The names of the grant's repositories of `owner`.
+fn repositories(grant: &Grant, owner: &str) -> Vec<String> {
+    grant
+        .request
+        .repos
+        .iter()
+        .filter_map(|r| {
+            let (o, name) = r.split_once('/')?;
+            o.eq_ignore_ascii_case(owner).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// The permissions `capabilities` give on `resource` itself.
+fn on(capabilities: &[Capability], resource: &str) -> BTreeMap<String, String> {
+    let there: Vec<_> = capabilities
+        .iter()
+        .filter(|c| c.provider() == "github" && c.resource().eq_ignore_ascii_case(resource))
+        .cloned()
+        .collect();
+    permissions(&there)
+}
+
+/// Whether `owner`'s repositories need a token each. GitHub gives one set of permissions to all
+/// repositories of a token, so one token serves them only when they have the same, and when the
+/// organization's own access, whose token names no repository, is not among them.
+fn token_each(grant: &Grant, owner: &str) -> bool {
+    if grant.request.mode != Mode::AppBot {
+        return false;
+    }
+    let capabilities = grant.request.parsed();
+    let mut each = repositories(grant, owner)
+        .into_iter()
+        .map(|name| on(&capabilities, &format!("{owner}/{name}")));
+    let Some(first) = each.next() else {
+        return false;
+    };
+    partial::per_repository(grant)
+        || !on(&capabilities, owner).is_empty()
+        || each.any(|other| other != first)
+}
+
 /// The name of `repo` when a token of `grant` is for that repository alone.
 fn single<'a>(grant: &Grant, owner: &str, repo: Option<&'a str>) -> Option<&'a str> {
-    let (account, name) = repo
-        .filter(|_| partial::per_repository(grant))?
-        .split_once('/')?;
-    (account.eq_ignore_ascii_case(owner) && grant.request.covers(repo?)).then_some(name)
+    let (account, name) = repo?.split_once('/')?;
+    (account.eq_ignore_ascii_case(owner) && grant.request.covers(repo?) && token_each(grant, owner))
+        .then_some(name)
 }
 
 /// The cache entry and lock for `owner`, or for its repository `single`. A repository name that
@@ -167,24 +208,17 @@ pub async fn token(
 /// What a token is minted for: the repositories (none is the whole installation) and permissions.
 type Reach = (Option<Vec<String>>, BTreeMap<String, String>);
 
-/// What a token of a grant that was approved in part may do: `capabilities` are the account's.
-/// For one repository, what is allowed there; else the organization's own access, which reaches no
-/// single repository's, or what all repositories have in common.
-fn allowed_part(
+/// What a token for `owner` may do; `capabilities` are the account's. For one repository, what is
+/// allowed there; else the organization's own access, which reaches no single repository's, or what
+/// all repositories have in common.
+fn reach(
     grant: &Grant,
     owner: &str,
     single: Option<&str>,
-    repos: &[String],
     capabilities: &[Capability],
 ) -> CyResult<Reach> {
-    let on = |resource: &str| -> BTreeMap<String, String> {
-        let there: Vec<_> = capabilities
-            .iter()
-            .filter(|c| c.resource().eq_ignore_ascii_case(resource))
-            .cloned()
-            .collect();
-        permissions(&there)
-    };
+    let on = |resource: &str| on(capabilities, resource);
+    let repos = repositories(grant, owner);
     let (repos, allowed) = match single {
         Some(name) => (Some(vec![name.to_owned()]), on(&format!("{owner}/{name}"))),
         None if !on(owner).is_empty() => (None, on(owner)),
@@ -192,7 +226,7 @@ fn allowed_part(
             let mut each = repos.iter().map(|name| on(&format!("{owner}/{name}")));
             let first = each.next().unwrap_or_default();
             let common = each.fold(first, |all, next| common(&all, &next));
-            (Some(repos.to_vec()), common)
+            (Some(repos), common)
         }
     };
     // GitHub takes "no permissions" for "all of them".
@@ -240,22 +274,8 @@ async fn mint(
                         format!("grant `{}` has no installation for `{owner}`", grant.id),
                     )
                 })?;
-            let repos: Vec<String> = grant
-                .request
-                .repos
-                .iter()
-                .filter_map(|r| {
-                    let (o, name) = r.split_once('/')?;
-                    o.eq_ignore_ascii_case(owner).then(|| name.to_owned())
-                })
-                .collect();
             let capabilities = of_account(&partial::of_token(journal, grant)?, owner);
-            let (repos, perms) = if partial::per_repository(grant) {
-                allowed_part(grant, owner, single, &repos, &capabilities)?
-            } else {
-                let organization = capabilities.iter().any(|c| !c.resource().contains('/'));
-                ((!organization).then_some(repos), permissions(&capabilities))
-            };
+            let (repos, perms) = reach(grant, owner, single, &capabilities)?;
             let fiber = grant.fiber_id.clone().unwrap_or_default();
             let (token, expires_at) = github
                 .mint_installation(&cause, &fiber, &installation, repos.as_deref(), &perms)

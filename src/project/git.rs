@@ -121,12 +121,31 @@ impl GitSource {
             .unwrap_or_else(|| format!("https://github.com/{project}.git"))
     }
 
-    /// The private repository of `project`.
+    /// The private repository of `project`: the one that is there, whatever the case it was
+    /// named in, so that a project has one last fetched commit.
     #[must_use]
     pub fn repo_dir(&self, project: &ProjectId) -> PathBuf {
-        self.root
-            .join(project.owner())
-            .join(format!("{}.git", project.repo()))
+        let known = |dir: PathBuf, name: &str| {
+            let mut same: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+                .map(|e| e.path())
+                .collect();
+            same.sort();
+            same.into_iter()
+                .next()
+                .unwrap_or_else(|| dir.join(name.to_ascii_lowercase()))
+        };
+        known(
+            known(self.root.clone(), project.owner()),
+            &format!("{}.git", project.repo()),
+        )
     }
 
     fn ensure(dir: &Path) -> Result<(), String> {
