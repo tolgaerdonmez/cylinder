@@ -35,14 +35,9 @@ final class MenuBarItem: NSObject, Panel {
         if let button = item.button {
             button.target = self
             button.action = #selector(toggle)
-            let label = LabelHost(rootView: ItemLabel(app: app, button: button) { [item] in item.length = $0 })
-            label.translatesAutoresizingMaskIntoConstraints = false
-            button.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                label.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            ])
+            button.font = .systemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .medium)
         }
+        draw()
         // A panel nobody can see is closed, also when he only locked the screen.
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
@@ -50,6 +45,22 @@ final class MenuBarItem: NSObject, Panel {
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    /// Draws the item, and again whenever what it shows changes. Symbol and count are the button's own, so macOS
+    /// gives the item the width and the highlight of every other one.
+    private func draw() {
+        let state = withObservationTracking {
+            app.session.menuBar
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.draw() }
+        }
+        guard let button = item.button else { return }
+        button.image = NSImage(named: state.hasDangerous ? "MenuBarSymbolStrong" : "MenuBarSymbol")
+        button.title = state.pending > 0 ? "\(state.pending)" : ""
+        button.imagePosition = state.pending > 0 ? .imageLeading : .imageOnly
+        // The button hides what is in it from VoiceOver.
+        button.setAccessibilityLabel(MenuBarLabel.spoken(state))
     }
 
     /// Whether the menu bar shows the item now.
@@ -134,28 +145,6 @@ final class MenuBarItem: NSObject, Panel {
 
     private func clickedOutside() {
         if !app.isAnswering, panel.attachedSheet == nil { close() }
-    }
-}
-
-/// Clicks go to the button below.
-private final class LabelHost: NSHostingView<ItemLabel> {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-private struct ItemLabel: View {
-    let app: MacApp
-    let button: NSStatusBarButton
-    let setWidth: (CGFloat) -> Void
-
-    var body: some View {
-        MenuBarLabel(
-            app.session.menuBar, symbol: Image("MenuBarSymbol"), strongSymbol: Image("MenuBarSymbolStrong")
-        )
-            .font(.system(size: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .medium))
-            .fixedSize()
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { setWidth($0 + 14) }
-            // The button hides what is in it from VoiceOver.
-            .onChange(of: app.session.menuBar, initial: true) { button.setAccessibilityLabel(MenuBarLabel.spoken(app.session.menuBar)) }
     }
 }
 
