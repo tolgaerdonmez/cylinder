@@ -11,11 +11,12 @@ use cylinder_approval::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
+use crate::apns::Apns;
 use crate::auth::{self, Call, client, refused};
 use crate::error::{ApiError, ApiResult};
-use crate::grants;
 use crate::serve::{Hub, MAX_BODY, MAX_PAGE, MAX_WAIT_S, Shared, owner_key};
 use crate::store::{Tx, sweep};
+use crate::{grants, push};
 
 /// A box counts as fresh this long after its last call.
 const FRESH_MS: i64 = 180_000;
@@ -33,7 +34,8 @@ pub async fn info(State(hub): State<Shared>) -> ApiResult<Json<Value>> {
         "protocols": ["cylinder-hub/1"], "approval": ["cylinder-approval/1"],
         "hub_id": hub.id, "owner_key_fingerprint": owner.map(|k| k.fingerprint()),
         "time_ms": hub.now(),
-        "features": { "events": true, "push": false, "scope": true, "partial": true },
+        "features": { "events": true, "push": hub.apns.as_ref().is_some_and(Apns::works),
+                      "scope": true, "partial": true },
         "limits": { "max_body_bytes": MAX_BODY, "max_wait_s": MAX_WAIT_S, "max_page": MAX_PAGE,
                     "max_skew_ms": SKEW_MS },
     })))
@@ -537,6 +539,7 @@ pub async fn leave(State(hub): State<Shared>, call: Call) -> ApiResult<StatusCod
         tx.conn
             .execute("UPDATE devices SET left_self = 1 WHERE id = ?1", [&me.id])?;
         withdraw_work(tx, &me.id)?;
+        push::forget_gone(tx)?;
         tx.wake();
         Ok(())
     })?;
@@ -581,20 +584,6 @@ pub fn withdraw_work(tx: &Tx<'_>, device: &str) -> ApiResult<()> {
         grants::touch(tx, &name, &grant)?;
     }
     Ok(())
-}
-
-/// `PUT` and `DELETE /v1/devices/self/push`: reserved.
-///
-/// # Errors
-///
-/// Always: an authentication error or `push_unavailable`.
-pub async fn push(State(hub): State<Shared>, call: Call) -> ApiResult<StatusCode> {
-    client(&hub, &call)?;
-    Err(ApiError::new(
-        501,
-        "push_unavailable",
-        "this hub has no push sender yet",
-    ))
 }
 
 // Pairing

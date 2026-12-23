@@ -79,6 +79,14 @@ CREATE TABLE IF NOT EXISTS nonces (
     signer TEXT NOT NULL, nonce TEXT NOT NULL, digest TEXT NOT NULL, until INTEGER NOT NULL,
     PRIMARY KEY (signer, nonce)
 );
+CREATE TABLE IF NOT EXISTS push_targets (
+    device TEXT PRIMARY KEY, token TEXT NOT NULL, topic TEXT NOT NULL, environment TEXT NOT NULL,
+    since INTEGER NOT NULL, refused TEXT
+);
+CREATE TABLE IF NOT EXISTS pushes (
+    request TEXT NOT NULL, device TEXT NOT NULL, state TEXT NOT NULL, tries INTEGER NOT NULL,
+    next_at INTEGER NOT NULL, PRIMARY KEY (request, device)
+);
 ";
 
 /// The open database.
@@ -355,6 +363,10 @@ pub fn retain(tx: &Tx<'_>) -> ApiResult<()> {
         [tx.now - DAY_MS],
     )?;
     conn.execute("DELETE FROM nonces WHERE until < ?1", [tx.now])?;
+    conn.execute(
+        "DELETE FROM pushes WHERE request NOT IN (SELECT id FROM requests)",
+        [],
+    )?;
     let events = tx.now - KEEP_EVENTS_MS;
     let floor: Option<i64> =
         conn.query_row("SELECT MAX(seq) FROM events WHERE at < ?1", [events], |r| {
