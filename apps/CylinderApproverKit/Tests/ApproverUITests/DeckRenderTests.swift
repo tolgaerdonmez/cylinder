@@ -169,6 +169,15 @@ import Testing
         }
     }
 
+    /// The bar after an answer says and offers exactly what the owner confirmed.
+    @Test(arguments: BarState.all) func theBar(_ state: BarState) async {
+        let session = FixtureSession(fixtures, pending: [state.request, fixtures.advisoryRequest])
+        let deck = Deck(session: session, pace: .init(told: .seconds(60), rest: .seconds(60), quiet: .zero, done: .milliseconds(1), look: .milliseconds(3)))
+        deck.isShown = true
+        await state.play(deck, session.decision(for: state.request.id) as! FixtureDecision)
+        state.check(Screen(DeckView(deck: deck), width: 402, height: 800).spoken)
+    }
+
     /// Every page draws, also with the largest text, and nothing reaches out of the page.
     @Test func everyPage() async {
         let session = FixtureSession(fixtures, pending: [])
