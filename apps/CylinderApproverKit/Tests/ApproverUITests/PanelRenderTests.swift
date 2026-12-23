@@ -11,7 +11,7 @@ import Testing
 
 /// The Mac's panel in every state: that it draws, and what VoiceOver finds in it.
 @MainActor
-@Suite(.serialized) struct PanelRenderTests {
+@Suite(.serialized, .onePanelAtATime) struct PanelRenderTests {
     private let fixtures = Fixtures.fixed
 
     private func inbox(_ session: FixtureSession, admin: FixtureDeviceAdmin? = nil) -> Inbox {

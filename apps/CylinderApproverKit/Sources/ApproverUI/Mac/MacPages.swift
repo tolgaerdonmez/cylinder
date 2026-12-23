@@ -212,10 +212,11 @@ private struct EarlierLines: View {
 private struct EarlierLine: View {
     let request: EarlierRequestModel
     @State private var isOpen = false
+    @Environment(\.accessibilityReduceMotion) private var isStill
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.smooth(duration: 0.2)) { isOpen.toggle() } } label: {
+            Button { withAnimation(isStill ? nil : Motion.animation) { isOpen.toggle() } } label: {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     // Only from bytes that verify. Else cylinder's title, and nothing an agent wrote.
                     Text(verbatim: Words.line(request.content?.capabilities ?? [], or: request.title)).font(Letters.plain).unhyphenated()

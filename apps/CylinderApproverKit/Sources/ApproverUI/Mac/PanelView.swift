@@ -77,6 +77,7 @@ public struct PanelView: View {
                     ) { EmptyView() }
                 }
                 .frame(height: Size.request(in: inbox.room))
+                .sizesWindow(Size.request(in: inbox.room), inbox: inbox)
             }
         }
         .frame(width: Size.panel)
@@ -88,35 +89,80 @@ public struct PanelView: View {
     }
 }
 
-/// One thing at a time.
+/// One thing at a time, in a panel that is as tall as it.
+///
+/// From one to the next there is one movement: the lower edge of the panel goes to its new place, while the one
+/// page dissolves into the other. Everything hangs from the top, so nothing else moves.
+///
+/// The pages have their last size at once and only dissolve. How tall the panel gets is told to its window, which
+/// glides there (`PanelPopover`), or taken from here by one that jumps.
 struct PanelPages: View {
     let inbox: Inbox
     let openSettings: () -> Void
     let quit: () -> Void
+    /// How tall each page in view wants to be. While they dissolve there are two.
+    @State private var heights: [Page: CGFloat] = [:]
+    @Environment(\.panelWindow) private var window
 
-    /// What was there is gone before the new comes: two texts on top of each other are no calm sight.
-    static func change(from x: CGFloat, isStill: Bool) -> AnyTransition {
-        isStill
-            ? .identity
-            : .asymmetric(
-                insertion: .opacity.combined(with: .offset(x: x)).animation(.smooth(duration: 0.22).delay(0.07)),
-                removal: .opacity.animation(.easeOut(duration: 0.07)))
+    private enum Page: Hashable { case note, place(Inbox.Place), request, list }
+
+    private var page: Page {
+        if inbox.writing != nil { return .note }
+        if let place = inbox.pages.last { return .place(place) }
+        return inbox.current == nil ? .list : .request
     }
 
     var body: some View {
-        // The next request comes a little from the right, the list from the left.
-        let come = Self.change(from: 12, isStill: inbox.reduceMotion), back = Self.change(from: -12, isStill: inbox.reduceMotion)
-        let height = Size.request(in: inbox.room)
+        let most = Size.request(in: inbox.room)
         ZStack(alignment: .top) {
             if let outcome = inbox.writing {
-                NotePage(inbox: inbox, outcome: outcome).frame(height: height).transition(come)
+                measured(.note) { NotePage(inbox: inbox, outcome: outcome).frame(height: most) }
             } else if let place = inbox.pages.last {
-                PlacePage(inbox: inbox, place: place).id(place).transition(come)
+                measured(.place(place)) { PlacePage(inbox: inbox, place: place) }.id(place)
             } else if let card = inbox.current {
-                RequestPage(inbox: inbox, card: card).frame(height: height).transition(come)
+                measured(.request) { RequestPage(inbox: inbox, card: card).frame(height: most) }
             } else {
-                RequestList(inbox: inbox, openSettings: openSettings, quit: quit).transition(back)
+                measured(.list) { RequestList(inbox: inbox, openSettings: openSettings, quit: quit) }
             }
+        }
+        // As tall as the page that comes, however tall the one is that goes.
+        .frame(height: window == nil ? heights[page] : nil, alignment: .top)
+        .sizesWindow(heights[page], inbox: inbox)
+    }
+
+    private func measured(_ page: Page, @ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[page] = $0 }
+            .onDisappear { heights[page] = nil }
+            .transition(Self.dissolve(isStill: inbox.reduceMotion))
+    }
+
+    /// What was there goes faster than the new comes: so two texts are hardly ever on top of each other, and the panel
+    /// is never empty.
+    static func dissolve(isStill: Bool) -> AnyTransition {
+        isStill
+            ? .identity
+            : .asymmetric(
+                insertion: .opacity.animation(.easeInOut(duration: 0.2).delay(0.02)),
+                removal: .opacity.animation(.easeOut(duration: 0.11)))
+    }
+}
+
+extension View {
+    /// Tells the window how tall the panel wants to be now.
+    fileprivate func sizesWindow(_ height: CGFloat?, inbox: Inbox) -> some View { modifier(SizesWindow(height: height, inbox: inbox)) }
+}
+
+private struct SizesWindow: ViewModifier {
+    let height: CGFloat?
+    let inbox: Inbox
+    @Environment(\.panelWindow) private var window
+
+    func body(content: Content) -> some View {
+        content.onChange(of: height.map { CGSize(width: Size.panel, height: $0) }, initial: true) { _, size in
+            // Before it is on the screen, and with Reduce Motion, it has its size at once.
+            if let size { window?.go(size, inbox.isShown && inbox.change != nil) }
         }
     }
 }

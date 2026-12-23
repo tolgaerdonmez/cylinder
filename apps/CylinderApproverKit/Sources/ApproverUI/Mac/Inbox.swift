@@ -305,7 +305,7 @@ public final class Inbox: Answering {
 
     // MARK: Answering
 
-    override var change: Animation? { reduceMotion ? nil : .smooth(duration: 0.24) }
+    override var change: Animation? { reduceMotion ? nil : Motion.animation }
     /// Who listens needs longer.
     override var undoTime: Duration { NSWorkspace.shared.isVoiceOverEnabled ? max(pace.undo, .seconds(30)) : pace.undo }
 

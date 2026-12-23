@@ -60,6 +60,21 @@ The apps SHALL remain fully usable with Reduce Transparency, Increase Contrast, 
 - **WHEN** Reduce Motion is on
 - **THEN** state changes appear at once or fade, and no element morphs or slides; a card still follows the finger that pulls it, without leaning
 
+### Requirement: From one page to the next the Mac's panel moves once
+When another page comes into the Mac's panel, or its list gets longer or shorter, only the panel's lower edge SHALL move, in one movement to the height of the page that comes. The upper edge and everything that hangs from it SHALL stay where it is, the one page SHALL dissolve into the other, and the panel SHALL at no moment be empty, show what lies behind its page, or cut off a page at the top.
+
+#### Scenario: From the list to a request
+- **WHEN** the owner opens a request in the panel
+- **THEN** the panel gets taller downwards in one movement while the request appears, and neither its top nor its arrow moves
+
+#### Scenario: From one request to the next
+- **WHEN** an answer brings the next request
+- **THEN** the panel keeps its height, the two answers stand still, and never two words are on top of each other in one of them
+
+#### Scenario: Reduce Motion on the Mac
+- **WHEN** Reduce Motion is on and another page comes
+- **THEN** the page and the height of the panel change at once, in the same step
+
 ### Requirement: Minimum OS versions
 The apps SHALL require iOS 26.0 and macOS 26.0, the first versions with the Liquid Glass components, and SHALL contain no fallback path for older systems.
 

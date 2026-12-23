@@ -25,7 +25,7 @@ struct RequestList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Space.s) {
-                Text(verbatim: title).font(Letters.title).contentTransition(.numericText()).accessibilityAddTraits(.isHeader)
+                Text(verbatim: title).font(Letters.title).contentTransition(.identity).accessibilityAddTraits(.isHeader)
                     .fixedSize()
                 Spacer(minLength: 0)
                 LastAnswer(inbox: inbox).layoutPriority(1)

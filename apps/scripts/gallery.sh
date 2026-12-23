@@ -3,11 +3,16 @@
 #
 #   apps/scripts/gallery.sh mac <out.png> [-dark YES] [-scale 1.4] [-room 420] [-do "<steps>"] <what>
 #   apps/scripts/gallery.sh phone <out.png> [-dark YES] [-text <size>] [-end YES] <what>
+#   apps/scripts/gallery.sh film <folder> [-dark YES] [-still YES]
 #   apps/scripts/gallery.sh build mac|phone
 #
 # <what> is `-screen <name>` (an unknown name lists them), or `-scene <scene of the fake hub>
 # [-index <n>]` for a real session on it. The phone is the booted simulator, or the one named in
 # APPROVER_SIMULATOR; it has to be booted. <size> is a name of `simctl ui content_size`.
+#
+# `film` photographs the Mac's panel in a real popover, outside of every screen, about a hundred times a second while
+# it goes from page to page: a folder for each change, with `frames.tsv` (time, upper and lower edge). The upper edge
+# has to stay. A few single pictures have it elsewhere: the camera caught the window between two frames.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -46,6 +51,11 @@ case ${1:-} in
     shift 2
     "$(swift build --package-path "$GALLERY" --show-bin-path)/Gallery" -out "$out" "$@"
     ;;
+  film)
+    out=${2:?a folder for the pictures}
+    shift 2
+    "$(swift build --package-path "$GALLERY" --show-bin-path)/Gallery" -film "$out" "$@"
+    ;;
   phone)
     out=${2:?a file for the picture}
     shift 2
@@ -67,5 +77,5 @@ case ${1:-} in
     sleep "${WAIT:-3}"
     xcrun simctl io "$SIMULATOR" screenshot --type=png "$out" 2>/dev/null
     ;;
-  *) die "mac, phone or build" ;;
+  *) die "mac, film, phone or build" ;;
 esac

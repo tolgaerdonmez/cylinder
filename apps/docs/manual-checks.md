@@ -22,7 +22,8 @@ What no test can say. Do them on the iPhone and on the Mac before a release, wit
 
 | Check | Expected |
 |---|---|
-| Open a request in the Mac's panel, go back, open another | The panel grows and shrinks downwards, its top stays under the menu bar item. The two answers are always in the same place |
+| Open a request in the Mac's panel, go back, open another. Then "Earlier", "Everything that happened", "Machines", and back | Only the lower edge of the panel moves, in one movement. Its top and its arrow stand still, nothing flickers at the edges, and it is never empty. The two answers are always in the same place |
+| The same with Reduce Motion | Page and height change in one step |
 | Touch ID over the open panel | The panel stays, and approve goes through |
 
 ## Mac app

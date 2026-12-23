@@ -245,6 +245,8 @@ The approver is a separate app. Reasons: it holds approval keys, so it must be a
 
 The panel is an `NSPopover` under an `NSStatusItem`, not a `MenuBarExtra` with the window style. That one closes its window when another one takes the keyboard, as the Touch ID prompt may, and does not tell whether it is open; approve must work under the prompt and must be off while the panel is closed. The app closes the panel itself: with a click outside or on the item, with Esc, and when the screen sleeps or locks.
 
+The panel sets its own height. A popover that takes its size from SwiftUI (`sizingOptions`) jumps: AppKit asks for the ideal size once and gets the last value of an animation, so for a tenth of a second a tall window stands around a short page, with the popover's material above and below it, or a short window cuts a tall page. AppKit's own size animation (`animates` and `contentSize`) has another, shorter curve than the page, so the last line of the list and the lower edge would part. `PanelPopover` therefore moves the window on the display's clock with the curve of the page's animations. The page sits in a view that is always taller than any page and hangs from its top; the ground is painted by AppKit. So SwiftUI draws nothing anew because of the window, and cannot be a frame late. Alternative: one height for all pages. It needs no movement, but a list of two lines would stand in a panel for a whole request.
+
 ## Design Decisions
 
 - **One package, thin apps.** Alternative: two apps with copied protocol code, or the Mac app first and a later extraction. A shared package is the only way the vectors gate both apps, and it lets six agents work in separate directories. The apps hold only entry points, platform glue and plists.

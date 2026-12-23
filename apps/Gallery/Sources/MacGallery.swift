@@ -110,6 +110,7 @@ struct Gallery {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         Task {
+            if let folder = options.string(forKey: "film") { return await Film.run(into: folder) }
             guard let shot = await Shot.fromArguments() else {
                 print("no such screen; names: \(Shot.names.joined(separator: ", "))")
                 exit(2)

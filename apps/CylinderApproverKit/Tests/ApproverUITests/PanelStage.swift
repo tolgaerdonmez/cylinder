@@ -6,6 +6,38 @@ import Testing
 
 @testable import ApproverUI
 
+/// Suites run side by side, but the text size is one for the whole app: a panel would change its size because of a
+/// test of another suite. So of all tests with this only one runs at a time.
+struct OnePanelAtATime: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    private actor Gate {
+        private var isTaken = false
+        private var line: [CheckedContinuation<Void, Never>] = []
+        func enter() async {
+            if isTaken { await withCheckedContinuation { line.append($0) } }
+            isTaken = true
+        }
+        func leave() {
+            if line.isEmpty { isTaken = false } else { line.removeFirst().resume() }
+        }
+    }
+    private static let gate = Gate()
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing work: @Sendable () async throws -> Void) async throws {
+        await Self.gate.enter()
+        do { try await work() } catch {
+            await Self.gate.leave()
+            throw error
+        }
+        await Self.gate.leave()
+    }
+}
+
+extension Trait where Self == OnePanelAtATime {
+    static var onePanelAtATime: Self { Self() }
+}
+
 /// The Mac's panel in a window outside of every screen, with hands that click and type only in it. Nothing
 /// takes the keyboard or the pointer of who works at the Mac.
 @MainActor
@@ -13,13 +45,15 @@ final class PanelStage {
     let session: FixtureSession
     let inbox: Inbox
     let window: NSWindow
+    /// Under the menu bar the panel is in this one. It is not opened: AppKit would put it on the screen.
+    let popover: PanelPopover?
     private(set) var hasClosed = false
     /// The clicks of a double click are this far apart, however busy the Mac is.
     private var heldAt: Date?
     /// Shorter than on a Mac, so that the tests are. The second half of a double click comes well before.
     static let settles: TimeInterval = 0.16
 
-    init(_ requests: [RequestModel], scale: CGFloat = 1, room: CGFloat = 780, admin: FixtureDeviceAdmin? = nil) {
+    init(_ requests: [RequestModel], scale: CGFloat = 1, room: CGFloat = 780, admin: FixtureDeviceAdmin? = nil, inPopover: Bool = false) {
         session = FixtureSession(.fixed, pending: requests)
         inbox = Inbox(
             session: session, admin: admin,
@@ -30,13 +64,19 @@ final class PanelStage {
         inbox.opens()
         NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
         window = QuietKeyWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        popover = inPopover ? PanelPopover() : nil
         inbox.clock = { [weak self] in self?.heldAt ?? .now }
         window.isReleasedWhenClosed = false
         window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-        window.contentViewController = NSHostingController(
-            rootView: PanelView(inbox: inbox, openSettings: {}, quit: {}, close: { [weak self] in self?.hasClosed = true })
-                .environment(\.approverClock, ApproverClock { Fixtures.fixed.now })
-                .environment(\.controlActiveState, .key))
+        let panel = PanelView(inbox: inbox, openSettings: {}, quit: {}, close: { [weak self] in self?.hasClosed = true })
+            .environment(\.approverClock, ApproverClock { Fixtures.fixed.now })
+            .environment(\.controlActiveState, .key)
+        if let popover {
+            popover.hold(panel)
+            window.contentView = popover.contentViewController?.view
+        } else {
+            window.contentViewController = NSHostingController(rootView: panel)
+        }
         window.orderFrontRegardless()
         precondition(!NSScreen.screens.contains { $0.frame.intersects(window.frame) }, "on a screen")
     }

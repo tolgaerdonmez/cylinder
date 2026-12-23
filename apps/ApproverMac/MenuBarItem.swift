@@ -20,7 +20,7 @@ protocol Panel: AnyObject {
 final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
     private let app: MacApp
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-    private let popover = NSPopover()
+    private let popover = PanelPopover()
     private var monitors: [Any] = []
     /// Who had the keyboard before the panel.
     private var previous: NSRunningApplication?
@@ -30,11 +30,7 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
         super.init()
         popover.behavior = .applicationDefined
         popover.delegate = self
-        // The background reaches into the arrow.
-        popover.hasFullSizeContent = true
-        let content = NSHostingController(rootView: PanelContent(app: app, close: { [weak self] in self?.close() }))
-        content.sizingOptions = .preferredContentSize
-        popover.contentViewController = content
+        popover.hold(PanelContent(app: app, close: { [weak self] in self?.close() }))
         app.closePanel = { [weak self] in self?.close() }
 
         if let button = item.button {
@@ -70,6 +66,7 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
             app.inbox.room = (window.screen ?? NSScreen.main).map { $0.visibleFrame.height - 40 } ?? 600
             // Else it takes the look of the menu bar, which goes by the wallpaper.
             popover.appearance = NSApp.effectiveAppearance
+            app.inbox.willOpen()
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
         // For the keyboard: the note field, Esc, VoiceOver.
@@ -80,8 +77,6 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
     @objc func close() { popover.performClose(nil) }
 
     // MARK: Open and closed
-
-    func popoverWillShow(_ notification: Notification) { app.inbox.willOpen() }
 
     func popoverDidShow(_ notification: Notification) {
         app.isPanelOpen = true

@@ -14,7 +14,7 @@ extension Issue {
 /// What must hold when somebody clicks and types in the Mac's panel: the checks of the study he tried, on the
 /// real views. One window at a time.
 @MainActor
-@Suite(.serialized) struct PanelTests {
+@Suite(.serialized, .onePanelAtATime) struct PanelTests {
     private let fixtures = Fixtures.fixed
     /// Seven of them can be answered with a yes; the last names no access that was checked.
     private var eight: [RequestModel] {

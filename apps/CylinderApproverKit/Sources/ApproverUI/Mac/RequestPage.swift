@@ -15,7 +15,7 @@ struct RequestPage: View {
             let sight = inbox.sight(of: card)
             ZStack {
                 RequestText(inbox: inbox, card: card, sight: sight).id(sight)
-                    .transition(PanelPages.change(from: 12, isStill: inbox.reduceMotion))
+                    .transition(PanelPages.dissolve(isStill: inbox.reduceMotion))
             }
             AnswerBar(inbox: inbox, card: card)
         }
@@ -32,7 +32,7 @@ struct PageTop: View {
             Button { inbox.back() } label: {
                 HStack(spacing: Space.s) {
                     Image(systemName: "chevron.left")
-                    Text(verbatim: count == 0 || inbox.pages.count > 1 ? "Back" : "\(count) waiting").contentTransition(.numericText())
+                    Text(verbatim: count == 0 || inbox.pages.count > 1 ? "Back" : "\(count) waiting").contentTransition(.identity)
                 }
                 .font(Letters.smallStrong).foregroundStyle(Ink.quiet)
             }
@@ -485,7 +485,8 @@ private struct AnswerBar: View {
         return Button { inbox.approve() } label: {
             HStack(spacing: Space.s) {
                 if isReady { Image(systemName: PresenceSymbol.name).accessibilityHidden(true) }
-                Text(verbatim: isUnread ? "Read on" : missing ?? Words.yes(card.drawn))
+                // From one request to the next: never two words on top of each other.
+                Text(verbatim: isUnread ? "Read on" : missing ?? Words.yes(card.drawn)).contentTransition(.identity)
                 if isUnread { Image(systemName: "arrow.down").accessibilityHidden(true) }
             }
             .opacity(isReady || isUnread ? 1 : 0.6)
