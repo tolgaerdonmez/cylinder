@@ -1,0 +1,17 @@
+# A guard: cylinder asks it about every new request, and it refuses write access outside office
+# hours. It can only refuse or tighten; whatever it answers, nothing gets easier. Its one script gets
+# the request as JSON on standard input and prints its answer as JSON.
+name = "office-hours"
+version = "1.0.0"
+kind = "script"
+description = "Refuses write access outside office hours"
+author = "cylinder"
+intents = ["reads the clock; no network and no files"]
+
+[guard]
+description = "refuses write access outside office hours"
+run = "./guard.py"
+
+[config]
+from = "integer?" # the first hour in which writes are fine, 7 without it
+to = "integer?"   # the hour in which they stop, 22 without it

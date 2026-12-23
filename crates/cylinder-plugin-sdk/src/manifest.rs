@@ -13,11 +13,14 @@
 //! intents = ["writes shared/greetings in state"]
 //!
 //! [[listen]]
-//! event = "policy/decide"
+//! event = "render/output"
 //! mode = "waterfall"
 //!
 //! [commands.hello]
 //! description = "Say hello"
+//!
+//! [guard]                            # asked about every new request; can refuse or tighten it
+//! description = "No greetings at night"
 //!
 //! [providers.sample]                 # capability `sample:<resource>#<access>`
 //!
@@ -30,8 +33,8 @@
 //! ```
 //!
 //! A script plugin (`kind = "script"`) maps operations to scripts instead of running a protocol
-//! process: `[providers.<name>] issue/revoke`, `[[listen]] run` (emit and parallel only) and
-//! `[commands.<name>] run`.
+//! process: `[guard] run`, `[providers.<name>] issue/revoke`, `[[listen]] run` (emit and parallel
+//! only) and `[commands.<name>] run`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -257,6 +260,20 @@ pub struct ProviderDecl {
     pub revoke: Option<String>,
 }
 
+/// The `[guard]` table: the plugin is asked about every new request and may only make the answer
+/// stricter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GuardDecl {
+    /// What it refuses or tightens, one line, shown when the plugin is installed.
+    #[serde(default)]
+    pub description: String,
+    /// Script plugins: the script to run. It gets the request as JSON on standard input and
+    /// prints its answer as one JSON object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
 /// One `[compensators."<kind>"]` entry: a durable-effect kind the plugin journals and undoes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -319,6 +336,9 @@ pub struct Manifest {
     /// Commands the plugin adds to `cy`.
     #[serde(default)]
     pub commands: BTreeMap<String, CommandDecl>,
+    /// The plugin's guard, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<GuardDecl>,
     /// Capability providers.
     #[serde(default)]
     pub providers: BTreeMap<String, ProviderDecl>,
@@ -331,6 +351,26 @@ pub struct Manifest {
     /// What the plugin says it does (informative, shown and diffed, never enforced).
     #[serde(default)]
     pub intents: Vec<String>,
+}
+
+/// The longest guard description and guard reason, in characters.
+pub const MAX_LINE: usize = 200;
+
+/// Whether `s` is one plain line of at most [`MAX_LINE`] characters: something to read in it, and
+/// no line break, control character, change of writing direction or invisible character.
+#[must_use]
+pub fn is_plain_line(s: &str) -> bool {
+    let refused = |c: char| {
+        c.is_control()
+            || matches!(c,
+                '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    s.trim() == s
+        && s.chars().any(char::is_alphanumeric)
+        && s.chars().count() <= MAX_LINE
+        && !s.chars().any(refused)
 }
 
 fn is_word(s: &str, extra: &[u8]) -> bool {
@@ -507,6 +547,22 @@ impl Manifest {
                 _ => {}
             }
         }
+        if let Some(guard) = &self.guard
+            && !guard.description.is_empty()
+            && !is_plain_line(&guard.description)
+        {
+            return err(
+                "guard.description",
+                format!("must be one plain line of at most {MAX_LINE} characters"),
+            );
+        }
+        match (script, self.guard.as_ref().map(|g| &g.run)) {
+            (true, Some(None)) => return err("guard.run", "needs `run`".to_owned()),
+            (false, Some(Some(_))) => {
+                return err("guard.run", "`run` is only for script plugins".to_owned());
+            }
+            _ => {}
+        }
         for (name, p) in &self.providers {
             let path = format!("providers.{name}");
             if !is_plugin_name(name) {
@@ -617,6 +673,7 @@ impl Manifest {
             commands: self.commands.keys().cloned().collect(),
             providers: self.providers.keys().cloned().collect(),
             compensators: self.kinds().into_keys().collect(),
+            guard: self.guard.is_some(),
         }
     }
 
@@ -649,6 +706,7 @@ impl Manifest {
                 "commands".to_owned(),
                 list(&self.commands.keys().cloned().collect::<Vec<_>>()),
             ),
+            ("guard".to_owned(), guard_line(self)),
             (
                 "providers".to_owned(),
                 list(&self.providers.keys().cloned().collect::<Vec<_>>()),
@@ -669,6 +727,23 @@ pub fn provider_payload() -> Fields {
         "capability".to_owned(),
         "string".to_owned(),
     )]))
+}
+
+fn guard_line(m: &Manifest) -> String {
+    m.guard.as_ref().map_or_else(
+        || "none".to_owned(),
+        |g| {
+            let says = if g.description.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", g.description)
+            };
+            format!(
+                "asked about every new request, and can refuse it or make it stricter; when it \
+                 fails, the request is refused{says}"
+            )
+        },
+    )
 }
 
 fn listen_lines(m: &Manifest) -> Vec<String> {
@@ -711,7 +786,8 @@ pub fn diff(old: &Manifest, new: &Manifest) -> Vec<Change> {
             .map(|(k, (v, _))| format!("{k} (v{v})"))
             .collect::<Vec<_>>()
     };
-    let sets: [(&str, Vec<String>, Vec<String>); 10] = [
+    let guard = |m: &Manifest| m.guard.iter().map(|_| guard_line(m)).collect::<Vec<_>>();
+    let sets: [(&str, Vec<String>, Vec<String>); 11] = [
         ("provides", old.provides.clone(), new.provides.clone()),
         ("inject", old.inject.clone(), new.inject.clone()),
         (
@@ -726,6 +802,7 @@ pub fn diff(old: &Manifest, new: &Manifest) -> Vec<Change> {
             old.commands.keys().cloned().collect(),
             new.commands.keys().cloned().collect(),
         ),
+        ("guard", guard(old), guard(new)),
         (
             "providers",
             old.providers.keys().cloned().collect(),

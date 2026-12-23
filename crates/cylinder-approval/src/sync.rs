@@ -31,6 +31,9 @@ pub enum DecidedBy {
     System,
     /// Policy alone.
     Policy,
+    /// The guard of an installed plugin, since 1.12. A box says `policy` and names the plugin
+    /// beside it, because an older hub refuses a value it does not know.
+    Plugin,
 }
 
 /// What became of a request on its box.

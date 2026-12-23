@@ -724,6 +724,7 @@ dependencies = [
  "cylinder-core",
  "cylinder-plugin-sdk",
  "futures",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.1",

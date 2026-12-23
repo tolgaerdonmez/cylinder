@@ -192,7 +192,7 @@ pub fn test_options() -> HostOptions {
         start_timeout: Duration::from_secs(20),
         call_timeout: Duration::from_secs(20),
         shutdown_grace: Duration::from_secs(2),
-        max_starts: 3,
+        ..HostOptions::default()
     }
 }
 

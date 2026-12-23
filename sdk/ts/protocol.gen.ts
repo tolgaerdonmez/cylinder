@@ -14,6 +14,7 @@ export const METHOD = {
   COMMAND_RUN: "command/run",
   PROVIDER_ISSUE: "provider/issue",
   COMPENSATE: "compensate",
+  GUARD_REVIEW: "guard/review",
   HOST_CALL: "host/call",
   NEXT_INVOKE: "next/invoke",
   EVENT_DISPATCH: "event/dispatch",

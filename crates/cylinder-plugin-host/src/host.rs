@@ -22,9 +22,9 @@ use cylinder_core::{
 use cylinder_plugin_sdk::manifest::{Kind, Manifest};
 use cylinder_plugin_sdk::protocol::{
     CommandRunParams, CommandRunResult, CompensateParams, DispatchParams, EventParams, FiberInfo,
-    InitializeParams, InitializeResult, JournalCommitParams, JournalIntentParams, LogParams,
-    NextInvokeParams, ProviderIssueParams, RegisterKind, RegisterParams, SUPPORTED,
-    ServiceCallParams, code, method,
+    GuardReviewParams, InitializeParams, InitializeResult, JournalCommitParams,
+    JournalIntentParams, LogParams, NextInvokeParams, ProviderIssueParams, RegisterKind,
+    RegisterParams, SUPPORTED, ServiceCallParams, code, method,
 };
 use cylinder_plugin_sdk::rpc::RpcError;
 use futures::future::BoxFuture;
@@ -35,6 +35,7 @@ use tokio::process::Command;
 use tokio::task::JoinHandle;
 
 use crate::bridge::{Bridge, Caller, Forward, JsonService, NextFn};
+use crate::confine::confine;
 use crate::conn::{Conn, Incoming, LogFn};
 use crate::error::HostError;
 use crate::intern::intern;
@@ -110,6 +111,9 @@ pub struct HostOptions {
     pub shutdown_grace: Duration,
     /// How many times a plugin may be started in one run (crash recovery included).
     pub max_starts: u32,
+    /// Starts plugins for one question: without the caller's environment, in a process group of
+    /// their own that is stopped as a whole, and with a limit on what they may write.
+    pub confined: bool,
 }
 
 impl Default for HostOptions {
@@ -119,6 +123,7 @@ impl Default for HostOptions {
             call_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(2),
             max_starts: 3,
+            confined: false,
         }
     }
 }
@@ -138,6 +143,7 @@ struct Live {
     ctx: Ctx,
     installed: Arc<Installed>,
     conn: Option<Arc<Conn>>,
+    starting: Option<Arc<Conn>>,
     starts: u32,
     verified: bool,
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -418,9 +424,8 @@ impl Host {
             .values_mut()
             .filter_map(|l| l.conn.take())
             .collect();
-        for conn in conns {
-            conn.shutdown(self.inner.options.shutdown_grace).await;
-        }
+        let grace = self.inner.options.shutdown_grace;
+        futures::future::join_all(conns.iter().map(|conn| conn.shutdown(grace))).await;
     }
 
     fn record_log(&self, plugin: &str, line: &str) {
@@ -444,6 +449,7 @@ impl Host {
                 ctx: ctx.clone(),
                 installed: installed.clone(),
                 conn: None,
+                starting: None,
                 starts: 0,
                 verified: false,
                 gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -811,6 +817,10 @@ impl PluginRef {
             None => PathBuf::from(&command[0]),
         };
         let mut cmd = Command::new(&program);
+        let confined = inner.options.confined;
+        if confined {
+            confine(&mut cmd);
+        }
         cmd.args(&command[1..])
             .current_dir(&installed.dir)
             .env("CY_PLUGIN", &self.name);
@@ -829,12 +839,18 @@ impl PluginRef {
         if let Some(l) = guard(&inner.live).get_mut(&self.name) {
             l.starts += 1;
         }
-        let conn = Conn::spawn(&self.name, cmd, incoming, log).map_err(|e| HostError::Spawn {
-            plugin: self.name.clone(),
-            command: m.command.join(" "),
-            error: e.to_string(),
+        let conn = Conn::spawn(&self.name, cmd, confined, incoming, log).map_err(|e| {
+            HostError::Spawn {
+                plugin: self.name.clone(),
+                command: m.command.join(" "),
+                error: e.to_string(),
+            }
         })?;
         guard(&inner.spawned).push(self.name.clone());
+        if confined && let Some(l) = guard(&inner.live).get_mut(&self.name) {
+            // Known before it answers, so that `review` can stop it.
+            l.starting = Some(conn.clone());
+        }
         if let Err(e) = self.initialize(&inner, &conn, &installed).await {
             conn.shutdown(inner.options.shutdown_grace).await;
             return Err(e);
@@ -895,6 +911,43 @@ impl PluginRef {
         let conn = self.conn().await?;
         conn.request(method_name, params, self.inner()?.options.call_timeout)
             .await
+    }
+
+    /// Asks the plugin's guard about a request, on a [`HostOptions::confined`] host. It has `limit`
+    /// for all of it, its start included; without an answer by then, or with a failure, it is
+    /// stopped together with everything it started.
+    ///
+    /// # Errors
+    ///
+    /// A start failure, a crash, a flood, a timeout or the plugin's error.
+    pub async fn review(
+        &self,
+        request: &GuardReviewParams,
+        limit: Duration,
+    ) -> Result<Value, HostError> {
+        let asked = self.request(method::GUARD_REVIEW, to_value(request));
+        let answer = tokio::time::timeout(limit, asked)
+            .await
+            .unwrap_or_else(|_| {
+                Err(HostError::Timeout {
+                    plugin: self.name.clone(),
+                    method: method::GUARD_REVIEW.to_owned(),
+                    ms: limit.as_millis(),
+                })
+            });
+        if answer.is_err()
+            && let Ok(inner) = self.inner()
+        {
+            let conns = guard(&inner.live)
+                .get_mut(&self.name)
+                .map(|l| (l.conn.take(), l.starting.take()));
+            if let Some((conn, starting)) = conns {
+                for conn in conn.into_iter().chain(starting) {
+                    conn.kill();
+                }
+            }
+        }
+        answer
     }
 
     /// Sends a notification, starting the plugin in the background if it is not running.
@@ -973,6 +1026,7 @@ impl PluginRef {
                     &env,
                     &[],
                     timeout,
+                    false,
                 )
                 .await?;
                 if !out.success() {
@@ -984,6 +1038,34 @@ impl PluginRef {
                     script,
                     status: out.status.clone(),
                     stderr: format!("stdout is not JSON: {e}"),
+                })
+            }
+            method::GUARD_REVIEW => {
+                let script = m
+                    .guard
+                    .as_ref()
+                    .and_then(|g| g.run.clone())
+                    .ok_or_else(|| missing("the guard"))?;
+                let out = script::run(
+                    &self.name,
+                    &installed.dir,
+                    &script,
+                    &params,
+                    &config,
+                    &[],
+                    timeout,
+                    inner.options.confined,
+                )
+                .await?;
+                if !out.success() {
+                    return Err(out.failure(&self.name, &script));
+                }
+                self.forward_stderr(&inner, &out.stderr);
+                serde_json::from_str(out.stdout.trim()).map_err(|_| {
+                    bad(RpcError::new(
+                        code::INVALID_PARAMS,
+                        "the answer is not one JSON object",
+                    ))
                 })
             }
             method::COMPENSATE => {
@@ -1007,6 +1089,7 @@ impl PluginRef {
                     &env,
                     &[],
                     timeout,
+                    false,
                 )
                 .await?;
                 if !out.success() {
@@ -1033,6 +1116,7 @@ impl PluginRef {
                     &env,
                     &[],
                     timeout,
+                    false,
                 )
                 .await?;
                 if !out.success() {
@@ -1059,6 +1143,7 @@ impl PluginRef {
                     &env,
                     &p.args,
                     timeout,
+                    false,
                 )
                 .await?;
                 self.forward_stderr(&inner, &out.stderr);

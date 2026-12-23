@@ -109,7 +109,9 @@ fn level(entry: &Entry) -> Level {
             Level::Attention
         }
         "grant.approved" if job || decided_by != Some("policy") => Level::Notable,
-        "grant.denied" if matches!(decided_by, Some("policy" | "orchestrator")) => Level::Notable,
+        "grant.denied" if matches!(decided_by, Some("policy" | "plugin" | "orchestrator")) => {
+            Level::Notable
+        }
         "grant.denied" => Level::Attention,
         "grant.ended" if by_owner(decided_by) => Level::Attention,
         "grant.failed" | "grant.issue_failed" => Level::Notable,

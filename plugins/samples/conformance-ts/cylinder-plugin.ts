@@ -121,6 +121,15 @@ function nextFor(conn: Conn, token: string): Next {
   return next;
 }
 
+/** What a guard answers: `levels` maps a capability to `word`, `strong` or `deny`. */
+export interface Verdicts {
+  levels?: Record<string, "word" | "strong" | "deny">;
+  /** A shorter longest lifetime, at least five minutes. */
+  max_ttl_ms?: number;
+  /** Why, in one plain line of at most 200 characters. */
+  reason?: string;
+}
+
 type Mode = "emit" | "parallel" | "serial" | "waterfall";
 
 /** A plugin under construction: register handlers, then `serve()`. */
@@ -130,6 +139,7 @@ export class Plugin {
   private commands = new Map<string, Handler<[Context, string[]], Json>>();
   private providers = new Map<string, Handler<[Context, Json], Json>>();
   private compensators = new Map<string, Handler<[Context, Json], void>>();
+  private review?: Handler<[Context, Json], Verdicts | null | undefined | void>;
   protocolVersion: string = PROTOCOL_VERSION;
 
   service(service: string, method: string, fn: Handler<[Context, Json], Json>): this {
@@ -156,6 +166,15 @@ export class Plugin {
 
   compensator(kind: string, fn: Handler<[Context, Json], void>): this {
     this.compensators.set(kind, fn);
+    return this;
+  }
+
+  /**
+   * Judges every new request (the manifest needs a `[guard]`). It can only make the request
+   * stricter; nothing or `{}` is no objection.
+   */
+  guard(fn: Handler<[Context, Json], Verdicts | null | undefined | void>): this {
+    this.review = fn;
     return this;
   }
 
@@ -201,6 +220,10 @@ export class Plugin {
         if (!fn) throw missing(params.kind);
         await fn(ctx, params);
         return null;
+      }
+      case METHOD.GUARD_REVIEW: {
+        if (!this.review) throw missing("the guard");
+        return (await this.review(ctx, params)) ?? {};
       }
       default:
         throw missing(method);

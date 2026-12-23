@@ -9,7 +9,7 @@ version = "1.0.0"
 command = ["python3", "plugin.py"]
 provides = ["greeter"]
 [[listen]]
-event = "policy/decide"
+event = "state/changed"
 mode = "waterfall"
 [providers.sample]
 [compensators."greeter.cleanup"]
@@ -31,7 +31,7 @@ fn a_valid_manifest_parses_with_its_kinds() {
     assert!(kinds.contains_key("greeter.sample.revoke"));
     let wired = m.wired();
     assert_eq!(wired.services, vec!["greeter"]);
-    assert_eq!(wired.listen[0].event, "policy/decide");
+    assert_eq!(wired.listen[0].event, "state/changed");
 }
 
 #[test]
@@ -182,4 +182,75 @@ fn diff_names_what_changed() {
     );
     assert!(has("intents", "added", "example.com"), "{changes:?}");
     assert_eq!(diff(&old, &old), Vec::new());
+}
+
+#[test]
+fn a_guard_is_declared_shown_and_diffed() {
+    let plain = parse(BASE).unwrap();
+    assert!(!plain.wired().guard);
+    let shown = |m: &Manifest| {
+        let line = m.summary().into_iter().find(|(key, _)| key == "guard");
+        line.unwrap().1
+    };
+    assert_eq!(shown(&plain), "none");
+    let with = |guard: &str| {
+        BASE.replace(
+            "[providers.sample]",
+            &format!("{guard}\n[providers.sample]"),
+        )
+    };
+    let guarded = parse(&with("[guard]\ndescription = \"no writes at night\"")).unwrap();
+    assert!(guarded.wired().guard);
+    let line = shown(&guarded);
+    assert!(line.contains("every new request"), "{line}");
+    assert!(line.contains("no writes at night"), "{line}");
+    let changes = diff(&plain, &guarded);
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.field == "guard" && c.change == "added")
+    );
+    // A plugin without one is told nothing new.
+    let wired = serde_json::to_value(plain.wired()).unwrap();
+    assert!(wired.get("guard").is_none(), "{wired}");
+
+    for (guard, path) in [
+        ("[guard]\nrun = \"./x.sh\"", "guard.run"),
+        ("[guard]\ndescription = \"a\\nb\"", "guard.description"),
+        ("[guard]\ndescription = \"a\\u202eb\"", "guard.description"),
+    ] {
+        assert_eq!(parse(&with(guard)).unwrap_err().path, path);
+    }
+    let script = "name = \"g\"\nversion = \"1\"\nkind = \"script\"\n[guard]\n";
+    assert_eq!(parse(script).unwrap_err().path, "guard.run");
+    parse(&format!("{script}run = \"./guard.sh\"\n")).unwrap();
+}
+
+#[test]
+fn a_plain_line_holds_nothing_unseen() {
+    use cylinder_plugin_sdk::manifest::{MAX_LINE, is_plain_line};
+    for good in ["no writes after 22:00", "çok geç", "x", "\"quoted\""] {
+        assert!(is_plain_line(good), "{good:?}");
+    }
+    for bad in [
+        "",
+        " ",
+        " padded",
+        "a\nb",
+        "a\u{7}b",
+        "a\u{9b}b",
+        "a\u{2028}b",
+        "a\u{202e}b",
+        "a\u{2066}b",
+        "a\u{200f}b",
+        "a\u{200b}b",
+        "a\u{feff}b",
+        "a\u{ad}b",
+        "a\u{e0041}b",
+        "...",
+    ] {
+        assert!(!is_plain_line(bad), "{bad:?}");
+    }
+    assert!(is_plain_line(&"ü".repeat(MAX_LINE)));
+    assert!(!is_plain_line(&"ü".repeat(MAX_LINE + 1)));
 }

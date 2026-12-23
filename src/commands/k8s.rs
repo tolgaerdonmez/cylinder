@@ -162,12 +162,12 @@ pub async fn k8s(app: &App, cluster: &str, action: K8sAction) -> CyResult<Report
         return Ok(Report::ok(json!({ "manifest": manifest }), manifest));
     }
     let host = boot(app).await?;
-    let out = k8s_on(app, &host, &cluster, action).await;
+    let out = k8s_on(app, &host, &cluster, action);
     host.stop().await;
     out
 }
 
-async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) -> CyResult<Report> {
+fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) -> CyResult<Report> {
     let kube = host.k8s().ok_or_else(|| {
         CyError::new("k8s.unavailable", "no plugin provides `k8s`")
             .hint("enable `k8s` or install a provider")
@@ -231,8 +231,7 @@ async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) ->
                     .config
                     .owner
                     .kernel(requester_from_env().0)
-                    .decide(&host.ctx(), &cluster.view_capability())
-                    .await;
+                    .decide(&cluster.view_capability());
                 view(app, &*kube, cluster, &decision, duration_secs, &out)
             }
             Some(name) => {
@@ -258,8 +257,7 @@ async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) ->
                     .config
                     .owner
                     .kernel(requester_from_env().0)
-                    .decide(&host.ctx(), &cluster.role_capability(name))
-                    .await;
+                    .decide(&cluster.role_capability(name));
                 role_kubeconfig(app, &*kube, cluster, name, &decision, duration_secs, &out)
             }
         },
@@ -362,17 +360,12 @@ fn view(
 /// operation.
 pub async fn ssh_keys(app: &App, name: Option<String>, register: bool) -> CyResult<Report> {
     let host = boot(app).await?;
-    let out = ssh_keys_on(app, &host, name, register).await;
+    let out = ssh_keys_on(app, &host, name, register);
     host.stop().await;
     out
 }
 
-async fn ssh_keys_on(
-    app: &App,
-    host: &Host,
-    name: Option<String>,
-    register: bool,
-) -> CyResult<Report> {
+fn ssh_keys_on(app: &App, host: &Host, name: Option<String>, register: bool) -> CyResult<Report> {
     let keys: Arc<dyn sshkeys::SshKeys> = host.ssh_keys().ok_or_else(|| {
         CyError::new("ssh_keys.unavailable", "no plugin provides `ssh-keys`")
             .hint("enable `ssh-keys` or install a provider")
@@ -412,8 +405,7 @@ async fn ssh_keys_on(
         .config
         .owner
         .kernel(requester_from_env().0)
-        .decide(&host.ctx(), &name.register_capability())
-        .await;
+        .decide(&name.register_capability());
     decision.verdict = sshkeys::register_verdict(decision.verdict);
     let passphrase_hint = "it needs the owner's passphrase at a terminal (`cy passphrase set` \
                            once, then `cy ssh-keys register` at a terminal)";

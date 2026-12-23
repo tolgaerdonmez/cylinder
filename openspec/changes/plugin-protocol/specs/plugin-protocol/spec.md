@@ -154,7 +154,7 @@ The host SHALL provide a `state` service: transactional JSON documents stored in
 - **THEN** the native plugin sees the value and a `state/changed` event was emitted
 
 ### Requirement: Lazy start and eager security listeners
-A plugin's process SHALL start only when the current command calls into it (a service call, a listener dispatch, a command, a provider or a compensator). Listeners on security events (`policy/decide`, `grant/approve`, `render/output`, `cy/command`, `lease/minted`) SHALL start eagerly for every command that fires those events, before the command acts; failing to start them, or a listener error or timeout there, SHALL fail closed. A command that needs no plugin SHALL start none.
+A plugin's process SHALL start only when the current command calls into it (a service call, a listener dispatch, a command, a provider or a compensator). Listeners on the security event `render/output` SHALL start eagerly for every command that fires it, before the command acts; failing to start them, or a listener error or timeout there, SHALL fail closed. A command that needs no plugin SHALL start none.
 
 #### Scenario: Only the plugin on the path starts
 - **WHEN** three plugins are installed and the command calls a service of one of them
@@ -165,7 +165,7 @@ A plugin's process SHALL start only when the current command calls into it (a se
 - **THEN** no plugin process was started
 
 #### Scenario: Security listener starts eagerly
-- **WHEN** a command declares it fires `policy/decide` and a plugin listens to it
+- **WHEN** a command declares it fires `render/output` and a plugin listens to it
 - **THEN** that plugin is running before the event is dispatched
 
 #### Scenario: Crashing redaction plugin fails output closed
@@ -173,33 +173,11 @@ A plugin's process SHALL start only when the current command calls into it (a se
 - **THEN** nothing of that output is printed and the command fails with a structured error
 
 ### Requirement: Crash and hang mid-call
-When a plugin process exits while calls are pending, every pending call SHALL fail with a structured error naming the plugin and its exit status, and a later call SHALL be able to start a fresh process. A call that does not answer within the configured timeout SHALL fail with a structured timeout error; on a security event that error SHALL deny. A grant whose provider crashed mid-issue SHALL be rolled back, including the crashed provider's own journaled intent.
+When a plugin process exits while calls are pending, every pending call SHALL fail with a structured error naming the plugin and its exit status, and a later call SHALL be able to start a fresh process. A call that does not answer within the configured timeout SHALL fail with a structured timeout error; on a security event that error SHALL fail closed. A grant whose provider crashed mid-issue SHALL be rolled back, including the crashed provider's own journaled intent.
 
 #### Scenario: Crash during issue rolls back
 - **WHEN** a grant's first capability issues and the second capability's protocol provider crashes during `issue`
 - **THEN** the grant fails with a structured "plugin crashed" error and both effects are compensated
-
-#### Scenario: Hung policy listener denies
-- **WHEN** a protocol `policy/decide` listener never answers
-- **THEN** the decision is `deny` with a timeout reason after the configured timeout
-
-### Requirement: Kernel invariants hold for protocol plugins
-Protocol plugins SHALL be bound by the same kernel invariants as native plugins: a `policy/decide` answer can only make the verdict stricter, and providing `policy` or `approvals` from a plugin other than the owner-designated one SHALL be refused unless the owner config allows it and a `strong` factor record backs it.
-
-#### Scenario: Looser plugin answer overridden
-- **WHEN** a protocol listener answers `auto` for a capability whose floor is `strong`
-- **THEN** the final verdict is `strong`
-
-#### Scenario: Replacement policy provider refused
-- **WHEN** a protocol plugin provides `policy` and the owner config does not allow replacement
-- **THEN** the plugin fails with the kernel's refusal
-
-### Requirement: No privileged first-party plugin
-A first-party plugin SHALL be replaceable: disabling it in the owner config and installing a protocol plugin that provides the same service and capability provider SHALL let the grant flow work end to end unchanged.
-
-#### Scenario: Replace the GitHub plugin
-- **WHEN** the native `github-app` plugin is disabled and a protocol plugin provides `github` and the `github` capability provider
-- **THEN** a grant for a `github:` capability is issued by the protocol plugin and ending it runs that plugin's compensator
 
 ### Requirement: SDKs and schema
 The protocol's message types SHALL have one source, from which `cy plugin schema` prints a JSON Schema and from which the constants of the TypeScript and Python SDKs are generated. Rust, TypeScript and Python SDKs SHALL let an author implement handlers and call `serve()` without reading cylinder's source.

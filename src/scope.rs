@@ -1,18 +1,20 @@
 //! Project scopes: one runtime scope per project, holding the `project` service.
 //!
-//! Decisions for a project are made through its scope, so plugins running there read
-//! `ctx.project()` for the project's name, commit and policy state. The `policy` service stays
-//! shared with the root scope, so a policy provider the owner installed keeps applying.
+//! Decisions for a project are made through its scope: `ctx.project()` there has the project's
+//! name, commit and policy state.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cylinder_core::{Ctx, ScopeHandle, Service};
+use cylinder_plugin_sdk::protocol::GuardReviewParams;
 
+use crate::app::App;
 use crate::host::Host;
 use crate::kernel::{Capability, Decision, Kernel, ProjectState, Requester};
 use crate::output::{CyError, CyResult};
-use crate::policy::{Owner, ProjectView};
+use crate::plugins::guards::{self, Guards, Reviewed};
+use crate::policy::ProjectView;
 use crate::project::{ProjectId, acceptance};
 
 /// What plugins in a project scope learn about the project.
@@ -84,18 +86,19 @@ impl ProjectScope {
         self.scope.ctx()
     }
 
-    /// Decides `capability` for the project, inside its scope.
-    pub async fn decide(&self, capability: &str) -> Decision {
-        self.kernel.decide(&self.ctx(), capability).await
+    /// Decides `capability` for the project.
+    #[must_use]
+    pub fn decide(&self, capability: &str) -> Decision {
+        self.kernel.decide(capability)
     }
 }
 
 /// How one request is decided: by the owner's rules for whoever asks, tightened by the own policy
-/// of every project it touches. `cy grant` and `cy policy check` both decide through this.
+/// of every project it touches, tightened by the guards of installed plugins. `cy grant` and `cy policy check` both decide through this.
 #[derive(Debug)]
 pub struct Decider {
-    ctx: Ctx,
     kernel: Kernel,
+    guards: Guards,
     projects: Vec<ProjectScope>,
     /// Projects the owner listed whose policy could never be read, with the reason.
     pub unread: Vec<String>,
@@ -122,19 +125,20 @@ impl Decider {
     ///
     /// # Errors
     ///
-    /// The accepted policies cannot be read, a project scope cannot be opened, or nothing provides
+    /// The pinned plugins or accepted policies cannot be read, a project scope cannot be opened, or nothing provides
     /// `project-source` for a project that needs it.
     pub async fn new(
+        app: &App,
         host: &Host,
-        owner: &Owner,
         role: Requester,
         repos: &[String],
         capabilities: &[String],
         named: Option<&ProjectId>,
     ) -> CyResult<Self> {
+        let owner = &app.config.owner;
         let mut decider = Self {
-            ctx: host.ctx(),
             kernel: owner.kernel(role),
+            guards: Guards::of(app)?,
             projects: Vec::new(),
             unread: Vec::new(),
             views: Vec::new(),
@@ -183,7 +187,7 @@ impl Decider {
             match &view.current {
                 Err(e) if !needed => decider.unread.push(format!("{}: {e}", view.id)),
                 _ => {
-                    let scope = ProjectScope::open(&decider.ctx, &decider.kernel, &view)
+                    let scope = ProjectScope::open(&host.ctx(), &decider.kernel, &view)
                         .map_err(CyError::internal)?;
                     decider.projects.push(scope);
                     decider.views.push(view);
@@ -200,11 +204,28 @@ impl Decider {
     }
 
     /// Decides `capability`: the strictest of the answer without any project and each project's.
-    pub async fn decide(&self, capability: &str) -> Decision {
-        let mut decision = self.kernel.decide(&self.ctx, capability).await;
+    #[must_use]
+    pub fn decide(&self, capability: &str) -> Decision {
+        let mut decision = self.kernel.decide(capability);
         for project in &self.projects {
-            decision = decision.stricter(project.decide(capability).await);
+            decision = decision.stricter(project.decide(capability));
         }
         decision
+    }
+
+    /// Asks every guard once about `request` with the capabilities as [`Decider::decide`] left them,
+    /// and makes `decisions` as strict as the strictest answer. Call it after the last capability is
+    /// decided and before anything is stored or shown.
+    ///
+    /// # Errors
+    ///
+    /// The state of this box cannot be opened. A guard's failure is no error: it denies.
+    pub async fn review(
+        &self,
+        app: &App,
+        request: GuardReviewParams,
+        decisions: &mut [Decision],
+    ) -> CyResult<Reviewed> {
+        guards::review(app, &self.guards, request, decisions).await
     }
 }

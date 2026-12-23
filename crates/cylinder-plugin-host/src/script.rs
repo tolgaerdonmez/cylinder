@@ -8,9 +8,10 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
+use crate::confine::{Group, OUTPUT_LIMIT, confine};
 use crate::error::HostError;
 
 /// What a script printed and how it ended.
@@ -53,6 +54,9 @@ pub(crate) fn resolve(dir: &Path, script: &str) -> Option<PathBuf> {
     Some(dir.join(rel))
 }
 
+/// Runs `script`. A `confined` one gets no variable of the caller, may write [`OUTPUT_LIMIT`]
+/// bytes, and is stopped with everything it started when this is dropped.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run(
     plugin: &str,
     dir: &Path,
@@ -61,6 +65,7 @@ pub(crate) async fn run(
     env: &[(String, String)],
     args: &[String],
     timeout: Duration,
+    confined: bool,
 ) -> Result<ScriptOutput, HostError> {
     let invalid = |message: String| HostError::Invalid {
         plugin: plugin.to_owned(),
@@ -72,6 +77,9 @@ pub(crate) async fn run(
         ))
     })?;
     let mut cmd = Command::new(&path);
+    if confined {
+        confine(&mut cmd);
+    }
     cmd.args(args)
         .current_dir(dir)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
@@ -85,30 +93,71 @@ pub(crate) async fn run(
         command: script.to_owned(),
         error: e.to_string(),
     })?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.to_string().as_bytes()).await;
-        let _ = stdin.shutdown().await;
-    }
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
+    let mut group = confined.then(|| Group::of(&child));
+    let limit = if confined { OUTPUT_LIMIT } else { u64::MAX };
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let write = async {
+        if let Some(mut stdin) = stdin {
+            let _ = stdin.write_all(input.to_string().as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+        Ok(())
+    };
+    let work = async {
+        tokio::try_join!(write, read(stdout, limit), read(stderr, limit), async {
+            child.wait().await.map_err(Stopped::Io)
+        })
+    };
+    let result = tokio::time::timeout(timeout, work)
         .await
         .map_err(|_| HostError::Timeout {
             plugin: plugin.to_owned(),
             method: script.to_owned(),
             ms: timeout.as_millis(),
-        })?
-        .map_err(|e| HostError::Spawn {
+        })?;
+    let ((), stdout, stderr, status) = result.map_err(|e| match e {
+        Stopped::Flooded => HostError::Flooded {
+            plugin: plugin.to_owned(),
+            limit,
+        },
+        Stopped::Io(e) => HostError::Spawn {
             plugin: plugin.to_owned(),
             command: script.to_owned(),
             error: e.to_string(),
-        })?;
-    let code = output.status.code();
+        },
+    })?;
+    if let Some(group) = &mut group {
+        group.release();
+    }
+    let code = status.code();
     Ok(ScriptOutput {
         code,
         status: code.map_or_else(
             || "killed by a signal".to_owned(),
             |c| format!("exit status {c}"),
         ),
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
+}
+
+enum Stopped {
+    Flooded,
+    Io(std::io::Error),
+}
+
+/// Everything `from` holds, unless it is more than `limit` bytes.
+async fn read(
+    from: Option<impl tokio::io::AsyncRead + Unpin>,
+    limit: u64,
+) -> Result<Vec<u8>, Stopped> {
+    let mut out = Vec::new();
+    if let Some(from) = from {
+        let mut from = from.take(limit);
+        from.read_to_end(&mut out).await.map_err(Stopped::Io)?;
+        if from.limit() == 0 {
+            return Err(Stopped::Flooded);
+        }
+    }
+    Ok(out)
 }

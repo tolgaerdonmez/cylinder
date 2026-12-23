@@ -32,7 +32,7 @@ The hub SHALL give every event one level: `attention` when the owner was asked o
 - **THEN** they are `routine`, `notable` and `attention`
 
 ### Requirement: Grant events name who decided
-Each grant event SHALL carry its box, job, profile, tier and who decided: `policy`, `orchestrator`, `device`, `owner-key`, `local-presence`, `local-passphrase`, `requester` or `system`.
+Each grant event SHALL carry its box, job, profile, tier and who decided: `policy`, `plugin`, `orchestrator`, `device`, `owner-key`, `local-presence`, `local-passphrase`, `requester` or `system`.
 
 #### Scenario: Who decided
 - **WHEN** a box reports an `auto` grant and a grant approved from a device
