@@ -387,6 +387,8 @@ impl BoxState {
                 device,
             }),
             signed: None,
+            held: None,
+            undone: None,
         });
         self.record(at, "approval.refused", &grant, &more);
     }
@@ -431,6 +433,8 @@ impl BoxState {
                 note: None,
                 refusal: None,
                 signed: None,
+                held: None,
+                undone: None,
             });
         }
         Ok(())
@@ -623,6 +627,7 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
         expires_at: at + ask.seconds * 1000,
         nonce: hex(16)?,
         roster_version: version,
+        hold_ms: None,
     };
     let state = world.state(name)?;
     let signed = Signed::seal(&request, &*key(&state.key)?).map_err(text)?;
@@ -801,6 +806,7 @@ pub(super) fn build(
         wait: wait.map(|(request, seconds)| Wait {
             request: request.to_owned(),
             seconds,
+            holding: None,
         }),
         scope: None,
     };
@@ -963,6 +969,8 @@ pub(super) fn apply(
         note: decision.note.clone(),
         refusal: None,
         signed: None,
+        held: None,
+        undone: None,
     });
     let by = json!(by).as_str().unwrap_or_default().to_owned();
     let mut more = json!({ "request": id, "note": decision.note, "decision": signed });
@@ -1017,7 +1025,8 @@ pub(super) fn obey(
             Ok(accepted) => {
                 let more = json!({ "decided_by": "device", "device": accepted.device, "command": id,
                                "reason": "ended from a device" });
-                let live = state.end(&accepted.command.grant, at, &more);
+                let grant = accepted.command.grant.as_deref().unwrap_or_default();
+                let live = state.end(grant, at, &more);
                 let result = if live {
                     CommandState::Applied
                 } else {

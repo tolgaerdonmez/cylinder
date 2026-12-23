@@ -109,6 +109,14 @@ The command `decision.undo` SHALL name the request and the digest of the decisio
 - **WHEN** the hub hands over a `decision.undo` the box applied before
 - **THEN** nothing changes and the box reports the same result again
 
+#### Scenario: The decision is handed over again
+- **WHEN** a decision was taken back and the hub, or a job that kept an old answer, hands the same decision to the box again
+- **THEN** it is not held and never applied, the request keeps waiting, and the box reports again that it was taken back
+
+#### Scenario: A box that was away
+- **WHEN** a decision and its `decision.undo` lie at the hub for an hour and the box then syncs
+- **THEN** the command is still valid and the request waits again
+
 #### Scenario: A key that is no device's
 - **WHEN** a `decision.undo` is signed with a key that is not on the roster
 - **THEN** it is refused with `device` and audited once
@@ -163,7 +171,7 @@ The constraints of a held decision SHALL be applied when its hold ends, exactly 
 - **THEN** the grant ends as it does today
 
 ### Requirement: A note can follow a denial
-The command `decision.hold` SHALL name a held denial and `hold_ms`, at most 120000. A box SHALL move the end of that hold to `hold_ms` after it took the denial, when that is later, and SHALL refuse the command for an approval. While a device's denial is held, another denial for the same request signed by the same device SHALL take its place and SHALL be held for the box's own time from then.
+The command `decision.hold` SHALL name a held denial and `hold_ms`, at most 120000. A box SHALL move the end of that hold to `hold_ms` after it took the denial, when that is later, and SHALL refuse the command for an approval. While a device's denial is held, another denial for the same request signed by the same device with a later `decided_at` SHALL take its place and SHALL be held for the box's own time from then.
 
 #### Scenario: Say why
 - **WHEN** a device denies, sends `decision.hold` with 120000 after two seconds, and thirty seconds later sends the denial again with a note
@@ -176,6 +184,14 @@ The command `decision.hold` SHALL name a held denial and `hold_ms`, at most 1200
 #### Scenario: The note comes too late
 - **WHEN** the second denial reaches the box after the hold ended
 - **THEN** it is refused with `decided`, and the denial stands without the note
+
+#### Scenario: The first denial is handed over again
+- **WHEN** a denial with a note took the place of the first one and the first one reaches the box again
+- **THEN** the denial with the note stays held and its end does not move
+
+#### Scenario: The note is written over the request's deadline
+- **WHEN** a device denies two seconds before `expires_at`, holds the denial, and denies again with a note twenty seconds later
+- **THEN** the grant is `denied` with the note
 
 #### Scenario: An approval cannot be held longer
 - **WHEN** `decision.hold` names a held approval

@@ -126,6 +126,7 @@ pub fn refused(refusal: &Refusal) -> ApiError {
         | Refusal::Box
         | Refusal::Request
         | Refusal::Constraints
+        | Refusal::Hold
         | Refusal::Stale { .. } => (400, "invalid"),
     };
     ApiError::new(status, code, refusal.to_string())

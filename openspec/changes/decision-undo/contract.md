@@ -1,6 +1,6 @@
 # Contract 1.14: proposed text
 
-A proposal. The contract itself (`openspec/changes/remote-approval/contract.md` and its copy `docs/approval-contract.md`) is not changed by this file; task 1.1 puts this text into both. Additions only: nothing of 1.13 is removed or renamed. Each part below says where it goes.
+The proposal, as it went into the contract with task 1.1 (`openspec/changes/remote-approval/contract.md` and its copy `docs/approval-contract.md`). The contract is the normative text; where the two differ, it counts. Additions only: nothing of 1.13 is removed or renamed. Each part below says where it goes.
 
 ## Status line
 
@@ -31,10 +31,10 @@ A new top-level field, after `roster_version` in the example:
 - From that moment the request is answered: every other decision for it is refused with `decided`, whoever signs it, and an orchestrator cannot decide it either.
 - Nothing is granted or denied yet. The requester sees the request as waiting.
 - The hold ends `hold_ms` after the box took the decision, on the box's clock. Then the box checks the decision once more against its roster and applies it. No device, app or hub is needed for that.
-- Until the hold ends, `decision.undo` (4.3) takes the decision back, and the request waits again as before.
+- Until the hold ends, `decision.undo` (4.3) takes the decision back, and the request waits again as before. **A decision that was taken back never counts again**, however often it is handed over: the box remembers its digest. A new answer is a new decision with a new `decided_at`.
 - A decision the box took before `expires_at` is applied at the end of its hold, also when `expires_at` lies in between.
 - `constraints` and `note` are applied with the decision at the end. Lifetimes count from there.
-- **One decision may follow a held one:** a `deny` by the same device for a request whose held decision is that device's `deny`. It takes the place of the first and is held for `hold_ms` from then. This is how a note follows a denial.
+- **One decision may follow a held one:** a `deny` by the same device, with a later `decided_at`, for a request whose held decision is that device's `deny`. It takes the place of the first and is held for `hold_ms` from then, also when `expires_at` lies in between. This is how a note follows a denial. When it comes too late it is refused, and the first denial stands.
 
 A decision signed by the owner key is not held, and neither is one made at the box by an orchestrator or with the owner's factor. They count at once.
 
@@ -52,7 +52,7 @@ Version 1 has three commands.
     "v": 1, "id": "cm_3m1x8d4b6n5h2k9q0v7c", "command": "decision.undo",
     "box": "devbox", "request": "ar_5h2k9q0v7c3m1x8d4b6n",
     "decision": "sha256:4c1d…64 hex", "device": "dv_3f9c21aa07be4d10",
-    "issued_at": 1797175402000, "expires_at": 1797176002000
+    "issued_at": 1797175402000, "expires_at": 1797261802000
   }
   ```
 
@@ -71,7 +71,7 @@ Version 1 has three commands.
 
   `hold_ms`: from 1000 to 120000. The hold then ends `hold_ms` after the box took the denial, when that is later than its end now. A box refuses it for an approval. An app sends it while the owner writes a note, and sends the denial again with the note when he is done (4.2).
 - `grant.end` has `grant` and neither `request`, `decision` nor `hold_ms`; the other two have `request` and `decision` and no `grant`. A box and a hub refuse a command with a field that does not belong to it.
-- `expires_at` is at most 24 hours after `issued_at`. A box applies a command once (by `id`). Give a `decision.undo` ten minutes: a box that syncs once a minute must still find it valid.
+- `expires_at` is at most 24 hours after `issued_at`. A box applies a command once (by `id`). **Give a `decision.undo` the full 24 hours.** It can only hit the one decision it names, and only while that is held. A box that was away for an hour gets the answer and its take-back in one call, and a take-back that ran out by then would leave the answer standing.
 
 ## Section 5.2, the error table
 
@@ -109,7 +109,7 @@ Two rows more in the table:
 | accepted, the box holds it | `200`, `state` `submitted` with `resolution.held`; `approved` or `denied` follows as a `request` event when the hold ended |
 | a second denial of the same device over its held denial | `200`, as the row above; the hold starts anew |
 
-The hub waits up to 3 seconds for the box to take the decision, not for the end of the hold. Any other decision for a `submitted` request gets `409 already_decided`, as before.
+The hub waits up to 3 seconds for the box to take the decision, not for the end of the hold. Any other decision for a `submitted` request gets `409 already_decided`, as before. A decision that was taken back and is posted again gets the request as it stands, and is not taken again.
 
 ### `POST /v1/commands` and `GET /v1/commands/{id}`
 
@@ -151,7 +151,7 @@ One line more: **No Undo from another device or from a terminal in the apps and 
 ## Appendix: the box side
 
 - A sync body's `wait` may carry `holding`, the digest of the decision the box holds for that request. The hub then answers the call as soon as another decision or a command for the request waits, or the request is closed.
-- A resolution may carry `held`: `{ "decision": "sha256:…", "verb": "approve", "device": "dv_…", "at": 1797175400000, "until": 1797175406000 }`, with `state: "pending"`. The times are the box's clock, like `time` of the same body. After a take-back it carries `undone`: `{ "decision": "sha256:…", "device": "dv_…", "at": 1797175403000 }`. Both fields are left out when they do not apply. A hub older than 1.14 ignores a `pending` resolution without a refusal, so it ignores these.
+- A resolution may carry `held`: `{ "decision": "sha256:…", "verb": "approve", "device": "dv_…", "at": 1797175400000, "until": 1797175406000, "note": null }`, with `state: "pending"`. The times are the box's clock, like `time` of the same body. After a take-back it carries `undone`: `{ "decision": "sha256:…", "device": "dv_…", "at": 1797175403000 }`. Both fields are left out when they do not apply. A hub older than 1.14 ignores a `pending` resolution without a refusal, so it ignores these.
 - `commands` in the answer may hold `decision.undo` and `decision.hold`. An answer to a body with `scope: "requests"` holds those for the requests the body names, and still no `grant.end`. Such a body carries their results in `commands`.
 - A box takes an answer in the order roster, decisions, commands about decisions, other commands. So a decision and its take-back in one answer leave the request waiting.
 - A box older than 1.14 refuses the two commands as `unsupported_version` and reports them `refused`.
