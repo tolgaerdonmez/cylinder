@@ -24,7 +24,7 @@ Settled before this design: the time runs in the box and not in the hub, so that
 **Non-Goals:**
 
 - A way back after the six seconds. That stays `End it` (`grant.end`).
-- An undo for decisions made at the box (card `cylinder-undo-terminal`).
+- An undo for decisions made at the box: the owner chose that they count at once (card `cylinder-undo-terminal`, 2026-12-23).
 - Protecting a take-back against a job that carries the hub's answers and chooses not to (see Risks).
 
 ## Approach
@@ -96,7 +96,7 @@ Left out: Undo after the ring for an answer that still lies in the hub. It would
 ### 3. The terminal and orchestrators
 
 - **An orchestrator's decision with a reason counts at once.** The hold is for a finger that slipped; a program does not slip, and every `word` grant in an automated run would take six seconds longer.
-- **The owner's `cy approve` and `cy deny` count at once** (asked on the card `cylinder-undo-terminal`; this is the recommended answer). He typed the grant's id and confirmed a prompt that names it; cancelling that prompt is the undo there. A hold would need a take-back command at the terminal, and on a box with `cy-priv` that command would need the passphrase, which nobody types in six seconds.
+- **The owner's `cy approve` and `cy deny` count at once** (his answer on the card `cylinder-undo-terminal`, 2026-12-23). He typed the grant's id and confirmed a prompt that names it; cancelling that prompt is the undo there. A hold would need a take-back command at the terminal, and on a box with `cy-priv` that command would need the passphrase, which nobody types in six seconds.
 - **Automatic grants** have no request and no decision. Nothing on their path changes.
 
 So the hold applies to exactly one kind of signer: a device. In the code that is one branch where an accepted decision is applied.
@@ -197,4 +197,4 @@ Alternative: keep today's unsigned waiting for boxes without `hold_ms`. Two undo
 
 ## Open Questions
 
-None that can wait. The card `cylinder-undo-terminal` asks whether `cy approve` and `cy deny` at the owner's terminal are held too. This plan is written for "no"; a "yes" adds a take-back command at the terminal and one group of tasks, and changes the requirement "Decisions made at the box count at once".
+None. The owner answered both cards on 2026-12-23. `cylinder-undo-terminal`: `cy approve` and `cy deny` at his terminal count at once. `cylinder-undo-small`: Undo asks for no Face ID; after a yes the ring and Undo come first and `End it` after them; the texts of point 7 as written; a denial waits up to two minutes for its note and counts without it when he leaves; no Undo and no "Say why" against a box older than this change.
