@@ -212,6 +212,14 @@ While a box holds a decision, the hub SHALL list the request as `submitted` with
 - **WHEN** a device posts an approval and the box takes it
 - **THEN** the call answers `200` with `state` `submitted` and `resolution.held.left_ms` of at most 6000, without waiting for the end of the hold
 
+#### Scenario: Reports in the wrong order
+- **WHEN** a sync body that says a decision is held arrives after the one that says it was taken back
+- **THEN** the request stays `pending`
+
+#### Scenario: A note that came too late
+- **WHEN** the box denied a request before the second denial with a note reached it
+- **THEN** the hub answers `409 already_decided`, and shows neither the note nor its signature as what counted
+
 #### Scenario: A held request at its deadline
 - **WHEN** the hub's clock passes `expires_at` of a request whose decision its box holds
 - **THEN** the request stays `submitted` until the box reports what became of it
@@ -249,6 +257,13 @@ A box that waits at the hub for a request SHALL name the decision it holds (`wai
 #### Scenario: A job gets no other command
 - **WHEN** a `grant.end` and a `decision.undo` for another job's request wait for the box
 - **THEN** the answer to a job's sync holds neither
+
+### Requirement: An answer does not wait for the one before
+While a box holds a decision and waits at the hub in a call that speaks for the whole box, the hub SHALL also answer that call as soon as any other command, or a decision the box did not report as held, waits for the box.
+
+#### Scenario: Answers in a row
+- **WHEN** the owner answers three requests of his Mac within a second or two
+- **THEN** each answer is held as soon as it is posted, and none waits for the end of the one before
 
 ### Requirement: Held and taken back are in the record
 A box SHALL report a held decision and a take-back in its sync body in a form an older hub ignores. The hub's activity SHALL list `approval.held` as `routine` and `approval.undone` as `notable`, with the device that took the answer back.

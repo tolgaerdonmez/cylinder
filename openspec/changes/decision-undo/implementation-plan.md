@@ -59,11 +59,12 @@ Results: `applied`; `expired` when the request has no held decision and was deci
 - **Choice**: in `api_box::sync`, the wait ends when the request's state is neither `pending` nor `submitted`, or it is `submitted` and the stored decision's digest differs from `wait.holding` (absent `holding`: any stored decision, as today), or a `queued` command names the request. `deliveries` adds the queued decision commands to a scoped answer when their `request` is among the named ones.
 - **Options considered**: answer at once whenever the request is `submitted` (today's rule) - the staying box would call in a tight loop for six seconds.
 - **Rationale**: spec "A take-back reaches a waiting box at once".
+- **Changed while building**: for a body without `scope` that names `holding`, any other queued command and any decision that its box did not report as held ends the wait as well. The plan's rule let the second of two answers in a row wait for the end of the first (`answers_in_a_row_are_each_held_at_once`).
 
 ### D9: What the hub stores
 
 - **Options considered**: a hub state `held`; columns beside the wire state.
-- **Choice**: `requests.held_until INTEGER` (hub clock: `now + (held.until - body.time)`), set from a resolution with `held`, cleared by any other resolution. `commands.request TEXT` and `commands.decision TEXT`; for these commands `grant_id` holds the request's `subject.grant`. `decisions` gets `digest TEXT`. `Store::open` adds missing columns (`pragma_table_info`, then `ALTER TABLE … ADD COLUMN`), the first such step in the hub.
+- **Choice**: `requests.held_until INTEGER` (hub clock: `now + (held.until - body.time)`) and `requests.held_decision TEXT`, set from a resolution with `held`, cleared by any other resolution. `commands.request TEXT`; for these commands `grant_id` holds the request's `subject.grant`. A table `undone (request, decision)` keeps the digests that were taken back. `Store::open` adds missing columns (`pragma_table_info`, then `ALTER TABLE … ADD COLUMN`), the first such step in the hub.
 - **Rationale**: design D5. `sweep` skips rows with `held_until`; `view` writes `resolution.held.left_ms = max(0, held_until - now)`.
 
 On a resolution with `undone` whose digest is the stored decision's: state `pending`, the decision row deleted, `resolution` `NULL`, one `request` event. The command row changes only from the command's own result.
@@ -93,6 +94,10 @@ Found while building; each closes a way in which an answer could count that shou
 - **A decision that was taken back is remembered for good**, not only until the hub acknowledged it. The hub hands a decision out until it heard the result, and on a box with `cy-priv` a job carries the hub's answers and can keep an old one. Without the memory such a box would hold the decision anew, find its take-back handled already, and grant it. The digests stay in `approval_commands` (new column `decision`).
 - **A second denial must be the later one** (`decided_at`), so that the first, handed over again, neither drops the note nor starts the hold anew without end (`Decision::follows`).
 - **A second denial is judged by the deadline at the time of the first**, as a held answer is. Else a note written over `expires_at` would be lost.
+- **A denial that another one replaced is remembered too** (`approval_requests.replaced`). Else a job that kept the first denial could bring it back after the owner took the second one back.
+- **The hub remembers what was taken back** and what is final. Two calls of one box can arrive in the wrong order, and a late "held" must not close a request that waits again.
+- **The hub never shows a note that did not count.** When the first denial was final before the second arrived, the hub drops the second, answers `409 already_decided`, and `resolution.signed` is `null`.
+- **A device that leaves the hub** (`DELETE /v1/devices/self`) reopens only requests its box does not hold, and its queued take-backs still go out.
 - **`decision.undo` lives 24 hours** and not ten minutes: a box that was away for an hour would else refuse the take-back and apply the answer that lies beside it.
 
 ## File / Module Layout
@@ -166,6 +171,8 @@ Unit and vector tests in `crates/cylinder-approval`; box tests with the fake clo
 | | Nothing is held any more; A box that does not hold | `crates/cylinder-hub/tests/decide.rs`: `an_undo_of_a_final_request_is_not_held`, `an_undo_for_a_box_that_does_not_hold_is_invalid` |
 | | A held request at its deadline | `crates/cylinder-hub/tests/sync.rs`: `the_hub_does_not_expire_a_held_request` |
 | | A waiting box | `crates/cylinder-hub/tests/sync.rs`: `a_waiting_box_gets_the_undo_at_once` |
+| | Answers in a row | `tests/approval_flow.rs`: `answers_in_a_row_are_each_held_at_once`; `crates/cylinder-hub/tests/sync.rs`: `the_next_answer_does_not_wait_for_the_one_that_is_held` |
+| | Reports in the wrong order; A note that came too late | `crates/cylinder-hub/tests/decide.rs`: `late_and_repeated_reports_change_nothing`, `a_note_that_came_too_late_is_already_decided` |
 | | A job carries it; A job gets no other command | `tests/remote_approvals.rs`: `a_job_carries_the_undo_of_its_own_request`; `crates/cylinder-hub/tests/sync.rs`: `a_scoped_answer_holds_only_its_own_undo` |
 | | The activity after a take-back | `crates/cylinder-hub/tests/feed.rs`: `a_take_back_is_notable_and_names_the_device` |
 | | An older hub (record) | `crates/cylinder-approval/src/sync.rs` unit test `a_held_report_reads_as_pending_without_the_new_fields`; `crates/cylinder-hub/tests/sync.rs`: `a_pending_report_without_held_changes_nothing` |

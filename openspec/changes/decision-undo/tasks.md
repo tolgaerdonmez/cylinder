@@ -25,19 +25,19 @@ The card `cylinder-undo-terminal` asks whether `cy approve` and `cy deny` at the
 
 ## 3. The hub (1 h 30 min)
 
-- [ ] 3.1 Add the columns on open, `features.undo`, `resolution.held.left_ms`, and answer a posted decision when its box holds it; keep a held request out of the hub's expiry; verify `a_held_decision_is_submitted_with_time_left` and `the_hub_does_not_expire_a_held_request` pass
-- [ ] 3.2 Take `decision.undo` and `decision.hold` in `POST /v1/commands` with the checks and codes of the contract, and put a request back to `pending` only on the box's `undone`; verify `an_undo_goes_through_the_hub`, `an_undo_waits_with_its_decision`, `an_undo_of_a_final_request_is_not_held`, `an_undo_for_a_box_that_does_not_hold_is_invalid` and `a_pending_report_without_held_changes_nothing` pass
-- [ ] 3.3 Take the second denial of the same device for a `submitted` request and refuse every other decision as before; verify `a_second_device_gets_already_decided` and a test of the replaced denial in `decide.rs` pass
-- [ ] 3.4 End a box's wait for a new decision or a command about the request, and hand decision commands to a scoped sync for its own requests only; verify `a_waiting_box_gets_the_undo_at_once` and `a_scoped_answer_holds_only_its_own_undo` pass
-- [ ] 3.5 Add `approval.held` (`routine`) and `approval.undone` (`notable`) to the feed; verify `a_take_back_is_notable_and_names_the_device` passes
-- [ ] 3.6 Let `cy-hub dev box` hold decisions (`--hold-ms`) and add `cy-hub dev device undo` and `hold`; update `crates/cylinder-hub/README.md`; verify a test in `tests/dev.rs` approves, takes back and finds the request `pending`
+- [x] 3.1 Add the columns on open, `features.undo`, `resolution.held.left_ms`, and answer a posted decision when its box holds it; keep a held request out of the hub's expiry; verify `a_held_decision_is_submitted_with_time_left` and `the_hub_does_not_expire_a_held_request` pass
+- [x] 3.2 Take `decision.undo` and `decision.hold` in `POST /v1/commands` with the checks and codes of the contract, and put a request back to `pending` only on the box's `undone`; verify `an_undo_goes_through_the_hub`, `an_undo_waits_with_its_decision`, `an_undo_of_a_final_request_is_not_held`, `an_undo_for_a_box_that_does_not_hold_is_invalid` and `a_pending_report_without_held_changes_nothing` pass
+- [x] 3.3 Take the second denial of the same device for a `submitted` request and refuse every other decision as before; verify `a_second_device_gets_already_decided` and a test of the replaced denial in `decide.rs` pass
+- [x] 3.4 End a box's wait for a new decision or a command about the request, and hand decision commands to a scoped sync for its own requests only; verify `a_waiting_box_gets_the_undo_at_once` and `a_scoped_answer_holds_only_its_own_undo` pass
+- [x] 3.5 Add `approval.held` (`routine`) and `approval.undone` (`notable`) to the feed; verify `a_take_back_is_notable_and_names_the_device` passes
+- [x] 3.6 Let `cy-hub dev box` hold decisions (`--hold-ms`) and add `cy-hub dev device undo` and `hold`; update `crates/cylinder-hub/README.md`; verify a test in `tests/dev.rs` approves, takes back and finds the request `pending`
 
 ## 4. The whole way and the docs (1 h, plus about 25 min of CI)
 
-- [ ] 4.1 Add to `tests/approval_flow.rs`: `a_held_answer_survives_a_new_process`, `the_sync_that_took_an_answer_applies_it`, `an_app_that_knows_nothing_of_holding_still_decides`; verify they pass against the real `cy` and hub
-- [ ] 4.2 Add `a_job_carries_the_undo_of_its_own_request` to `tests/remote_approvals.rs`; verify it passes
-- [ ] 4.3 Extend `nix/tests/linux-priv.nix`: an approval taken back on the enforced box leaves the grant `pending`, and one that is not taken back is issued after the hold (with `[grants] hold = "2s"`); verify the VM test is green in CI
-- [ ] 4.4 Update `docs/guide.md` (what an agent sees, `[grants] hold`, the error `approval.held`) and `SECURITY.md` (what a take-back is worth, the job that carries, the auth key and a denied `word` request); verify the guide's commands run as written
+- [x] 4.1 Add to `tests/approval_flow.rs`: `a_held_answer_survives_a_new_process`, `the_sync_that_took_an_answer_applies_it`, `an_app_that_knows_nothing_of_holding_still_decides`; verify they pass against the real `cy` and hub
+- [x] 4.2 Add `a_job_carries_the_undo_of_its_own_request` to `tests/remote_approvals.rs`; verify it passes
+- [ ] 4.3 Extend `nix/tests/linux-priv.nix`: an approval taken back on the enforced box leaves the grant `pending`, and one that is not taken back is issued after the hold (with `[grants] hold = "4s"`: the take-back comes from another machine); verify the VM test is green in CI
+- [x] 4.4 Update `docs/guide.md` (what an agent sees, `[grants] hold`, the error `approval.held`) and `SECURITY.md` (what a take-back is worth, the job that carries, the auth key and a denied `word` request); verify the guide's commands run as written
 
 ## 5. The apps (2 h 30 min, plus about 15 min of CI)
 
@@ -54,5 +54,5 @@ The card `cylinder-undo-terminal` asks whether `cy approve` and `cy deny` at the
 
 ## 7. Integration
 
-- [ ] 7.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`; verify they are clean and green
-- [ ] 7.2 Run `openspec validate decision-undo --strict`; verify it is valid
+- [x] 7.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`; verify they are clean and green
+- [x] 7.2 Run `openspec validate decision-undo --strict`; verify it is valid
