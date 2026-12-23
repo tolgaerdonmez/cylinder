@@ -105,7 +105,10 @@ public struct Fixtures: Sendable {
             ],
             risks: [
                 (.danger, "admin access: k8s:staging-eu-central-1/payments/deployments.apps/payments-api-gateway-worker"),
-                (.warn, "labelled touches payments, ask first"),
+                (
+                    .warn,
+                    "labelled touches payments, ask first: k8s:staging-eu-central-1/payments/deployments.apps/payments-api-gateway-worker"
+                ),
             ],
             profile: "k8s-operator", repos: [], maxHours: 8, expiresIn: 27)
     }
@@ -122,6 +125,34 @@ public struct Fixtures: Sendable {
             ],
             risks: [(.warn, "write access: github:acme/docs#contents=write")], profile: "github-worker",
             repos: ["acme/docs"], maxHours: 24, expiresIn: 41)
+    }
+
+    /// A running job asks for more: the owner picks one run or until the job ends.
+    public var jobRequest: RequestModel {
+        let base = request(
+            id: "ar_9q0v7c3m1x8d4b6n5h2k", box: "devbox", tier: .strong, severity: .high,
+            title: "github-worker on acme/lib", explanation: Self.explanation, job: "fix-empty-input",
+            parentGrant: "g_7c1e", observed: ObservedRequester(uid: 1001, user: "worker", via: "lease"),
+            capabilities: [Self.contentsWrite], risks: [(.warn, "write access: github:acme/lib#contents=write")],
+            profile: "github-worker", repos: ["acme/lib"], maxHours: 5, expiresIn: 52,
+            command: ["git", "commit", "-m", "Fix the parser: accept empty input"])
+        return base.with(
+            scopes: ScopeOffer(choices: [.once, .job], onceLimit: .seconds(3600), jobLimit: .seconds(5 * 3600)))
+    }
+
+    /// The same behind a hub that cannot carry a pick.
+    public var jobRequestOnOldHub: RequestModel {
+        jobRequest.with(
+            id: "ar_9q0v7c3m1x8d4b6n5h2m",
+            scopes: ScopeOffer(
+                choices: [.once], onceLimit: .seconds(3600), jobLimit: .seconds(5 * 3600), isSent: false))
+    }
+
+    /// Offers only "until the job ends": nothing is picked, and approve waits for the pick.
+    public var jobOnlyRequest: RequestModel {
+        jobRequest.with(
+            id: "ar_9q0v7c3m1x8d4b6n5h2p",
+            scopes: ScopeOffer(choices: [.job], onceLimit: .seconds(3600), jobLimit: .seconds(5 * 3600)))
     }
 
     /// Agent text with markup, a line break, control and direction characters.
@@ -174,12 +205,44 @@ public struct Fixtures: Sendable {
             at: UnixMs(ago(2)), device: "dv_3f9c21aa07be4d10")
     }
 
+    /// Strong, and the owner may allow a part: two to tick, one that comes along with them.
+    public var partialRequest: RequestModel {
+        strongRequest.with(id: "ar_6p1a2r3t4i5a6l7f8i9x").offeringParts(required: ["github:acme/lib#metadata=read"])
+    }
+
+    /// Harmless, two repositories and a secret, everything ticked at first.
+    public var partialReadRequest: RequestModel {
+        func read(_ name: String, _ text: String, _ verdict: Tier = .word) -> RequestedCapability {
+            RequestedCapability(
+                capability: name, text: text, verdict: verdict, labels: [], access: .read, severity: .normal)
+        }
+        return request(
+            id: "ar_7p1a2r3t4r5e6a7d8s9x", box: "devbox", tier: .word, severity: .elevated,
+            title: "github-reader on acme/app and 1 more", explanation: Self.shortExplanation, job: "weekly-summary",
+            observed: ObservedRequester(uid: 1001, user: "worker", via: "lease"),
+            capabilities: [
+                read("github:acme/app#contents=read", "Read code in acme/app"),
+                read("github:acme/app#metadata=read", "See basic information about acme/app", .auto),
+                read("github:acme/site#contents=read", "Read code in acme/site"),
+                read("github:acme/site#metadata=read", "See basic information about acme/site", .auto),
+                read(
+                    "secret:acme/ops/agent/registry-token#read",
+                    "Read the secret \"registry-token\" from the secret file \"agent\" of acme/ops"),
+            ],
+            risks: [(.info, "no labels, write or admin access found")], profile: "github-reader",
+            repos: ["acme/app", "acme/site"], maxHours: 4, expiresIn: 45
+        ).offeringParts(required: ["github:acme/app#metadata=read", "github:acme/site#metadata=read"])
+    }
+
     /// Every request above, by a name for test output.
     public var allRequests: [(name: String, request: RequestModel)] {
         [
             ("strong", strongRequest), ("word", wordRequest), ("long", longRequest), ("advisory", advisoryRequest),
             ("hostile text", hostileTextRequest), ("unverified", unverifiedRequest),
             ("unreadable", unreadableRequest), ("unknown kind", unknownKindRequest),
+            ("from a job", jobRequest), ("from a job, old hub", jobRequestOnOldHub),
+            ("from a job, only until it ends", jobOnlyRequest),
+            ("in part, strong", partialRequest), ("in part, harmless", partialReadRequest),
             ("not decidable", notDecidableRequest), ("refused before", refusedBeforeRequest),
         ]
     }
@@ -194,7 +257,8 @@ public struct Fixtures: Sendable {
         id: String, box: String, enforced: Bool = true, kind: RequestKind = .grant, tier: Tier, severity: Severity,
         title: String, explanation: Explanation, job: String?, parentGrant: String? = nil,
         observed: ObservedRequester?, role: RequesterRole = .job, capabilities: [RequestedCapability],
-        risks: [(RiskLevel, String)], profile: String?, repos: [String], maxHours: Int64, expiresIn: Double
+        risks: [(RiskLevel, String)], profile: String?, repos: [String], maxHours: Int64, expiresIn: Double,
+        command: [String]? = nil
     ) -> RequestModel {
         let presets: [Duration] = [.seconds(3600), .seconds(4 * 3600), .seconds(24 * 3600)]
         let content = RequestContent(
@@ -207,7 +271,7 @@ public struct Fixtures: Sendable {
             grant: kind == .grant
                 ? GrantSubject(
                     grant: "g_91ab", profile: profile, repos: repos, mode: "user", idleTtlMs: 3_600_000,
-                    maxTtlMs: maxHours * 3_600_000) : nil,
+                    maxTtlMs: maxHours * 3_600_000, command: command) : nil,
             createdAt: later(expiresIn - 60), expiresAt: later(expiresIn))
         return RequestModel(
             id: id, box: box, boxIsEnforced: enforced, content: content, failure: nil, isSupported: kind == .grant,
@@ -215,6 +279,28 @@ public struct Fixtures: Sendable {
             shorterLifetimes: kind == .grant ? presets.filter { $0 < .seconds(maxHours * 3600) } : [],
             lastRefusal: nil, rawJSON: "{\n  \"box\" : \"\(box)\",\n  \"id\" : \"\(id)\",\n  \"v\" : 1\n}",
             digest: Self.digest, boxKeyFingerprint: "41c07a2e51f39b1d")
+    }
+
+    /// Over, newest first: approved here, denied with a note, one whose box is gone, expired.
+    public var earlierRequests: [EarlierRequestModel] {
+        func earlier(
+            _ request: RequestModel, _ state: RequestState, by: DecidedBy, on device: String? = nil,
+            minutesAgo: Double, note: String? = nil, verifies: Bool = true
+        ) -> EarlierRequestModel {
+            let decision: DecisionVerdict? = state == .approved ? .approve : state == .denied ? .deny : nil
+            return EarlierRequestModel(
+                id: "ar_over\(Int(minutesAgo))", box: request.box, title: request.content?.title ?? "",
+                content: verifies ? request.content : nil,
+                resolution: ResolutionModel(
+                    state: state, decision: decision, decidedBy: by, deviceName: device, at: ago(minutesAgo),
+                    note: note))
+        }
+        return [
+            earlier(strongRequest, .approved, by: .device, on: "phone", minutesAgo: 25),
+            earlier(advisoryRequest, .denied, by: .ownerKey, minutesAgo: 1180, note: "use the reader profile"),
+            earlier(wordRequest, .approved, by: .device, on: "mac", minutesAgo: 1500, verifies: false),
+            earlier(longRequest, .expired, by: .system, minutesAgo: 2900),
+        ]
     }
 
     // MARK: Deciding
@@ -234,6 +320,13 @@ public struct Fixtures: Sendable {
             note: "ok for today")
     }
 
+    /// A `word` request that an orchestrator approved in its own name.
+    public var approvedByOrchestrator: ResolutionModel {
+        ResolutionModel(
+            state: .approved, decision: .approve, decidedBy: .orchestrator, deviceName: nil, at: ago(0.5),
+            note: "The job only reads pull requests, as you asked for in the plan.")
+    }
+
     public var deniedAtTerminal: ResolutionModel {
         ResolutionModel(
             state: .denied, decision: .deny, decidedBy: .ownerKey, deviceName: nil, at: ago(3),
@@ -248,6 +341,7 @@ public struct Fixtures: Sendable {
             ("approved here", .decidedHere(approvedReceipt)), ("denied here", .decidedHere(deniedReceipt)),
             ("waiting for box", .waitingForBox(approvedReceipt, boxLastSeen: ago(4))),
             ("decided elsewhere", .decidedElsewhere(approvedElsewhere, answerDropped: false)),
+            ("decided by orchestrator", .decidedElsewhere(approvedByOrchestrator, answerDropped: false)),
             ("answer dropped", .decidedElsewhere(deniedAtTerminal, answerDropped: true)),
             ("refused by box", .refusedByBox(boxRefusal)), ("expired", .expired), ("withdrawn", .withdrawn),
             ("not found", .notFound), ("unavailable", .unavailable(.hubNotRunning)),
@@ -300,6 +394,45 @@ public struct Fixtures: Sendable {
             }
     }
 
+    /// What two approvals of `jobRequest` made, for a list that shows them under their parent.
+    public var jobGrants: [GrantModel] {
+        func made(_ id: String, _ scope: GrantScope, _ command: AgentCommand?, maxHours: Double) -> GrantModel {
+            let base = grant(
+                id, tier: .strong, title: "github-worker on acme/lib", explanation: Self.explanation, job: "fix-123",
+                profile: "github-worker", repos: ["acme/lib"], decidedBy: .device, device: "phone", minutesOld: 4,
+                maxHours: maxHours)
+            return GrantModel(
+                id: base.id, state: base.state, tier: base.tier, title: base.title, summary: base.summary,
+                explanation: base.explanation, claimedJob: base.claimedJob, claimedHarness: base.claimedHarness,
+                requester: base.requester, profile: base.profile, repos: base.repos, mode: base.mode,
+                capabilities: base.capabilities, decidedBy: base.decidedBy, deviceName: base.deviceName,
+                parent: GrantRef(box: "devbox", id: "g_91ab"), children: [], createdAt: base.createdAt,
+                lastUsedAt: base.lastUsedAt, idleExpiresAt: base.idleExpiresAt, maxExpiresAt: base.maxExpiresAt,
+                ending: nil, reportedAt: base.reportedAt, scope: scope, command: command,
+                startedAt: base.startedAt)
+        }
+        return [
+            made("g_91ac", .once, jobRequest.content?.command, maxHours: 1), made("g_91ad", .job, nil, maxHours: 5),
+        ]
+    }
+
+    /// What a yes to a part of `partialRequest` made: less than was asked for, and the work appears
+    /// under the App's name.
+    public var partialGrant: GrantModel {
+        let base = grant(
+            "g_91ae", tier: .strong, title: "github-worker on acme/lib", explanation: Self.explanation,
+            job: "fix-empty-input", profile: "github-worker", repos: ["acme/lib"], decidedBy: .device,
+            device: "phone", minutesOld: 12, maxHours: 24)
+        return GrantModel(
+            id: base.id, state: base.state, tier: base.tier, title: base.title, summary: base.summary,
+            explanation: base.explanation, claimedJob: base.claimedJob, claimedHarness: base.claimedHarness,
+            requester: base.requester, profile: base.profile, repos: base.repos, mode: "app-bot",
+            capabilities: base.capabilities, decidedBy: base.decidedBy, deviceName: base.deviceName, parent: nil,
+            children: [], createdAt: base.createdAt, lastUsedAt: base.lastUsedAt, idleExpiresAt: base.idleExpiresAt,
+            maxExpiresAt: base.maxExpiresAt, ending: nil, reportedAt: base.reportedAt, startedAt: base.startedAt,
+            decidedAt: ago(9), refused: [partialRequest.content!.capabilities[1]])
+    }
+
     public var allGrantEndings: [(name: String, ending: GrantEnding)] {
         [
             ("sending", .sending), ("waiting for box", .waitingForBox(lastSeen: ago(6))), ("ended", .ended),
@@ -328,7 +461,8 @@ public struct Fixtures: Sendable {
             decidedBy: decidedBy, deviceName: device, parent: nil,
             children: children.map { GrantRef(box: box, id: $0) }, createdAt: ago(minutesOld),
             lastUsedAt: ago(minutesOld / 4), idleExpiresAt: later(60 - minutesOld / 4),
-            maxExpiresAt: later(maxHours * 60 - minutesOld), ending: ending, reportedAt: ago(1))
+            maxExpiresAt: later(maxHours * 60 - minutesOld), ending: ending, reportedAt: ago(1),
+            startedAt: ago(minutesOld))
     }
 
     // MARK: Activity
@@ -345,6 +479,12 @@ public struct Fixtures: Sendable {
                 event(
                     10120, .notable, minutesAgo: 95, action: "grant.denied", title: "npm-publisher on acme/lib denied",
                     detail: "by policy", tier: .deny, decidedBy: .policy, job: "release-check")),
+            .event(
+                event(
+                    10110, .notable, minutesAgo: 110, action: "grant.approved",
+                    title: "github-reader on acme/site approved",
+                    detail: "The job only reads pull requests, as you asked for in the plan.", tier: .word,
+                    decidedBy: .orchestrator, job: "weekly-summary")),
             rollup(10101, hoursAgo: 1, count: 187),
             .event(
                 event(
@@ -486,13 +626,12 @@ public struct Fixtures: Sendable {
             ("offer", .offer(link: link, expiresAt: later(9))),
             (
                 "claimed",
-                .claimed(name: "phone", platform: .ios, presence: .biometry, words: Self.words, replaces: nil)
+                .claimed(name: "phone", platform: .ios, presence: .biometry, replaces: nil)
             ),
             (
                 "claimed, replaces",
                 .claimed(
-                    name: "phone", platform: .ios, presence: .biometry, words: Self.words,
-                    replaces: "dv_90abcdef12345678")
+                    name: "phone", platform: .ios, presence: .biometry, replaces: "dv_90abcdef12345678")
             ), ("confirmed", .confirmed(deviceID: "dv_3f9c21aa07be4d10")), ("removing", .removing(name: "old phone")),
             ("removed", .removed(name: "old phone")), ("rejected", .rejected(reason: "declined")),
             ("expired", .expired), ("failed", .failed("cy ended with status 1")),
@@ -504,14 +643,34 @@ extension RequestModel {
     /// A copy with some facts changed, for fixtures.
     public func with(
         id: String? = nil, failure: VerificationFailure? = nil, decidability: Decidability? = nil,
-        lastRefusal: BoxRefusal? = nil
+        lastRefusal: BoxRefusal? = nil, scopes: ScopeOffer? = nil
     ) -> RequestModel {
         RequestModel(
             id: id ?? self.id, box: box, boxIsEnforced: boxIsEnforced, content: content,
             failure: failure ?? self.failure, isSupported: isSupported,
             decidability: decidability ?? self.decidability, shorterLifetimes: shorterLifetimes,
             lastRefusal: lastRefusal ?? self.lastRefusal, rawJSON: rawJSON, digest: digest,
-            boxKeyFingerprint: boxKeyFingerprint)
+            boxKeyFingerprint: boxKeyFingerprint, scopes: scopes ?? self.scopes, partial: partial)
+    }
+
+    /// A copy whose box takes a part. The choice is made as for a real request, from a parsed body.
+    fileprivate func offeringParts(required: [String]) -> RequestModel {
+        guard let content, let grant = content.grant else { return self }
+        let subject = GrantSubject(
+            grant: grant.grant, profile: grant.profile, repos: grant.repos, mode: grant.mode,
+            idleTtlMs: grant.idleTtlMs, maxTtlMs: grant.maxTtlMs, partial: PartialOffer(required: required))
+        let request = ApprovalRequest(
+            id: id, box: box, tier: content.tier, title: content.title,
+            requester: Requester(role: .job, job: nil, harness: nil, parentGrant: nil), subject: subject,
+            prompt: RequestPrompt(
+                severity: content.severity, capabilities: content.capabilities, risk: [],
+                explanation: Explanation(what: "", why: "")),
+            createdAt: UnixMs(content.createdAt), expiresAt: UnixMs(content.expiresAt), nonce: "", rosterVersion: 1)
+        return RequestModel(
+            id: id, box: box, boxIsEnforced: boxIsEnforced, content: content, failure: failure,
+            isSupported: isSupported, decidability: decidability, shorterLifetimes: shorterLifetimes,
+            lastRefusal: lastRefusal, rawJSON: rawJSON, digest: digest, boxKeyFingerprint: boxKeyFingerprint,
+            scopes: scopes, partial: request.partialChoice)
     }
 }
 #endif

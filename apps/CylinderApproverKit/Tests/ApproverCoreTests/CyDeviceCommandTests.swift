@@ -15,7 +15,7 @@ extension CoreTests {
         private static let offer =
             #"echo '{"step":"offer","id":"pr_4b6n5h2k9q0v","link":"\#(link)","expires_at":1797176000000}'"#
         private static let claimed =
-            #"echo '{"step":"claimed","device_id":"dv_1","name":"phone","platform":"ios","presence":"biometry","words":["a","b","c","d","e","f"],"replaces":null}'"#
+            #"echo '{"step":"claimed","device_id":"dv_1","name":"phone","platform":"ios","presence":"biometry","words":[],"replaces":null}'"#
 
         private func cy(_ script: String) throws -> CyDeviceCommand {
             let folder = FileManager.default.temporaryDirectory.appending(path: "cy-\(UUID().uuidString)")
@@ -42,8 +42,7 @@ extension CoreTests {
             await until("the phone claimed") {
                 admin.phase
                     == .claimed(
-                        name: "phone", platform: .ios, presence: .biometry, words: ["a", "b", "c", "d", "e", "f"],
-                        replaces: nil)
+                        name: "phone", platform: .ios, presence: .biometry, replaces: nil)
             }
             // One at a time.
             await admin.removeDevice(named: "phone")
@@ -52,6 +51,33 @@ extension CoreTests {
             #expect(admin.phase == .confirmed(deviceID: "dv_1"))
             admin.reset()
             #expect(admin.phase == .idle)
+        }
+
+        /// A `cy` from before the comparison with several sets sends the right words. The Mac takes the line
+        /// and does not have them.
+        @Test func wordsAreNeverKept() async throws {
+            for (words, isTaken) in [
+                ("[]", true), (#"["orbit","maple","canyon","velvet","harbor","lunar"]"#, true),
+                (#"["orbit"]"#, false), ("null", false),
+            ] {
+                let claimed = Self.claimed.replacingOccurrences(of: "[]", with: words)
+                let admin = try cy("\(Self.offer)\n\(claimed)\ncat > /dev/null")
+                let adding = Task { await admin.addDevice() }
+                await until("cy said it: \(words)") {
+                    switch admin.phase {
+                    case .claimed, .failed: true
+                    default: false
+                    }
+                }
+                #expect(!"\(admin.phase)".contains("orbit"))
+                if isTaken {
+                    #expect(admin.phase == .claimed(name: "phone", platform: .ios, presence: .biometry, replaces: nil))
+                    await admin.cancel()
+                } else {
+                    #expect(admin.phase == .failed("cy printed something this app does not know. Update the app or cy."))
+                }
+                await adding.value
+            }
         }
 
         @Test func cancelClosesTheInput() async throws {

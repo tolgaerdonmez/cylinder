@@ -37,7 +37,7 @@ The kit SHALL sign `approve` decisions with the decide key, and SHALL sign `deny
 
 #### Scenario: Approve asks for presence
 - **WHEN** an approve decision is signed
-- **THEN** the decide key is used and the key store's presence step runs once
+- **THEN** the decide key is used and, unless an iPhone still remembers a Face ID, the key store's presence step runs once
 
 #### Scenario: Deny needs no presence
 - **WHEN** a deny decision or a `grant.end` command is signed
@@ -54,6 +54,17 @@ The kit SHALL report a request with an unknown `kind` or `v` as not approvable, 
 - **WHEN** a verified request has a `kind` the kit does not know
 - **THEN** it is listed, marked "update the app to decide this", and only deny is offered
 
+### Requirement: Scopes and commands are checked like the box checks them
+The kit SHALL refuse as unreadable a request whose `subject.command` names no program, has more than 32 entries or more than 2000 characters, or whose `scopes` and `once_ttl_ms` do not come together, with a positive time and a `parent_grant`. It SHALL ignore scope names it does not know, and SHALL NOT build a decision with a scope the signed request does not offer.
+
+#### Scenario: Scope of a later version
+- **WHEN** a request offers `once` and `week`
+- **THEN** it is approvable and only `once` is offered
+
+#### Scenario: Scope that was not offered
+- **WHEN** a decision with `job` is asked for on a request that offers only `once`
+- **THEN** the kit signs nothing
+
 ### Requirement: Agent text is inert
 The kit SHALL expose `prompt.explanation.what`, `prompt.explanation.why`, `requester.job` and `requester.harness` as plain single-line text and SHALL NOT interpret links, markdown or control characters in them. A signed body that breaks the contract's plain text rule in any string or field name SHALL count as unreadable: deny only. Text of the hub's unsigned lists SHALL be cleaned the same way before it is shown.
 
@@ -66,15 +77,15 @@ The kit SHALL expose `prompt.explanation.what`, `prompt.explanation.why`, `reque
 - **THEN** it is shown as unreadable and offers deny only
 
 ### Requirement: Shared test vectors gate the package
-The kit's tests SHALL run every file in `crates/cylinder-approval/vectors/v1/`, including `negative.json`, and SHALL fail when that directory exists and a vector does not pass. Until the directory exists the tests SHALL run provisional vectors kept inside the package and say so in their output.
+The kit's tests SHALL run every file in `crates/cylinder-approval/vectors/v1/`, including `negative.json`, and SHALL fail when that directory is missing or a vector does not pass.
 
 #### Scenario: Negative vector
 - **WHEN** the test for `negative.json` runs the "wrong digest" case
 - **THEN** the kit refuses it with the reason the vector names
 
-#### Scenario: Vectors not yet shipped
+#### Scenario: Vectors missing
 - **WHEN** `crates/cylinder-approval/vectors/v1/` does not exist
-- **THEN** the suite passes on the provisional vectors and prints that the shared vectors are missing
+- **THEN** the suite fails
 
 ### Requirement: Everything works without a device
 Every operation of the kit SHALL work with software P-256 keys behind the same key interface as Secure Enclave keys, and the package test suite SHALL pass on a Mac with no network access and no system prompt.

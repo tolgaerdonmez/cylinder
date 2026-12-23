@@ -32,6 +32,8 @@ extension CoreTests {
             #expect(strong.explanation != nil && strong.capabilities.allSatisfy { !$0.text.isEmpty })
             #expect(strong.deviceName == "studio")
             #expect(grants.grants.last?.explanation == nil)
+            // Asked for, and used from 100 seconds later on: two times that are not mixed up.
+            #expect(grants.grants.contains { $0.startedAt?.timeIntervalSince($0.createdAt) == 100 })
         }
 
         @Test func endingNamesWhatEndsWithIt() async throws {

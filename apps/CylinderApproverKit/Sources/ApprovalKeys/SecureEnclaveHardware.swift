@@ -11,6 +11,15 @@ import LocalAuthentication
 struct SecureEnclaveHardware: EnclaveHardware {
     var platform: DevicePlatform { .current }
 
+    /// Decided by what this was compiled for. An iPhone app can also run on a Mac, so that is asked too.
+    var canRemember: Bool {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        !ProcessInfo.processInfo.isiOSAppOnMac
+        #else
+        false
+        #endif
+    }
+
     func presenceFacts() -> PresenceFacts {
         let context = LAContext()
         var error: NSError?
@@ -70,10 +79,13 @@ private struct RefusedSession: PresenceSession {
         throw KeyError.notAllowedInThisBuild
     }
     func cancel() {}
+    func keep() -> Bool { false }
 }
 #else
-/// A new context for each signature, so an earlier fingerprint never counts for a later one.
-/// `LAContext` may be invalidated from any thread, which is the only use from a second one.
+/// A new context for each prompt. On a Mac it is invalidated after its signature, so an earlier
+/// fingerprint never counts for a later one. On an iPhone `PresenceMemory` may keep it: the system then
+/// signs again without a prompt (`kSecUseAuthenticationContext`), until it is invalidated.
+/// `LAContext` may be invalidated from any thread. Signing and `keep` follow each other.
 private final class TouchOrFaceSession: PresenceSession, @unchecked Sendable {
     private let context = LAContext()
 
@@ -92,5 +104,16 @@ private final class TouchOrFaceSession: PresenceSession, @unchecked Sendable {
     }
 
     func cancel() { context.invalidate() }
+
+    func keep() -> Bool {
+        #if os(iOS)
+        // A prompt nobody expects would be answered without looking.
+        context.interactionNotAllowed = true
+        return true
+        #else
+        context.invalidate()
+        return false
+        #endif
+    }
 }
 #endif

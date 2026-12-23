@@ -22,7 +22,7 @@ Each app SHALL accept a `cylinder-approver://pair` offer scanned as a QR code (i
 - **THEN** the app refuses it and makes no network call
 
 ### Requirement: Keys are made on the device and proven once
-On pairing the app SHALL create an auth key, a decide key that needs user presence for every signature, and a kem key, all in the Secure Enclave on a release build, SHALL send only their public halves, and SHALL sign the claim with the auth key and the decide key. A release build SHALL NOT pair with presence `none`.
+On pairing the app SHALL create an auth key, a decide key that needs user presence, and a kem key, all in the Secure Enclave on a release build, SHALL send only their public halves, and SHALL sign the claim with the auth key and the decide key. A release build SHALL NOT pair with presence `none`.
 
 #### Scenario: Claim
 - **WHEN** the app claims an offer
@@ -33,7 +33,7 @@ On pairing the app SHALL create an auth key, a decide key that needs user presen
 - **THEN** the app explains that approvals need it and offers pairing with the device passcode as presence, stated as weaker, and never pairs as `none`
 
 ### Requirement: Six words computed on the device
-The app SHALL compute the six key-check words from its own public keys, SHALL show them until the hub answers the pairing, and SHALL NOT display words received from the hub.
+The app SHALL compute the six key-check words from its own public keys, SHALL show them until the hub answers the pairing, and SHALL NOT display words received from the hub. It SHALL say that the Mac asks up to three times, that some of the Mac's words are wrong on purpose, and that only the same words may be confirmed.
 
 #### Scenario: Words match the vector
 - **WHEN** the keys of `pairing.json` are used
@@ -58,11 +58,15 @@ An app that is already paired SHALL NOT act on a pairing link until the owner ha
 - **THEN** the app shows that it is already paired and makes no call to the address in the link
 
 ### Requirement: Adding an approver device is an explicit act on the Mac
-The Mac app SHALL start pairing a phone only from an explicit action in its Devices view, SHALL title the step "Add an approver device", SHALL show the QR code and the six words reported for the claiming device, and SHALL leave the confirmation to the owner-key prompt of `cy device pair`. When `cy` is not available it SHALL show the terminal command instead.
+The Mac app SHALL start pairing a phone only from an explicit action under "Machines", SHALL show the QR code, and SHALL leave the comparison and the confirmation to the prompts of `cy device pair`. It SHALL NOT show the device's six words, also when `cy` reports them, so that the owner can compare only with the device. When `cy` is not available it SHALL show the terminal command instead.
 
 #### Scenario: Pair a phone
-- **WHEN** the owner chooses "Pair a phone" and the phone claims the offer
-- **THEN** the Mac app shows the phone's name, platform, presence and six words next to the confirm and reject actions
+- **WHEN** the owner chooses "Add a phone" and the phone claims the offer
+- **THEN** the Mac app shows the phone's name, platform and presence, and says to look at the phone and to confirm in `cy` only the words shown there
+
+#### Scenario: A cy that still reports the words
+- **WHEN** the `claimed` line of an older `cy` has six words
+- **THEN** pairing goes on and no screen of the Mac app shows them
 
 #### Scenario: cy not found
 - **WHEN** the Mac app cannot run `cy device pair --json`
@@ -73,7 +77,7 @@ When a roster that adds or removes an approver device is accepted, each app SHAL
 
 #### Scenario: New device
 - **WHEN** a newer roster lists a device the app has not seen
-- **THEN** the app shows "New approver device: <name>" on Now and posts one notification
+- **THEN** the app shows "New approver device: <name>" on its first screen and posts one notification
 
 ### Requirement: A removed device forgets its keys when the owner agrees
 On `device_revoked` the app SHALL stop following the hub, disable every action, say that the hub reports this device as removed, and ask the owner; it SHALL delete its keys and pairing record only when the owner agrees, and SHALL offer to look again. When a newer roster that verifies under the pinned owner key does not list the device, the app SHALL delete the same data without asking.

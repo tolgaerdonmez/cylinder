@@ -48,7 +48,12 @@ extension CoreTests {
             #expect(decision.phase == .open && decision.readiness == .unconfirmed([1]))
             decision.confirm(1, true, of: request)
             await decision.approve(request, ApprovalOptions())
-            #expect(decision.phase == .decidedHere(fixtures.approvedReceipt))
+            guard case .decidedHere(let receipt) = decision.phase else {
+                Issue.record("not approved")
+                return
+            }
+            #expect(receipt.decision == .approve && receipt.digest == fixtures.approvedReceipt.digest)
+            #expect(receipt.allowed == request.content?.capabilities && receipt.refused.isEmpty)
         }
 
         /// Screens hold `any …Providing`; SwiftUI must still see the change.

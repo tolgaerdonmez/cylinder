@@ -28,11 +28,12 @@ final class DecisionFlow: DecisionProviding {
     /// A signed decision that was sent or is to be sent. A retry sends this object again.
     private struct Sent {
         let signed: SignedObject
-        let verdict: DecisionVerdict
+        let decision: Decision
         /// Of the request it answers.
         let digest: RequestDigest
         /// The box's last refusal before this decision, to tell a new one from it.
         let refusalBefore: BoxRefusal?
+        var verdict: DecisionVerdict { decision.decision }
     }
 
     let requestID: String
@@ -43,16 +44,21 @@ final class DecisionFlow: DecisionProviding {
     private(set) var notice: DecisionNotice?
     private(set) var revision = 0
     private(set) var confirmed: Set<Int> = []
+    private(set) var scope: GrantScope?
     private(set) var isSettled = false
+    private(set) var isSending = false
     private var isOnScreen = false
     /// Shared with the session: the decide key is gone.
     private let keys: DecideKeyState
 
     @ObservationIgnored private let link: HubLink
+    @ObservationIgnored private let presence: RememberedPresence
     @ObservationIgnored private let surroundings: Surroundings
     @ObservationIgnored private var checked: CheckedRequest?
     @ObservationIgnored private var row: HubRequest?
     @ObservationIgnored private var sent: Sent?
+    /// Other bytes came, and `request` is still the old one.
+    @ObservationIgnored private var mustStartAgain = false
     /// This device answered, and the answer did not count.
     @ObservationIgnored private var answerDropped = false
     @ObservationIgnored private var signing: Task<SignedObject, any Error>?
@@ -60,9 +66,13 @@ final class DecisionFlow: DecisionProviding {
     @ObservationIgnored private var expiry: Task<Void, Never>?
     @ObservationIgnored private lazy var refresher = Refresher { [weak self] in await self?.load() }
 
-    init(_ requestID: String, link: HubLink, keys: DecideKeyState, _ surroundings: Surroundings) {
+    init(
+        _ requestID: String, link: HubLink, keys: DecideKeyState, presence: RememberedPresence,
+        _ surroundings: Surroundings
+    ) {
         self.requestID = requestID
         self.link = link
+        self.presence = presence
         self.keys = keys
         self.surroundings = surroundings
     }
@@ -83,6 +93,9 @@ final class DecisionFlow: DecisionProviding {
             let id = requestID
             let row = try await link.call { try await $0.request(id) }
             if needsNewerRoster(row) { await surroundings.refreshRoster() }
+            if link.mustAsk(about: (row.signed == nil ? checked : Verifier.check(row, link))?.request) {
+                await link.askWhatItTakes()
+            }
             take(row)
         } catch {
             guard !error.isMoot else { return }
@@ -128,16 +141,23 @@ final class DecisionFlow: DecisionProviding {
         }
         // Other bytes: nothing the owner did so far was about them.
         startAgain()
+        mustStartAgain = true
     }
 
     private func startAgain() {
         signing?.cancel()
-        confirmed = []
+        forgetAnswer()
         sent = nil
         revision += 1
         notice = .changed
         if isUnderWay { phase = .open }
         settle()
+    }
+
+    /// What the owner ticked and picked.
+    private func forgetAnswer() {
+        confirmed = request?.startingTicks ?? []
+        scope = request?.scopes?.preselected
     }
 
     /// The model again from the same bytes, for example under a newer roster.
@@ -146,7 +166,14 @@ final class DecisionFlow: DecisionProviding {
         let checked = Verifier.request(signed, expectedID: requestID, roster: roster)
         self.checked = checked
         let model = RequestModel(checked, row: row, link: link)
+        let old = request
         if model != request { request = model }
+        // Another offer moves what is on screen, and ticks for one say nothing about the other.
+        if old == nil || mustStartAgain || model.partial != old?.partial { confirmed = model.startingTicks }
+        let isOffered = scope.map { model.scopes?.choices.contains($0) ?? false } ?? false
+        if mustStartAgain || !isOffered { scope = model.scopes?.preselected }
+        mustStartAgain = false
+        if model.scopes != old?.scopes || model.partial != old?.partial { settle() }
     }
 
     // MARK: Where it stands
@@ -190,7 +217,7 @@ final class DecisionFlow: DecisionProviding {
         }
         // The box refused, and the request can be decided again. `lastRefusal` says why.
         sent = nil
-        confirmed = []
+        forgetAnswer()
         settle()
         phase = .open
     }
@@ -198,7 +225,7 @@ final class DecisionFlow: DecisionProviding {
     private func finish(_ phase: DecisionPhase) {
         signing?.cancel()
         sent = nil
-        confirmed = []
+        confirmed = request?.startingTicks ?? []
         self.phase = phase
     }
 
@@ -227,23 +254,29 @@ final class DecisionFlow: DecisionProviding {
     /// The receipt, when the hub's answer holds a decision this device signed for these bytes.
     private func receipt(for resolution: Resolution) -> DecisionReceipt? {
         guard let checked, let me = link.me, let signed = resolution.signed, let body = signed.body else { return nil }
-        let isMine: Bool
+        var mine: Decision?
         if signed == sent?.signed {
-            isMine = sent?.verdict == resolution.decision
+            mine = sent?.decision
         } else if signed.key == me.authKey || signed.key == me.decideKey, let roster = link.roster,
             let request = checked.request,
             let decision = try? Verifier.decision(
                 signed, for: checked, box: request.box, roster: roster, isPending: true, now: request.createdAt)
         {
-            isMine = decision.decision == resolution.decision
-        } else {
-            isMine = false
+            mine = decision
         }
-        guard isMine, let verdict = resolution.decision else { return nil }
-        let grant = verdict == .approve ? checked.request?.subject?.grant : nil
+        guard let mine, let verdict = resolution.decision, mine.decision == verdict else { return nil }
+        let request = verdict == .approve ? checked.request : nil
+        let subject = request?.subject
+        // Without a scope a box takes one run.
+        let scope = mine.constraints?.scope ?? (subject?.scopes == nil ? nil : .once)
+        // From the bytes that were signed, not from what the screen had.
+        let allowed = request?.allowed(by: mine) ?? []
+        let capabilities = request.map { Array($0.prompt.capabilities.enumerated()) } ?? []
         return DecisionReceipt(
             decision: verdict, at: resolution.at.date, digest: RequestDigest(ofBody: body).description,
-            grant: grant.map { GrantRef(box: checked.request?.box ?? "", id: $0) })
+            grant: (subject?.grant).map { GrantRef(box: checked.request?.box ?? "", id: $0) }, scope: scope,
+            allowed: capabilities.filter { allowed.contains($0.offset) }.map(\.element),
+            refused: capabilities.filter { !allowed.contains($0.offset) }.map(\.element))
     }
 
     private func model(_ resolution: Resolution, _ state: RequestState) -> ResolutionModel {
@@ -285,8 +318,22 @@ final class DecisionFlow: DecisionProviding {
     }
 
     func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) {
-        guard isStill(shown), phase == .open, shown.capabilitiesToConfirm.contains(capability) else { return }
-        if isConfirmed { confirmed.insert(capability) } else { confirmed.remove(capability) }
+        guard isStill(shown), phase == .open, shown.tickable.contains(capability) else { return }
+        // The same thing listed twice is one thing.
+        let same = shown.partial?.same(as: capability) ?? [capability]
+        if isConfirmed { confirmed.formUnion(same) } else { confirmed.subtract(same) }
+    }
+
+    var answer: ApprovalAnswer {
+        request?.answer(with: confirmed)
+            ?? ApprovalAnswer(allowed: [], refused: [], ticked: 0, tickable: 0, worksAsApp: false)
+    }
+
+    func pick(_ scope: GrantScope, of shown: RequestModel) {
+        guard isStill(shown), phase == .open, scope != self.scope, shown.scopes?.choices.contains(scope) ?? false
+        else { return }
+        self.scope = scope
+        settle()
     }
 
     func dismissNotice() { notice = nil }
@@ -303,6 +350,8 @@ final class DecisionFlow: DecisionProviding {
         guard link.isLive else { return .notConnected }
         let missing = request.capabilitiesToConfirm.subtracting(confirmed)
         guard missing.isEmpty else { return .unconfirmed(missing) }
+        guard request.givesSomething(confirmed) else { return .nothingAllowed }
+        if request.scopes != nil, scope == nil { return .noScopePicked }
         guard isSettled, isOnScreen, link.isForeground else { return .settling }
         return .ready
     }
@@ -312,16 +361,36 @@ final class DecisionFlow: DecisionProviding {
     func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {
         guard isStill(shown), readiness == .ready, !isExpired, let checked, let pairing = link.pairing,
             let request = checked.request, checked.digest.description == shown.digest,
-            options.lifetime.map(shown.shorterLifetimes.contains) ?? true
+            shown.allows(options, picked: scope, ticks: confirmed)
         else { return }
-        let constraints = options.lifetime.map { DecisionConstraints(maxTtlMs: $0.milliseconds) }
+        // What the hub or the box would not take is left out. The box then takes one run.
+        let named = shown.scopes?.isSent == true ? scope : nil
+        // From the verified bytes, for the ticks on screen. `nil` when nothing is refused.
+        let list = shown.partial == nil ? nil : request.partialChoice?.list(for: confirmed)
+        guard (list == nil) == options.refused.isEmpty else { return }
+        let constraints: DecisionConstraints? =
+            options.lifetime == nil && named == nil && list == nil
+            ? nil
+            : DecisionConstraints(maxTtlMs: options.lifetime?.milliseconds, scope: named, capabilities: list)
         guard
             let decision = try? Decision.approve(
                 checked, device: pairing.trust.deviceID, at: UnixMs(link.now), constraints: constraints,
                 note: options.note)
         else { return }
-        let prompt = PresencePrompt(reason: "approve “\(request.title)” on \(request.box)")
-        await sign(decision, for: checked, with: pairing.keys.decide(prompt: prompt))
+        // The decision says what the screen said, whatever happened on the way here.
+        guard request.allowed(by: decision) == answer.allowed else { return }
+        let part = list == nil ? "" : "\(answer.ticked) of \(answer.tickable) things of "
+        let prompt = PresencePrompt(
+            reason: "approve \(part)“\(request.title)” on \(request.box)" + Self.words(for: scope))
+        await sign(decision, for: checked, with: presence.signer(pairing.keys, prompt))
+    }
+
+    private static func words(for scope: GrantScope?) -> String {
+        switch scope {
+        case .once?: " for only this run"
+        case .job?: " until the job ends"
+        default: ""
+        }
     }
 
     func deny(_ shown: RequestModel, note: String?) async {
@@ -340,6 +409,8 @@ final class DecisionFlow: DecisionProviding {
         let task = Task { try await decision.signed(with: signer) }
         signing = task
         let result = await task.result
+        // Also when the answer goes nowhere: the owner may have shown his face.
+        presence.refresh()
         // Whatever cancelled it has said what happened, and a signature that came too late is not used.
         let wasStopped = task.isCancelled
         // A prompt that came down late, after the owner began again.
@@ -359,7 +430,7 @@ final class DecisionFlow: DecisionProviding {
             }
             guard !isExpired else { return finish(.expired) }
             sent = Sent(
-                signed: signed, verdict: decision.decision, digest: checked.digest, refusalBefore: row?.lastRefusal)
+                signed: signed, decision: decision, digest: checked.digest, refusalBefore: row?.lastRefusal)
             await send()
         }
     }
@@ -383,6 +454,8 @@ final class DecisionFlow: DecisionProviding {
 
     private func send() async {
         guard let sent else { return }
+        isSending = true
+        defer { isSending = false }
         do {
             let id = requestID
             let row = try await link.call { try await $0.decide(id, sent.signed) }
@@ -424,6 +497,12 @@ final class DecisionFlow: DecisionProviding {
                 self.sent = nil
                 notice = .refused(refusal)
                 phase = .open
+                // Perhaps an older hub runs now, which does not know scopes or lists.
+                if sent.decision.constraints?.scope != nil || sent.decision.constraints?.capabilities != nil {
+                    await link.askWhatItTakes()
+                    // Not only `rebuild`: after a restart of the hub there is no row to build from.
+                    await reload()
+                }
             }
         }
     }

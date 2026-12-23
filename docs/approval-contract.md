@@ -29,7 +29,7 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 1. **Render the decision screen only from `signed.body_b64`.** Decode it, parse it, show it. Hub summary fields are for lists, badges and widgets only.
 2. **Verify before showing a decide button:** the roster signature under the pinned owner key, then the request signature under that box's key from the roster. If either fails, show the request as "not verified" with deny only.
 3. **Compute `request_digest` yourself** from the bytes you rendered (4.2). Never copy a digest from the hub.
-4. **`approve` is signed with the decide key** (Face ID or Touch ID for every signature). `deny`, commands and API calls are signed with the auth key (no prompt).
+4. **`approve` is signed with the decide key**, and each approval has its own signature. A Mac asks for Touch ID every time. On an iPhone one Face ID may count for the approvals of the next five minutes (section 3). `deny`, commands and API calls are signed with the auth key (no prompt).
 5. **Keys never leave the device.** Both are created in the Secure Enclave. (Tests use plain P-256 keys; the protocol cannot tell and does not need to.)
 6. Text that comes from an agent (`prompt.explanation`, `requester.job`, `requester.harness`) is untrusted: plain text, no links, no markdown. The explanation may stand first, because it is what the owner reads to understand the request, but it is always marked as the agent's words, and cylinder's own facts (capabilities and risk) are on the same screen, not folded away, before approve can be pressed. Never style agent text like cylinder's text.
 7. Unknown fields in a request body: ignore them for layout, but keep them visible in the raw JSON view. Unknown `kind` or `v`: show "update the app to decide this", deny only.
@@ -38,17 +38,28 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 10. Take the hub address only from the pairing link or from an owner-signed roster. Do not assume that whatever answers on `127.0.0.1:7717` is the hub: rules 1 to 3 are what make a false hub harmless.
 11. **Offer a scope only when the signed request has `subject.scopes`**, and only the values listed there. Preselect `once`. Send the pick as `constraints.scope`. Without `subject.scopes`, send no scope: the box would refuse the decision.
 12. `subject.command` comes from the agent. Show it as the agent's text (rule 6), in a monospaced face, whole. Where the box is enforced, say next to it that cylinder limits the grant to one run and does not check which command runs.
-13. **Offer a choice of capabilities only when the signed request has `subject.partial`** and `GET /v1/info` says `features.partial`. Start with all of them on. Send `constraints.capabilities` only when the owner switched something off, as the exact strings of `prompt.capabilities[].capability`. Show the ones in `subject.partial.required` as always included with the other capabilities of their resource, not as switches. With nothing left on, offer deny, not approve.
+13. **Offer a choice of capabilities only when the signed request has `subject.partial`** and `GET /v1/info` says `features.partial`. Start with all of them on; on a dangerous request an app may start with only those whose verdict is `auto`. Send `constraints.capabilities` only when the owner switched something off, as the exact strings of `prompt.capabilities[].capability`. Show the ones in `subject.partial.required` as always included with the other capabilities of their resource, not as switches. With nothing left on, offer deny, not approve.
 
 ## 3. Keys and encodings
 
 | Key | Type | Lives | Used for |
 |---|---|---|---|
 | Device **auth key** | P-256 signing, Secure Enclave, usable without a prompt after first unlock | each device | every API call, `deny`, commands |
-| Device **decide key** | P-256 signing, Secure Enclave, user presence for every signature (`biometryCurrentSet` preferred) | each device | `approve` |
+| Device **decide key** | P-256 signing, Secure Enclave, user presence (`biometryCurrentSet` preferred): every signature on a Mac, on an iPhone at the latest five minutes after the last Face ID | each device | `approve` |
 | Device **kem key** | P-256 key agreement, Secure Enclave, no prompt | each device | **unused in milestone 1.** Registered at pairing so a later hosted relay can seal messages to the device without pairing again. Send it. |
 | Box key | ed25519 | each box | signs requests and the box's calls to the hub |
 | Owner key | ed25519 | the owner's Mac (Keychain) | signs the roster |
+
+**A remembered Face ID (iPhone only).** An app may use one authentication of the decide key for several approvals:
+
+- at most five minutes, counted from the Face ID; an approval in between does not extend it;
+- the authentication itself is kept (iOS: the evaluated `LAContext`) and invalidated at the end, so the Secure Enclave refuses to sign afterwards. A timer beside a key that still signs is not enough;
+- it ends when the phone locks, when the owner says so, when the pairing ends, and as soon as the app can no longer tell whether the phone was locked;
+- a device passcode is never remembered, and pairing always asks;
+- never on a Mac, also not for an iPhone app that runs there: other programs could click for the owner;
+- while no Face ID follows, the app says so and asks for more than a tap.
+
+A box and the hub cannot see any of this: the signature is the same.
 
 - Bytes are **base64url without padding**.
 - Public keys are strings: `p256:<base64url of the 65-byte X9.63 point>` (CryptoKit `x963Representation`) and `ed25519:<base64url of the 32 bytes>`.
@@ -734,6 +745,7 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - Request: `subject.partial` with `required` (4.1). Decision: `constraints.capabilities` (4.2). Rule 13 (section 2).
   - A partial approval that leaves out GitHub access turns `user` mode into `app-bot` mode (4.2).
   - `features.partial` in `GET /v1/info`; `refused` and `decided_at` on grants; "approved in part" in the activity (5.3).
+  - No change on the wire: what the apps do about presence (rule 4, section 3), because one Face ID may now count for five minutes on an iPhone; a dangerous request may start with fewer switches on (rule 13).
   - Vectors `request-grant-partial.json` and `decision-approve-partial.json`, and negative cases (section 7).
 - 2026-12-23, 1.12: the guard of an installed plugin can refuse a request. Additions only.
   - `decided_by: "plugin"` on grants and events, `plugin` on grants (5.3); a box says it so that an older hub takes it (appendix).
