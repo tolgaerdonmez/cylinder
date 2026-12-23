@@ -43,6 +43,8 @@ public enum FakeScene: String, Sendable, CaseIterable {
     case newDevice = "new-device"
     /// 8000 activity rows.
     case busyDay = "busy-day"
+    /// A strong and a word request. When an answer is to be taken back, the box has just counted it.
+    case undoTooLate = "undo-too-late"
 }
 
 /// The fake hub, its owner and its boxes in one state machine. Checks device signatures as the
@@ -84,9 +86,12 @@ public protocol FakeHubControlling: Sendable {
 }
 
 public enum FakeHubs {
-    /// `now` is the start of the fake's clock.
-    public static func make(scene: FakeScene, now: UnixMs = UnixMs(Date())) -> any FakeHubControlling {
-        FakeHubsImplementation.make(scene: scene, now: now)
+    /// `now` is the start of the fake's clock. `holdMs`: how long the boxes hold a decision of a scene's
+    /// request, 1000 to 30000, or 0 for boxes that apply it at once. A request handed in says it itself.
+    public static func make(
+        scene: FakeScene, now: UnixMs = UnixMs(Date()), holdMs: Int64 = 6000
+    ) -> any FakeHubControlling {
+        FakeHubsImplementation.make(scene: scene, now: now, holdMs: holdMs)
     }
 
     /// Serves `hub` on `127.0.0.1` until the task is cancelled. Port 0 picks a free one.

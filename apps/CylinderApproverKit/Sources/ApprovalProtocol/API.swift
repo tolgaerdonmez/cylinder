@@ -481,10 +481,14 @@ public struct ApprovalRequest: Codable, Hashable, Sendable {
     public let expiresAt: UnixMs
     public let nonce: String
     public let rosterVersion: Int
+    /// How long the box holds a device's decision before it counts (contract 1.14). `nil`: the box
+    /// applies it at once.
+    public let holdMs: Int64?
 
     public init(
         id: String, box: String, tier: Tier, title: String, requester: Requester, subject: GrantSubject,
-        prompt: RequestPrompt, createdAt: UnixMs, expiresAt: UnixMs, nonce: String, rosterVersion: Int
+        prompt: RequestPrompt, createdAt: UnixMs, expiresAt: UnixMs, nonce: String, rosterVersion: Int,
+        holdMs: Int64? = nil
     ) {
         v = Self.version
         kind = .grant
@@ -499,6 +503,7 @@ public struct ApprovalRequest: Codable, Hashable, Sendable {
         self.expiresAt = expiresAt
         self.nonce = nonce
         self.rosterVersion = rosterVersion
+        self.holdMs = holdMs
     }
 
     public init(from decoder: any Decoder) throws {
@@ -517,7 +522,11 @@ public struct ApprovalRequest: Codable, Hashable, Sendable {
         expiresAt = try c.decode(UnixMs.self, forKey: .expiresAt)
         nonce = try c.decode(String.self, forKey: .nonce)
         rosterVersion = try c.decode(Int.self, forKey: .rosterVersion)
+        holdMs = try c.decodeIfPresent(Int64.self, forKey: .holdMs)
     }
+
+    /// What `holdMs` may be.
+    public static let holdRange: ClosedRange<Int64> = 1000...30_000
 
     /// The only rule for "dangerous", from signed fields (spec `approver-requests`).
     public var isDangerous: Bool { tier == .strong || prompt.severity == .high }
@@ -773,25 +782,81 @@ public struct Decision: Codable, Hashable, Sendable {
     }
 }
 
-/// The body of a command. Version 1 has one: end a grant and every grant made from it.
+/// One decision among all: the request it answers and the digest of its signed body. A command that
+/// names it can never hit an answer that was given after it.
+public struct DecisionRef: Hashable, Sendable {
+    public let box: String
+    public let request: String
+    /// `sha256:` and the hex of the SHA-256 of the decision's body bytes.
+    public let digest: String
+    public init(box: String, request: String, digest: String) {
+        self.box = box
+        self.request = request
+        self.digest = digest
+    }
+
+    public static func digest(ofBody body: Data) -> String { "sha256:" + Hex.encode(Data(SHA256.hash(data: body))) }
+}
+
+/// The body of a command. Which of `grant`, `request`, `decision` and `holdMs` it has depends on what
+/// it does; a box refuses one too many as well as one too few.
 public struct Command: Codable, Hashable, Sendable {
     public static let longestLifeMs: Int64 = 24 * 3_600_000
+
+    /// Ends a grant and every grant made from it.
+    public static let endsGrant = "grant.end"
+    /// Takes a decision back that its box still holds (contract 1.14).
+    public static let takesBack = "decision.undo"
+    /// Keeps a held denial longer (contract 1.14).
+    public static let holdsLonger = "decision.hold"
 
     public let v: Int
     /// `cm_…`, made by the device. A box applies a command once.
     public let id: String
     public let command: String
     public let box: String
-    public let grant: String
+    public let grant: String?
+    public let request: String?
+    public let decision: String?
+    public let holdMs: Int64?
     public let device: String
     public let issuedAt: UnixMs
     public let expiresAt: UnixMs
 
+    /// What it is about, for a command about a decision.
+    public var about: DecisionRef? {
+        guard let request, let decision else { return nil }
+        return DecisionRef(box: box, request: request, digest: decision)
+    }
+
     public static func endGrant(_ grant: GrantRef, device: String, at time: UnixMs, expiresAt: UnixMs) -> Command {
         Command(
-            v: 1, id: "cm_" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: ""),
-            command: "grant.end", box: grant.box, grant: grant.id, device: device, issuedAt: time,
-            expiresAt: expiresAt)
+            v: 1, id: newID(), command: endsGrant, box: grant.box, grant: grant.id, request: nil, decision: nil,
+            holdMs: nil, device: device, issuedAt: time, expiresAt: expiresAt)
+    }
+
+    /// It lives as long as a command may. It can only hit the one decision it names, and a box that was
+    /// away gets the decision and this in one call.
+    public static func takeBack(_ decision: DecisionRef, device: String, at time: UnixMs) -> Command {
+        Command(
+            v: 1, id: newID(), command: takesBack, box: decision.box, grant: nil, request: decision.request,
+            decision: decision.digest, holdMs: nil, device: device, issuedAt: time,
+            expiresAt: UnixMs(rawValue: time.rawValue + longestLifeMs))
+    }
+
+    /// `duration` counts from the moment the box took the denial: 1 second to 2 minutes.
+    public static func hold(_ denial: DecisionRef, for duration: Duration, device: String, at time: UnixMs) -> Command {
+        let ms = duration.components.seconds * 1000 + duration.components.attoseconds / 1_000_000_000_000_000
+        return Command(
+            v: 1, id: newID(), command: holdsLonger, box: denial.box, grant: nil, request: denial.request,
+            decision: denial.digest, holdMs: min(max(ms, holdRange.lowerBound), holdRange.upperBound), device: device,
+            issuedAt: time, expiresAt: UnixMs(rawValue: time.rawValue + 600_000))
+    }
+
+    static let holdRange: ClosedRange<Int64> = 1000...120_000
+
+    private static func newID() -> String {
+        "cm_" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
     }
 
     /// Signed with the auth key.

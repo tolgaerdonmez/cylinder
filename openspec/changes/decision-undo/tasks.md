@@ -41,9 +41,9 @@ The owner's choices are answered (design.md, Open Questions): nothing here waits
 
 ## 5. The apps (2 h 30 min, plus about 15 min of CI)
 
-- [ ] 5.1 `ApprovalProtocol`: `hold_ms`, the two command bodies, the digest of a decision; verify `VectorTests` pass with the three new vector files
-- [ ] 5.2 `HubClient`: `features.undo`, `resolution.held`, the commands, `not_held`; verify `CallTests`, `ErrorMappingTests` and `anOlderHubHasNoUndo` pass
-- [ ] 5.3 `FakeHub`: hold decisions, take them back, answer too late on request; verify `FakeHubTests` pass
+- [x] 5.1 `ApprovalProtocol`: `hold_ms`, the two command bodies, the digest of a decision; verify `VectorTests` pass with the three new vector files
+- [x] 5.2 `HubClient`: `features.undo`, `resolution.held`, the commands, `not_held`; verify `CallTests`, `ErrorMappingTests` and `anOlderHubHasNoUndo` pass
+- [x] 5.3 `FakeHub`: hold decisions, take them back, answer too late on request; verify `FakeHubTests` pass
 - [ ] 5.4 `ApproverCore` and `ApproverUI`: send every answer at once, remove the sending on leave, the stages `undo`, `takingBack` and `sent`, Undo after a yes followed by `End it`, the texts of design.md point 7, "Say why" with `decision.hold` and the second denial, thirty seconds with VoiceOver on the Mac, no Undo without `hold_ms` or `features.undo`; verify the tests of `DeckTests`, `PanelTests`, `DecisionFlowTests` and `WordingTests` named in implementation-plan.md pass
 - [ ] 5.5 Run the apps' tests against the real hub with a box that holds for one second; verify `anApprovalCountsWithoutTheApp` and the existing `RealHubTests` pass
 - [ ] 5.6 Take the pictures of both bars (after a yes, taking back, too late, the note that came too late) with `DeckRenderTests` and `PanelRenderTests`, with the texts the owner confirmed (design.md, point 7); verify the pictures show exactly those texts and nothing is cut off at the largest text size

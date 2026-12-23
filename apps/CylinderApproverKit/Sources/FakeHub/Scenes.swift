@@ -72,7 +72,8 @@ extension FakeHub {
         case .orchestratorFirst:
             pend(.parserFix, expiresIn: 52)
             pend(.docsTypo, expiresIn: 41)
-            let soon = SampleRequest.readPulls.request(now: now, expiresIn: .seconds(1800), age: .seconds(30))
+            let soon = SampleRequest.readPulls.request(
+                now: now, expiresIn: .seconds(1800), age: .seconds(30), holdMs: holdMs)
             hold(soon)
             later.append((now + .seconds(10), .orchestratorDecides(request: soon.id)))
         case .busyDay:
@@ -80,7 +81,7 @@ extension FakeHub {
             pend(.docsTypo, expiresIn: 41)
             pend(.readPulls, expiresIn: 5)
             pend(.parserFix, expiresIn: 52)
-        case .twoPending, .revoked, .clockSkew, .tooOld:
+        case .twoPending, .undoTooLate, .revoked, .clockSkew, .tooOld:
             pend(.readPulls, expiresIn: 5)
             pend(.parserFix, expiresIn: 52)
         }
@@ -89,7 +90,8 @@ extension FakeHub {
     private func pend(_ sample: SampleRequest, expiresIn minutes: Double) {
         hold(
             sample.request(
-                now: now, expiresIn: .seconds(minutes * 60), age: .seconds(max(20, (60 - minutes) * 60))))
+                now: now, expiresIn: .seconds(minutes * 60), age: .seconds(max(20, (60 - minutes) * 60)),
+                holdMs: holdMs))
     }
 
     /// A request signed by its box, with its place in the feed.

@@ -10,7 +10,7 @@ import Testing
         (400, "invalid"), (400, "unsupported_version"), (401, "unauthenticated"), (401, "bad_signature"),
         (401, "clock_skew"), (401, "replayed"), (403, "device_revoked"), (403, "tier_not_allowed"),
         (403, "presence_required"), (403, "vetoed"), (404, "not_found"), (409, "already_decided"),
-        (409, "digest_mismatch"), (410, "expired"), (403, "pairing_rejected"), (429, "rate_limited"),
+        (409, "digest_mismatch"), (409, "not_held"), (410, "expired"), (403, "pairing_rejected"), (429, "rate_limited"),
         (501, "push_unavailable"),
     ]
 
@@ -36,15 +36,20 @@ import Testing
         #expect(transport.requests.map(\.path) == ["/v1/requests/ar_1"] + (hubTime == nil ? [] : ["/v1/info"]))
     }
 
-    @Test func alreadyDecidedCarriesTheRequest() async throws {
-        let transport = ScriptedTransport { _ in
-            answer(409, #"{ "error": { "code": "already_decided", "message": "" }, "request": \#(Example.request) }"#)
-        }
+    @Test func alreadyDecidedAndNotHeldCarryTheRequest() async throws {
         let object = SignedObject(bodyB64: "", sig: "", key: PublicKey(""))
-        guard case .refused(let refusal) = await hubError({ try await makeClient(transport).decide("ar_1", object) })
-        else { return #expect(Bool(false)) }
-        #expect(refusal.request?.resolution?.decidedBy == .quote)
-        #expect(refusal.retryAfterMs == nil)
+        for code in [HubErrorCode.alreadyDecided, .notHeld] {
+            let transport = ScriptedTransport { _ in
+                answer(409, #"{ "error": { "code": "\#(code.rawValue)", "message": "" }, "request": \#(Example.request) }"#)
+            }
+            let error = await hubError {
+                let client = makeClient(transport)
+                if code == .notHeld { _ = try await client.send(command: object) } else { _ = try await client.decide("ar_1", object) }
+            }
+            guard case .refused(let refusal) = error else { return #expect(Bool(false)) }
+            #expect(refusal.code == code && refusal.request?.resolution?.decidedBy == .quote)
+            #expect(refusal.retryAfterMs == nil)
+        }
     }
 
     @Test func anUnreadableRequestDoesNotHideTheRefusal() async {
