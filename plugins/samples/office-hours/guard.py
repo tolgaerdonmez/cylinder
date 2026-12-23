@@ -1,4 +1,3 @@
-#!/usr/bin/env -S python3 -I -B
 """Refuses write access outside office hours, by this machine's clock."""
 
 import json
