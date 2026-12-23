@@ -5,8 +5,10 @@ use std::cell::Cell;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use cylinder_approval::Signed;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use crate::auth::refused;
 use crate::error::ApiResult;
 
 /// The database file inside the hub's folder.
@@ -71,6 +73,9 @@ CREATE TABLE IF NOT EXISTS activity (
 CREATE INDEX IF NOT EXISTS activity_box ON activity (box, at);
 CREATE INDEX IF NOT EXISTS activity_level ON activity (level, seq);
 CREATE INDEX IF NOT EXISTS activity_audit ON activity (box, audit_seq);
+CREATE TABLE IF NOT EXISTS undone (
+    request TEXT NOT NULL, decision TEXT NOT NULL, PRIMARY KEY (request, decision)
+);
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, topic TEXT NOT NULL, box TEXT,
     id TEXT NOT NULL, state TEXT NOT NULL
@@ -80,6 +85,22 @@ CREATE TABLE IF NOT EXISTS nonces (
     PRIMARY KEY (signer, nonce)
 );
 ";
+
+/// Columns that came after the first release, for a database an older hub made.
+/// - `held_decision` and `held_until` of a request: the digest of the decision its box holds, and
+///   when that counts, by the hub's clock.
+/// - `request` of a command: the request it is about, for a command about a decision. `grant_id`
+///   is then the grant that was asked for, which the command does not touch.
+const COLUMNS_SINCE: [(&str, &str, &str); 3] = [
+    ("requests", "held_decision", "TEXT"),
+    ("requests", "held_until", "INTEGER"),
+    ("commands", "request", "TEXT"),
+];
+
+/// Requests whose deadline the hub looks after. One whose decision is held was answered in time,
+/// and its box says how it ends. A box that left the roster says nothing any more.
+const EXPIRES: &str = "state IN ('pending', 'submitted')
+    AND (held_until IS NULL OR box NOT IN (SELECT name FROM boxes WHERE active = 1))";
 
 /// The open database.
 #[derive(Debug)]
@@ -163,6 +184,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch("BEGIN IMMEDIATE")?;
+        add_columns(&conn)?;
         if conn.execute(
             "INSERT OR IGNORE INTO counter (id, seq) VALUES (1, ?1)",
             [now],
@@ -221,6 +243,44 @@ impl Store {
     }
 }
 
+fn add_columns(conn: &Connection) -> rusqlite::Result<()> {
+    for (table, name, kind) in COLUMNS_SINCE {
+        let there: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, name],
+            |r| r.get(0),
+        )?;
+        if !there {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// The digest a command and a box name a decision by.
+///
+/// # Errors
+///
+/// `signed` is not the text of a signed body.
+pub fn decision_digest(signed: &str) -> ApiResult<String> {
+    let signed: Signed = serde_json::from_str(signed)?;
+    let body = signed.body_bytes().map_err(|r| refused(&r))?;
+    Ok(cylinder_approval::digest(&body))
+}
+
+/// Whether a box said that this decision was taken back. It never counts again.
+///
+/// # Errors
+///
+/// A database error.
+pub fn was_undone(conn: &Connection, request: &str, decision: &str) -> ApiResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM undone WHERE request = ?1 AND decision = ?2)",
+        [request, decision],
+        |r| r.get(0),
+    )?)
+}
+
 /// The newest number given to a change.
 ///
 /// # Errors
@@ -265,10 +325,9 @@ pub fn sweep(tx: &Tx<'_>) -> ApiResult<Option<i64>> {
     let now = tx.now;
     let overdue: Vec<(String, String, i64)> = tx
         .conn
-        .prepare_cached(
-            "SELECT id, box, expires_at FROM requests
-             WHERE state IN ('pending', 'submitted') AND expires_at <= ?1",
-        )?
+        .prepare_cached(&format!(
+            "SELECT id, box, expires_at FROM requests WHERE {EXPIRES} AND expires_at <= ?1"
+        ))?
         .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
     for (id, name, at) in overdue {
@@ -278,7 +337,8 @@ pub fn sweep(tx: &Tx<'_>) -> ApiResult<Option<i64>> {
             "note": null, "confirmed_by_box": false,
         });
         tx.conn.execute(
-            "UPDATE requests SET state = 'expired', seq = ?2, resolution = ?3, resolved_at = ?4
+            "UPDATE requests SET state = 'expired', seq = ?2, resolution = ?3, resolved_at = ?4,
+                                 held_decision = NULL, held_until = NULL
              WHERE id = ?1",
             params![id, seq, resolution.to_string(), at],
         )?;
@@ -317,11 +377,13 @@ pub fn sweep(tx: &Tx<'_>) -> ApiResult<Option<i64>> {
         tx.wake();
     }
     Ok(tx.conn.query_row(
-        "SELECT MIN(at) FROM (
-            SELECT MIN(expires_at) AS at FROM requests WHERE state IN ('pending', 'submitted')
+        &format!(
+            "SELECT MIN(at) FROM (
+            SELECT MIN(expires_at) AS at FROM requests WHERE {EXPIRES}
             UNION ALL SELECT MIN(expires_at) FROM commands WHERE state = 'queued'
             UNION ALL SELECT MIN(max_expires_at) FROM grants WHERE state = 'active'
-            UNION ALL SELECT MIN(expires_at) FROM pairings WHERE state IN ('open', 'claimed'))",
+            UNION ALL SELECT MIN(expires_at) FROM pairings WHERE state IN ('open', 'claimed'))"
+        ),
         [],
         |r| r.get(0),
     )?)
@@ -342,6 +404,10 @@ pub fn retain(tx: &Tx<'_>) -> ApiResult<()> {
         [old],
     )?;
     conn.execute("DELETE FROM requests WHERE resolved_at < ?1", [old])?;
+    conn.execute(
+        "DELETE FROM undone WHERE request NOT IN (SELECT id FROM requests)",
+        [],
+    )?;
     conn.execute(
         "DELETE FROM commands WHERE state != 'queued' AND at < ?1",
         [old],
