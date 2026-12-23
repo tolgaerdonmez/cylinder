@@ -235,6 +235,7 @@ fn check(root: &Path, base: &str, clippy: bool) -> Result<bool, String> {
 }
 
 fn steps(root: &Path, from: Option<&str>) -> Result<Vec<Step>, String> {
+    // The root of the workspace is a package itself: without --workspace cargo-deny checks only that.
     let mut all = vec![
         Step::new("fmt", "cargo", &["fmt", "--check"]),
         Step::new(
@@ -246,6 +247,7 @@ fn steps(root: &Path, from: Option<&str>) -> Result<Vec<Step>, String> {
             "dependencies",
             "cargo-deny",
             &[
+                "--workspace",
                 "--log-level",
                 "error",
                 "check",
@@ -297,7 +299,7 @@ fn steps(root: &Path, from: Option<&str>) -> Result<Vec<Step>, String> {
         all.push(Step::new(
             "advisories",
             "cargo-deny",
-            &["--log-level", "error", "check", "advisories"],
+            &["--workspace", "--log-level", "error", "check", "advisories"],
         ));
     }
     Ok(all)

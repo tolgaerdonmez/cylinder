@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
       - run: rustup toolchain install
-      - run: nix shell --inputs-from . nixpkgs#cargo-deny -c cargo-deny --log-level error check advisories
+      - run: nix shell --inputs-from . nixpkgs#cargo-deny -c cargo-deny --workspace --log-level error check advisories
 
   coverage:
     name: coverage of cylinder-approval
