@@ -29,7 +29,7 @@ The runtime SHALL let a context derive a child context that overrides configurat
 - **THEN** loading fails with an error that names the intercept and the field
 
 ### Requirement: Project scopes
-`cy` SHALL make each policy decision for a project inside a scope named `project <owner/repo>` that isolates the `project` service, which SHALL describe that project (name, resolved commit, policy state). The `policy` service SHALL stay shared with the root scope, so a policy provider the owner installed keeps applying to project decisions.
+`cy` SHALL make each policy decision for a project inside a scope named `project <owner/repo>` that isolates the `project` service, which SHALL describe that project (name, resolved commit, policy state).
 
 #### Scenario: Two projects
 - **WHEN** scopes are open for `acme/a` and `acme/b`

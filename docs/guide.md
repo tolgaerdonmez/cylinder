@@ -490,6 +490,7 @@ rules = [
 The manifest then adds an `agent-dagster-operator` service account and a `Role` with exactly those rules; import and `cy k8s check` mint a short token for every role and refuse anything the cluster says it can do beyond its declaration.
 The checked namespaces are the role's, the minter's, `kube-system` and `default` (rules from cluster-wide bindings show up in each); a RoleBinding in any other namespace is not seen, so keep other namespaces' bindings away from these service accounts.
 `cy k8s kubeconfig <cluster> --role dagster-operator --out <file>` is decided as `k8s:<cluster>#dagster-operator` (`strong` until an owner rule says otherwise), re-checks the freshly minted token the same way before writing the file, and records `k8s.role.mint` in audit.
+The guards of installed plugins are asked about both kinds of kubeconfig (see [Guards](#guards-plugins-that-can-refuse)).
 Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`/`bind`/`impersonate` or `kube-system`.
 A role that can create pods can still start a pod that mounts any Secret or runs as any service account of its namespace, so give such a role a namespace that holds nothing else it should not reach.
 
@@ -502,10 +503,11 @@ A plugin directory holds a `cylinder-plugin.toml` manifest; `cy plugin schema` p
 - `crates/cylinder-plugin-host`: runs protocol and script plugins on the runtime, started only when used.
 - `crates/cylinder-plugin-conformance`: the conformance suite and a prebuilt Rust sample.
 - `sdk/ts`, `sdk/python`: the TypeScript and Python SDKs; a plugin vendors the SDK file next to itself.
-- `plugins/samples`: conformance samples in TypeScript and Python, and the `deploy-box-ssh` script plugin.
+- `plugins/samples`: conformance samples in TypeScript and Python, the `deploy-box-ssh` script plugin, and `office-hours`, a guard you can install.
 
-Installed plugins add commands, services and filters for what plugin commands print (`render/output`). They take no part in grants: this version never asks an installed plugin to decide, approve or issue anything.
-So `cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a `[providers.…]` entry or a listener on another event such as `policy/decide` (`plugin-never-called`), and `cy plugin doctor` reports one that was installed before. The samples have such parts for the protocol's tests, so they cannot be installed as they are.
+Installed plugins add commands, services, filters for what plugin commands print (`render/output`) and guards (below). This version never asks one to approve or issue anything.
+So `cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a `[providers.…]` entry or a listener on another event (`plugin-never-called`), and `cy plugin doctor` reports one that was installed before. The conformance samples and `deploy-box-ssh` have such parts for the protocol's tests, so they cannot be installed as they are.
+They also refuse a name that is cylinder's own or one character away from it, such as `github` or `githab`, and a service of the host (`plugin-reserved-name`).
 
 `cy plugin add <source>` shows the manifest and installs only with the approval the kernel asks for (`strong` by default; the owner may lower `cylinder:plugins/<name>#install` in `policy.toml`).
 A source is a directory, `github:owner/repo[/subdir][@tag]` (the release asset for this OS and architecture, else the repository tree), an `https://` `.tar.gz`/`.tgz`/`.zip`, `npm:<package>[@version]`, `pypi:<package>[==version]`, or a plugin name from an index (`cy plugin index add <name> <source>`, `cy plugin search`).
@@ -515,6 +517,62 @@ Mirrors for GitHub, npm and PyPI go under `[sources]` in the owner config.
 Installed plugins are pinned by content hash in the owner config (`$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`), which is the lockfile, and refuse to run when their stored copy changes.
 Each machine also records which pins it approved and the interpreter a plugin runs under (its path and version); a pin this machine did not approve does not load, and a changed interpreter stops the plugin until it is approved again.
 On a new machine, copy the owner config and run `cy plugin sync`: every pin is fetched, checked against its hash and installed after one install decision.
+
+### Guards: plugins that can refuse
+
+A plugin with a `[guard]` in its manifest is asked about every new request, from `cy grant`, from a running job and from `cy k8s kubeconfig`, after your rules and the projects' rules have spoken and before anything is stored. It can do three things:
+
+- raise the level of a capability to `word`, `strong` or `deny`; one denied capability denies the request;
+- shorten the lifetime, to five minutes at the least;
+- give a reason: one plain line of at most 200 characters, always shown in quotes as the plugin's words.
+
+It cannot approve, lower a level, add a capability or lengthen anything. With several guards all are asked at once and the strictest answer counts. `cy policy check` asks them too and gives the same answer as a grant.
+
+The sample `plugins/samples/office-hours` refuses write access outside office hours. Its guard is a script that gets the request as JSON on standard input and prints its answer as JSON (`{}` for "no objection"). From a checkout of this repository:
+
+```sh
+cy plugin add plugins/samples/office-hours --unsigned
+cy policy check 'github:acme/app#contents=write'
+```
+
+Settings go into the entry `cy plugin add` wrote in `cylinder.toml`:
+
+```toml
+[plugins.office-hours]
+guard_timeout = "10s"          # optional: how long it has for its answer, 1s to 30s; 5s without it
+[plugins.office-hours.config]  # the plugin's own settings
+from = 8
+to = 20
+```
+
+A refused request exits 4 with the code `grant.denied_by_plugin`, and the audit log has the plugin and its reason:
+
+```
+refused by plugin office-hours: "no writes outside 08:00-20:00"
+```
+
+A guard that does not answer in time, crashes, writes more than 1 MiB, answers something else or no longer matches its pin refuses too, with `grant.plugin_failed`. **A broken guard stops every new request on the box**; grants that are active go on. The refusal and `cy doctor` name the command that turns it off:
+
+```sh
+cy plugin disable office-hours
+```
+
+That is for you to confirm (`strong`, as `cylinder:plugins/<name>#disable`), like `cy plugin remove` and an upgrade to a version without the guard. It starts no plugin and needs none of the plugin's files, so it works however broken a guard is. Give `disable` a rule in `policy.toml` if orchestrators may do it.
+
+A guard gets what an approver's device would show of the request, and no lease, token or variable of the caller. It has no sandbox: on a Mac it runs as your user like every plugin. A box with `cy-priv` runs no plugins yet; it refuses every new request while its config enables a plugin with a guard.
+Without an installed plugin nothing is looked up or started for a request.
+
+`cy k8s kubeconfig` gives access at once and without a grant, so a guard decides more there:
+
+- A shorter lifetime shortens the token. Kubernetes gives none for less than ten minutes, so a guard that allows less refuses.
+- A level raised to `word` or `strong` means no kubeconfig, as when your own rules say so: nobody can approve one.
+- The audit log has `k8s.view.refused` or `k8s.role.refused` with the plugin and its reason.
+
+Guards are not asked where access goes out that you confirmed yourself:
+
+- `cy ssh-keys register` always needs you in person, whatever the rules say, and a registered key has no lifetime to shorten.
+- `cy exec` gives a program only the secrets you bound to exactly that program, and you confirmed the binding. It is no request, and schedulers call it often.
+- Active grants go on: running a command, minting a token or resuming an approved grant asks no guard again. End a grant with `cy grant end`.
 
 ## Agent interface: `cy axi`
 

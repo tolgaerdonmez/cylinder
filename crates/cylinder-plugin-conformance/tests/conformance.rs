@@ -5,8 +5,10 @@ use std::path::Path;
 
 use cylinder_core::{Cause, DynamicKind};
 use cylinder_plugin_conformance::{Harness, sample, scenarios, test_options};
-use cylinder_plugin_host::fiber_info;
-use cylinder_plugin_sdk::protocol::{code, method};
+use cylinder_plugin_host::{HostOptions, fiber_info};
+use cylinder_plugin_sdk::protocol::{
+    GuardCapability, GuardRequester, GuardReviewParams, code, method,
+};
 use serde_json::json;
 
 fn rs_binary() -> &'static Path {
@@ -168,6 +170,83 @@ async fn protocol_only(h: &Harness, s: &str) {
 
     // One process served everything.
     assert_eq!(h.host.spawned(), vec![p.clone()], "{s}");
+}
+
+fn request(capability: &str) -> GuardReviewParams {
+    let requester = GuardRequester {
+        role: "job".to_owned(),
+        harness: None,
+        parent_grant: Some("g_1".to_owned()),
+        observed: None,
+    };
+    GuardReviewParams {
+        box_name: "devbox".to_owned(),
+        requester,
+        job: Some("w1".to_owned()),
+        profile: None,
+        repos: Vec::new(),
+        mode: "user".to_owned(),
+        idle_ttl_ms: 1,
+        max_ttl_ms: 1,
+        scopes: None,
+        command: None,
+        capabilities: vec![GuardCapability {
+            capability: capability.to_owned(),
+            level: "auto".to_owned(),
+            labels: Vec::new(),
+        }],
+        requester_says: None,
+    }
+}
+
+/// The guard: no objection, a denial, and each way to fail, on a host that confines it.
+async fn guard(suffix: &str) {
+    for (capability, expected) in [
+        ("demo:open#read", Ok(json!({}))),
+        (
+            "demo:forbidden#read",
+            Ok(json!({
+                "levels": { "demo:forbidden#read": "deny" }, "max_ttl_ms": 600_000,
+                "reason": format!("refused by {suffix}"),
+            })),
+        ),
+        ("demo:crash#read", Err("plugin-crashed")),
+        ("demo:hang#read", Err("plugin-timeout")),
+        ("demo:flood#read", Err("plugin-flooded")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = sample(suffix, Some(rs_binary()), dir.path());
+        let options = HostOptions {
+            confined: true,
+            ..test_options()
+        };
+        let h = Harness::new(&dir.path().join("cy.db"), vec![installed], options, false).await;
+        let limit =
+            std::time::Duration::from_secs(if capability.contains("hang") { 3 } else { 15 });
+        let plugin = h.host.plugin(&format!("conformance-{suffix}"));
+        let answer = plugin.review(&request(capability), limit).await;
+        assert_eq!(
+            answer.map_err(|e| e.code()),
+            expected,
+            "{suffix} {capability}"
+        );
+        h.close().await;
+    }
+}
+
+#[tokio::test]
+async fn the_typescript_guard_conforms() {
+    guard("ts").await;
+}
+
+#[tokio::test]
+async fn the_python_guard_conforms() {
+    guard("py").await;
+}
+
+#[tokio::test]
+async fn the_prebuilt_rust_guard_conforms() {
+    guard("rs").await;
 }
 
 async fn conform(suffix: &str) {

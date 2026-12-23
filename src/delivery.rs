@@ -477,6 +477,18 @@ mod tests {
         );
     }
 
+    /// The first answer of `ask`, for up to two seconds: a process another test starts at this
+    /// moment has a copy of every lock until it execs.
+    fn soon<T>(ask: impl Fn() -> Option<T>) -> Option<T> {
+        (0..200).find_map(|_| {
+            let answer = ask();
+            if answer.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            answer
+        })
+    }
+
     #[test]
     fn sweep_removes_only_leftovers() {
         let (root, runs, live) = workspaces();
@@ -501,14 +513,12 @@ mod tests {
         );
         assert!(root.path().join("link").join(DIR).exists());
         assert!(
-            fsutil::try_lock_existing(&runs.path().join("dead/lock"))
-                .unwrap()
-                .is_some(),
+            soon(|| fsutil::try_lock_existing(&runs.path().join("dead/lock")).unwrap()).is_some(),
             "the lock is released"
         );
         drop(live);
-        let again = sweep(root.path(), run_dir);
-        assert_eq!(again.removed.len(), 1, "the run has exited");
+        let again = soon(|| Some(sweep(root.path(), run_dir).removed).filter(|r| !r.is_empty()));
+        assert_eq!(again.map(|r| r.len()), Some(1), "the run has exited");
         assert_eq!(leftovers(root.path(), run_dir), Vec::<Leftover>::new());
     }
 

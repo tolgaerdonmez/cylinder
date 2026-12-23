@@ -249,6 +249,9 @@ fn snapshot(journal: &Journal, grant: &Grant, children: &[String]) -> Value {
         .as_ref()
         .filter(|_| active)
         .and_then(|f| journal.fiber(f).ok()?.expires_at);
+    let plugin = crate::plugins::guards::refusal(&grant.guards)
+        .filter(|_| grant.decided_by.as_deref() == Some("plugin"))
+        .map(|n| n.plugin.as_str());
     json!({
         "id": grant.id,
         "state": grant.state,
@@ -264,7 +267,10 @@ fn snapshot(journal: &Journal, grant: &Grant, children: &[String]) -> Value {
         "requester": grant.requester,
         "parent_grant": grant.request.parent,
         "children": children,
-        "decided_by": grant.decided_by,
+        // Said as `policy` with the plugin's name: a hub from before 1.12 knows no plugin and
+        // would refuse the grant. A newer one shows `plugin`.
+        "decided_by": plugin.map_or(grant.decided_by.as_deref(), |_| Some("policy")),
+        "plugin": plugin,
         "device": grant.device,
         "capabilities": request::capabilities(grant, &grant.request.capabilities),
         "refused": request::capabilities(grant, &grant.refused),

@@ -18,7 +18,8 @@ pub use cylinder_plugin_conformance::{copy_tree, python_fixture, repo};
 pub mod fixtures;
 
 /// Takes the parts of a sample's manifest that `cy plugin add` refuses, because nothing calls them:
-/// its providers and its listeners on the conformance suite's own events.
+/// its providers and its listeners on the conformance suite's own events; and its guard, which would
+/// be asked about every request.
 pub fn only_called_parts(dir: &Path) {
     let file = dir.join("cylinder-plugin.toml");
     let text = std::fs::read_to_string(&file).unwrap();
@@ -26,7 +27,9 @@ pub fn only_called_parts(dir: &Path) {
     let mut out = String::new();
     for line in text.lines() {
         if line.starts_with('[') {
-            keep = !line.starts_with("[[listen]]") && !line.starts_with("[providers.");
+            keep = !["[[listen]]", "[providers.", "[guard]"]
+                .iter()
+                .any(|part| line.starts_with(part));
         }
         if keep {
             out.push_str(line);
@@ -41,7 +44,7 @@ pub fn options(call_timeout: Duration) -> HostOptions {
         start_timeout: Duration::from_secs(20),
         call_timeout,
         shutdown_grace: Duration::from_secs(2),
-        max_starts: 3,
+        ..HostOptions::default()
     }
 }
 
@@ -60,14 +63,9 @@ pub fn kernel(owner: Vec<(&str, Verdict)>) -> Kernel {
     )
 }
 
-pub async fn session(
-    state: &Path,
-    kernel: &Kernel,
-    plugins: Vec<Installed>,
-    timeout: Duration,
-) -> Session {
+pub async fn session(state: &Path, plugins: Vec<Installed>, timeout: Duration) -> Session {
     let journal = cylinder::state::open(state).unwrap();
-    Session::open(journal, kernel, plugins, options(timeout), None)
+    Session::open(journal, plugins, options(timeout), None)
         .await
         .unwrap()
 }
@@ -89,7 +87,6 @@ pub fn script(dir: &Path, name: &str, body: &str) {
 /// A minimal grant: decide every capability, issue each through `providers`, roll back on
 /// failure (V2's `cy grant` does the same through the same registry).
 pub async fn grant(s: &Session, k: &Kernel, caps: &[&str]) -> Result<(String, Vec<Value>), String> {
-    let ctx = s.runtime.ctx();
     let cause = Cause::new("kernel");
     let fiber = s
         .journal
@@ -98,7 +95,7 @@ pub async fn grant(s: &Session, k: &Kernel, caps: &[&str]) -> Result<(String, Ve
     let record = s.journal.fiber(&fiber).unwrap();
     let mut leases = Vec::new();
     for cap in caps {
-        let decision = k.decide(&ctx, cap).await;
+        let decision = k.decide(cap);
         let capability = Capability::parse(cap).unwrap();
         let provider = s.providers.get(capability.provider());
         let issued = match (decision.verdict, provider) {

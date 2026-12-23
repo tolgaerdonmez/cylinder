@@ -156,8 +156,7 @@ fn install_is_pending_without_an_owner_factor() {
 #[test]
 fn install_with_the_tier_lowered_pins_and_audits() {
     let b = Box::new();
-    let kept =
-        "# the owner's own notes stay\n[kernel]\nallow_policy_replacement = false # and this\n";
+    let kept = "# the owner's own notes stay\n[kernel]\naccounts = {} # and this\n";
     std::fs::write(b.config().join("cylinder.toml"), kept).unwrap();
     b.install(&b.sample());
     let owner = b.owner();
@@ -534,8 +533,8 @@ fn gc_and_doctor_use_plugin_compensators() {
     b.run(&["doctor", "--json"]);
 }
 
-/// A plugin that would guard or issue grants does neither in this version, so it is not installed,
-/// not upgraded to and not switched on.
+/// A plugin that listens for requests or issues capabilities is never called for either in this
+/// version, so it is not installed, not upgraded to and not switched on.
 #[test]
 fn a_plugin_nothing_would_call_is_refused() {
     let b = Box::new();
@@ -551,8 +550,8 @@ fn a_plugin_nothing_would_call_is_refused() {
         ("p2", listens("lease/minted"), "listener on `lease/minted`"),
         (
             "p3",
-            "[providers.deploy]\ndescription = \"x\"".to_owned(),
-            "provider `deploy`",
+            "[providers.p3]\ndescription = \"x\"".to_owned(),
+            "provider `p3`",
         ),
     ] {
         let dir = python_fixture(&src, name, &manifest, "");
@@ -560,7 +559,7 @@ fn a_plugin_nothing_would_call_is_refused() {
         assert_eq!(out.status.code(), Some(1), "{name}");
         let err = text(&out.stderr);
         assert!(err.contains(what), "{err}");
-        assert!(err.contains("take no part in grants"), "{err}");
+        assert!(err.contains("declares a `[guard]`"), "{err}");
     }
     assert!(!b.owner().contains("p1"));
     assert_eq!(b.stored(), Vec::<PathBuf>::new());
@@ -580,6 +579,88 @@ fn a_plugin_nothing_would_call_is_refused() {
     assert_eq!(b.owner(), before);
 }
 
+/// A built-in name, one that looks like it, a kind under another name and a service of the host are
+/// refused by every command that would put the plugin to use, and nothing changes.
+#[test]
+fn reserved_names() {
+    use cylinder::plugins::trust::{OwnerConfig, candidate, copy_into_store};
+
+    let b = Box::new();
+    b.policy(ALLOW_INSTALL);
+    let src = b.path().join("src");
+    for (name, manifest, says) in [
+        ("github", "", "`github` is the name of a built-in part"),
+        ("k8s", "", "`k8s` is the name of a built-in part"),
+        ("githab", "", "`githab` looks like the built-in `github`"),
+        (
+            "mirror",
+            "[providers.github]\ndescription = \"x\"",
+            "the kind `github` is the name of a built-in part",
+        ),
+        (
+            "helper",
+            "provides = [\"project-source\"]",
+            "the service `project-source` is cylinder's own",
+        ),
+    ] {
+        let dir = python_fixture(&src, name, manifest, "");
+        let out = b.run(&[
+            "plugin",
+            "add",
+            dir.to_str().unwrap(),
+            "--unsigned",
+            "--json",
+        ]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["error"]["code"], "plugin-reserved-name", "{v}");
+        assert!(
+            v["error"]["message"].as_str().unwrap().contains(says),
+            "{v}"
+        );
+    }
+    assert_eq!(b.owner(), "");
+    assert_eq!(b.stored(), Vec::<PathBuf>::new());
+
+    let good = python_fixture(&src.join("v1"), "helper", "", "");
+    b.install(&good);
+    let before = b.owner();
+    let bad = src.join("helper");
+    let out = b.run(&[
+        "plugin",
+        "upgrade",
+        "helper",
+        bad.to_str().unwrap(),
+        "--unsigned",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("project-source"));
+    assert_eq!(b.owner(), before);
+
+    // A pin written by hand, or by a `cy` that did not check names yet.
+    let dir = src.join("githab");
+    let found = candidate(&dir, &std::collections::BTreeMap::new(), true).unwrap();
+    let mut config = OwnerConfig::load(&b.config()).unwrap();
+    let mut pin = config.pin("helper").unwrap();
+    "githab".clone_into(&mut pin.name);
+    pin.source = dir.display().to_string();
+    pin.hash = found.hash;
+    pin.manifest =
+        cylinder_plugin_host::tree::file_hash(&dir.join("cylinder-plugin.toml")).unwrap();
+    pin.enabled = false;
+    config.set_pin(&pin);
+    config.save().unwrap();
+    copy_into_store(&b.state(), &dir).unwrap();
+    let before = b.owner();
+    for args in [&["plugin", "enable", "githab"][..], &["plugin", "sync"]] {
+        let out = b.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let said = text(&out.stdout) + &text(&out.stderr);
+        assert!(said.contains("looks like the built-in `github`"), "{said}");
+    }
+    assert_eq!(b.owner(), before);
+}
+
 /// TOML has two ways to write a table, and both can be changed.
 #[test]
 fn a_plugin_entry_may_be_an_inline_table() {
@@ -595,7 +676,7 @@ fn a_plugin_entry_may_be_an_inline_table() {
         std::fs::write(&file, text).unwrap();
         let mut config = OwnerConfig::load(dir.path()).unwrap();
         assert!(config.pin("greeter").unwrap().enabled);
-        config.set_enabled("greeter", false);
+        config.disable("greeter", false);
         let mut pin = config.pin("greeter").unwrap();
         assert!(!pin.enabled);
         "other".clone_into(&mut pin.name);

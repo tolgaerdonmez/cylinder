@@ -56,8 +56,7 @@ async fn open(root: &Path, ssh: &Path) -> Session {
     let approved = cylinder::plugins::approvals::all(journal.store()).unwrap();
     let (plugins, problems) = trust::installed(&state, &config, &approved);
     assert_eq!(problems, Vec::new());
-    let k = kernel(vec![("deploy-box:*", Verdict::Auto)]);
-    Session::open(journal, &k, plugins, options(Duration::from_secs(20)), None)
+    Session::open(journal, plugins, options(Duration::from_secs(20)), None)
         .await
         .unwrap()
 }
