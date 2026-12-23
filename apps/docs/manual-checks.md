@@ -35,6 +35,7 @@ The key checks are in [signing.md](signing.md), "Checks by hand". With a release
 - [ ] A click on the menu bar item while the prompt is up closes the panel and the prompt. The hub got no decision.
 - [ ] Locking the screen with the panel open closes it.
 - [ ] **Answer five requests without moving the pointer**, one of them strong. Nothing jumps, and a double click never answers two.
+- [ ] Move the pointer over the lines: "Deny" appears in place of the time, always at the same distance from the edge. Deny two lines from there: they stay as "Denied" until the pointer leaves the list.
 - [ ] Rest the pointer on a line while a new request arrives: no line moves until the pointer leaves the list.
 - [ ] A finger that is not known, three times, then Cancel: the panel says in one sentence that nothing was approved.
 - [ ] "Shorten" and the "…" menu open inside or beside the panel and do not close it.

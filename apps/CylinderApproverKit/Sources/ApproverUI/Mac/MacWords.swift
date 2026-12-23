@@ -55,7 +55,7 @@ extension Words {
     static func beside(_ thing: RequestedCapability, isOnlyOne: Bool) -> Sentence? {
         var parts: [String] = []
         if thing.hasNoWords { parts.append("cylinder has no words for this one.") }
-        // Of several each one says what it can do. For a single one the paragraph does.
+        // Of several each one says what it can do. For a single one the line over all of it does.
         if !isOnlyOne || thing.hasUnknownAccess { parts.append(access(thing.access) + ".") }
         if !thing.labels.isEmpty { parts.append("You labelled it \(Wording.list(thing.labels.map { "“\($0)”" })).") }
         if thing.verdict == .deny { parts.append("Your rules deny it.") }
@@ -63,23 +63,20 @@ extension Words {
             ? nil : Sentence(text: parts.joined(separator: " "), isCare: thing.hasNoWords || thing.hasUnknownAccess || thing.verdict == .deny)
     }
 
-    /// What it can do and for how long, when it ends, where it runs, and what speaks against it.
+    /// For how long, when it ends, where it runs, and what speaks against it.
     static func paragraph(_ drawn: Drawn, _ lifetime: Duration?) -> [Sentence] {
         guard let content = drawn.content else { return [] }
-        let own = drawn.own, request = drawn.request, box = request.box
-        // "Can change things for up to 7 days", or only "For up to 7 days" below several that say it themselves.
-        let one = own.count == 1 ? "\(access(content.capabilities[own[0]].access)) " : ""
-        func whole(_ text: String) -> Sentence { Sentence(text: (one + text).asSentence + ".") }
+        let request = drawn.request, box = request.box
         var sentences: [Sentence] = []
         if let offer = request.scopes {
             switch drawn.scope {
-            case .once?: sentences.append(whole("in this run only, for \(Wording.span(offer.onceLimit)) at most"))
-            case .job?: sentences.append(whole("until the job ends, for \(Wording.span(lifetime ?? offer.jobLimit)) at most"))
+            case .once?: sentences.append(Sentence(text: "In this run only, for \(Wording.span(offer.onceLimit)) at most."))
+            case .job?: sentences.append(Sentence(text: "Until the job ends, for \(Wording.span(lifetime ?? offer.jobLimit)) at most."))
             default: sentences.append(Sentence(text: ends(drawn, lifetime)))
             }
         } else if let grant = content.grant {
             let longest = lifetime ?? .milliseconds(grant.maxTtlMs), idle = Duration.milliseconds(grant.idleTtlMs)
-            sentences.append(whole("for up to \(Wording.span(longest))"))
+            sentences.append(Sentence(text: "For up to \(Wording.span(longest))."))
             if idle < longest { sentences.append(Sentence(text: "Ends \(Wording.span(idle)) after last use.")) }
         }
         if let seen = content.requester.observed {
@@ -122,9 +119,5 @@ extension RequestedCapability {
     /// cylinder shows the bare name of what it cannot describe.
     var hasNoWords: Bool { text == capability }
     var hasUnknownAccess: Bool { ![.read, .write, .admin].contains(access) }
-}
-
-extension String {
-    fileprivate var asSentence: String { prefix(1).uppercased() + dropFirst() }
 }
 #endif

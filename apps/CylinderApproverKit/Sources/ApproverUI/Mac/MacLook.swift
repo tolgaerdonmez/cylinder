@@ -15,12 +15,16 @@ enum Size {
 
     static let page: CGFloat = 24
     static var panel: CGFloat { (440 * widening).rounded() }
-    /// The same for every request, so that the answers are always in the same place on the screen.
-    static func request(in room: CGFloat) -> CGFloat { min(600 * scale, room).rounded() }
+    /// The same for every request, so that the answers are always in the same place on the screen. Most requests
+    /// fit: with 600, seven of the ten samples had to be scrolled before a yes, with 680 only the long one.
+    static func request(in room: CGFloat) -> CGFloat { min(680 * scale, room).rounded() }
     static var head: CGFloat { (56 * scale).rounded() }
     static var answer: CGFloat { (44 * scale).rounded() }
     static var small: CGFloat { (32 * scale).rounded() }
     static var tick: CGFloat { (20 * scale).rounded() }
+    /// The sign of a line, and its "Deny" under the pointer.
+    static var sign: CGFloat { (16 * scale).rounded() }
+    static var deny: CGFloat { (60 * scale).rounded() }
     static var no: CGFloat { (132 * widening).rounded() }
     static var yes: CGFloat { (208 * widening).rounded() }
 }

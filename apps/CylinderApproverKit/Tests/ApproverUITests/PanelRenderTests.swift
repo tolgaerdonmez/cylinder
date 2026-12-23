@@ -136,9 +136,9 @@ import Testing
             isInOrder(
                 spoken,
                 [
-                    "Back to the list", "Strong request", content.capabilities[0].text, "not ticked", content.capabilities[1].text,
-                    "Always included", "For up to 7 days.", "Exact permissions", "An agent says: “\(content.explanation.what)", "Deny",
-                    "Tick first",
+                    "Back to the list", "Strong request", "An agent says: “\(content.explanation.what)", "Tick what you allow",
+                    content.capabilities[0].text, "not ticked", content.capabilities[1].text, "Always included", "For up to 7 days.",
+                    "Exact permissions", "Deny", "Tick first",
                 ]), "\(spoken)")
     }
 
@@ -227,10 +227,10 @@ import Testing
 
     @Test func oneRunIsPickedAndTheWideChoiceNever() {
         let job = page(fixtures.jobRequest).spoken
-        #expect(job.contains("Only this run") && job.contains { $0.contains("in this run only, for 1 hour at most") } && !job.contains("Shorten the time"))
+        #expect(job.contains("Only this run") && job.contains { $0.contains("In this run only, for 1 hour at most.") } && !job.contains("Shorten the time"))
         #expect(job.contains { $0.contains("cylinder limits this to one run") && $0.contains("not check which command runs") })
         let wide = page(fixtures.jobRequest) { $0.pick(.job, of: $0.request!) }.spoken
-        #expect(wide.contains { $0.contains("until the job ends, for 5 hours at most") } && !wide.contains { $0.contains("limits this") })
+        #expect(wide.contains { $0.contains("Until the job ends, for 5 hours at most.") } && !wide.contains { $0.contains("limits this") })
         let only = page(fixtures.jobOnlyRequest) { $0.confirm(0, true, of: $0.request!) }.spoken
         #expect(only.contains("Pick how long") && only.contains("Until the job ends") && !only.contains("Only this run"))
         let old = page(fixtures.jobRequestOnOldHub).spoken

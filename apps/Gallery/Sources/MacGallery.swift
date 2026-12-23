@@ -51,6 +51,13 @@ struct Desk: View {
         case "approve": inbox.approve()
         case "cancel": inbox.cancel()
         case "deny": inbox.deny()
+        // The pointer on a line, and a click on its "Deny".
+        case "point":
+            if let number, inbox.lines.indices.contains(number) {
+                inbox.pointer = { .lines }
+                inbox.pointed = inbox.lines[number].id
+            }
+        case "line-deny": if let number, inbox.lines.indices.contains(number) { inbox.deny(inbox.lines[number]) }
         case "end": if let outcome = inbox.outcome { inbox.end(outcome) }
         case "say": if let outcome = inbox.outcome { inbox.write(outcome) }
         case "back": inbox.back()

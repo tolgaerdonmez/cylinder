@@ -33,6 +33,16 @@ enum Words {
         }
     }
 
+    /// Over what it asks for: what a yes would do, or what to tick first.
+    static func whatAYesDoes(_ drawn: Drawn, _ content: RequestContent) -> String {
+        let isPart = drawn.request.partial != nil
+        guard drawn.hasTicks else {
+            return content.capabilities.count > 1 && !isPart ? "A yes lets it do all of this:" : "A yes lets it:"
+        }
+        if !isPart { return "Tick each one. It is all or nothing:" }
+        return drawn.answer.tickable > 1 ? "Tick what you allow, the rest is refused:" : "Tick to allow:"
+    }
+
     /// The risk lines that say more than the things on the card do. The others repeat an access or a label,
     /// which stands with its thing already.
     static func moreRisks(_ content: RequestContent) -> [RiskModel] {

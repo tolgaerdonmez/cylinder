@@ -109,6 +109,40 @@ extension Issue {
         #expect(inbox.showsList)
     }
 
+    /// Under the pointer a line has a "Deny", and never a yes. The line stays where it is.
+    @Test func denyingFromALine() async throws {
+        let stage = await stage(eight)
+        defer { stage.close() }
+        let inbox = stage.inbox, first = fixtures.wordRequest, second = fixtures.partialReadRequest
+        #expect(!stage.shows("Deny"), "nothing before the pointer is there")
+        let line = try #require(stage.place("Read pull requests in acme/site"))
+        inbox.pointer = { .lines }
+        inbox.pointed = first.id
+        await stage.rest()
+        let no = try #require(stage.place("Deny"))
+        #expect(line.contains(no) && no.height >= 32 && no.width >= 44 && !stage.shows("Approve"))
+        #expect(stage.place("Read pull requests in acme/site") == line, "it covers the time and moves nothing")
+        await stage.click("Deny", times: 2)
+        #expect(inbox.showsList && inbox.waiting.count == 7 && inbox.lines.map(\.id) == eight.map(\.id))
+        #expect(stage.place("Read pull requests in acme/site") == line && stage.shows("Read pull requests in acme/site. Denied"))
+        inbox.pointed = second.id
+        await stage.rest()
+        await stage.click("Deny")
+        #expect(inbox.waiting.count == 6 && inbox.lines.map(\.id) == eight.map(\.id))
+        // The pointer goes up to "Undo": the lines close up, and only that one is back, not opened.
+        inbox.pointer = { .elsewhere }
+        inbox.pointed = nil
+        inbox.update()
+        #expect(inbox.lines.count == 6)
+        await stage.rest(0.4)
+        await stage.click("Undo")
+        #expect(inbox.showsList && inbox.waiting.count == 7 && inbox.lines.map(\.id) == eight.map(\.id).filter { $0 != first.id })
+        #expect(stage.decision(first).denials.isEmpty && stage.decision(second).denials.isEmpty, "nobody has heard of either")
+        inbox.outcomes.forEach { $0.until = .now }
+        await stage.until { !stage.decision(first).denials.isEmpty }
+        #expect(stage.decision(first).denials.count == 1 && stage.decision(second).denials.isEmpty)
+    }
+
     /// The pointer rests on one place, and he says no to all.
     @Test func allOfThemWithoutMovingThePointer() async throws {
         let requests = eight
@@ -233,9 +267,13 @@ extension Issue {
     @Test func writingANoteAnswersNothing() async throws {
         let stage = await stage([fixtures.partialReadRequest])
         defer { stage.close() }
+        await scrollToEnd(stage)
         await stage.click("Add a note")
-        await stage.rest(0.2)
+        await stage.until { stage.inbox.isTyping }
         #expect(stage.inbox.isTyping)
+        // It has come in below the last line, and the page went there.
+        let field = try #require(stage.place("Note for the agent")), no = try #require(stage.place("Deny"))
+        #expect(field.minY >= no.maxY, "\(field) \(no)")
         await stage.key(.letter("1"))
         await stage.key(.delete, command: true)
         #expect(stage.inbox.waiting.count == 1 && stage.decision(fixtures.partialReadRequest).confirmed == [0, 2, 4])

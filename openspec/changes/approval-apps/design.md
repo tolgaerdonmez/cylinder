@@ -82,12 +82,12 @@ A `cylinder-approver://request/<id>` link brings that card to the top; one that 
 
 | Place | Content |
 |---|---|
-| **The list** | "8 waiting", and one line for each: what a yes would give, in cylinder's words, "and 2 more". A small warning symbol only where he should look closely, the time only below ten minutes. No colour otherwise, no text of an agent, no answer. |
+| **The list** | "8 waiting", and one line for each: what a yes would give, in cylinder's words, "and 2 more". How long it waits in small grey, and a small warning symbol where he should look closely. No colour otherwise, no text of an agent. Under the pointer the time makes room for "Deny". |
 | **An open request** | The whole panel, always 600 points high, so that the two answers are always in the same place. After an answer the next one is there. What can still be done about the last answer (Undo, Say why, End it) stands in the top corner. |
 | **Below the list** | "3 with access", "Earlier", "Machines" and a menu with the settings. Each opens in the panel, with one way back. "Machines" adds a phone and removes devices by running `cy device pair --json` and `cy device remove`. |
 | **Settings** | A window of its own. |
 
-Where the menu bar hides the item, a link opens the same panel in a small window. What the closed line leaves out (who asks, the machine, the risk lines) is on the open request before a yes is possible; that is safe because a line has no answer.
+Where the menu bar hides the item, a link opens the same panel in a small window. What the closed line leaves out (who asks, the machine, the risk lines) is on the open request before a yes is possible. That is safe because a line can only be denied, and a denial can be taken back.
 
 ### Two voices
 
@@ -125,16 +125,16 @@ A swipe to the right approves without a look at the button, so it is made hard t
 
 ### An open request on the Mac
 
-The same content as a card, from the same verified signed body and mostly the same views, in another order: on a Mac nothing has to be found by swiping, so what a yes gives comes first and is the largest text.
+The same content as a card in the same order, from the same verified signed body and mostly the same views.
 
-1. "Strong request" or "High-risk request" with the symbol; the time left when it is short. For most requests nothing.
-2. What a yes gives, one line per capability, with a tick where the owner may choose. The whole line is the target.
-3. One paragraph: what it can do and how long, where it runs and as whom, and in orange what speaks against it (an advisory box, nobody seen by the box). "Shorten", "Exact permissions" and "Add a note" below it.
-4. The agent's explanation in its bubble.
+1. One line of cylinder's: "Strong request" or "High-risk request" with the symbol, the widest access, the time left.
+2. The agent's explanation in its bubble, its first sentence the largest text of the page.
+3. What a yes gives, one line per capability, with a tick where the owner may choose. The whole line is the target.
+4. One paragraph: how long, where it runs and as whom, and in orange what speaks against it (an advisory box, nobody seen by the box). "Shorten", "Exact permissions" and "Add a note" below it.
 
 **Reading comes before the yes.** When all of this does not fit, the place of the yes says "Read on" and leads to the end. The view reports what was in view together with which request, which bytes and which visit it showed, so an old report never counts for a new request.
 
-**The pointer never has to move, and never hits the wrong thing.** Deny left, yes right, 44 points high, at least 24 apart, in the same place for every request. Touch ID stands where the yes was and is no button, "Cancel" where the no was. A place that has changed takes no click for longer than a double click lasts. In the list nothing moves while the pointer is on it.
+**The pointer never has to move, and never hits the wrong thing.** Deny left, yes right, 44 points high, at least 24 apart, in the same place for every request. Touch ID stands where the yes was and is no button, "Cancel" where the no was. A place that has changed takes no click for longer than a double click lasts. In the list nothing moves while the pointer is on it, and a line that was denied there stays until the pointer has left.
 
 When a running job asks for more (contract 1.9, `subject.scopes`), the owner picks "Only this run", picked at first, or "Until the job ends". The pick is signed as `constraints.scope`; changing it restarts the first second. If "Until the job ends" is the only offer, nothing is picked: the wide choice is never the default. The command the job names stands with it as the agent's words, whole, each argument with visible borders; nobody checks what runs. A hub without `features.scope` gets no scope, and only one run is offered. The picker stands above the lifetime. A request somebody else decided names no pick, because nobody here knows it.
 
@@ -150,7 +150,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 |---|---|---|
 | Card | "Request" | "Strong request" or "High-risk request" with a warning symbol, orange |
 | In the Mac app's list | a line without colour | first, with a small orange warning symbol |
-| An open request on the Mac | begins with what a yes gives | "Strong request" or "High-risk request" with the symbol, orange, above it |
+| An open request on the Mac | begins with the widest access, grey | begins with "Strong request" or "High-risk request" and the symbol, orange |
 | Capabilities | plain | those that need a look marked |
 | The place of approve | Approve | says what is missing ("Tick first", "One more tick") and approves nothing |
 | Before approve | nothing; in parts every tick is set | tick each capability that is not automatic; in parts only the automatic ones are ticked, and one more is enough |

@@ -203,6 +203,7 @@ Nothing in it is real: software keys in memory, a dialog that plays Touch ID, a 
 | `-pair <link>` | Pairs at once, as "demo Mac" |
 | `-dark YES` or `NO` | The look, whatever the system has |
 | `-background YES` | What `--background` does |
+| `-offscreen YES` | With it: the windows are outside of every screen |
 
 **The icon and the menu bar symbols** are in `ApproverMac/Assets.xcassets`. `MenuBarSymbol` and `MenuBarSymbolStrong` are template images of 18 by 18 points: the system colours them, and they are not scaled. Keep the icon's outline and margins, because macOS 27 puts any other shape into a frame of its own.
 

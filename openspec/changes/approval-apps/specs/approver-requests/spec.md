@@ -25,11 +25,19 @@ The iPhone app SHALL show the waiting requests as a deck, the whole request on o
 - **THEN** the deck is in the order of the list again
 
 ### Requirement: The Mac's list is one quiet line for each request
-In the Mac app a waiting request SHALL be one line that begins with cylinder's plain words for the gravest capability it asks for and says how many more there are, never cut. It SHALL have a warning symbol when the request is dangerous, when cylinder has no words for a capability, or when it can only be denied, and SHALL say the time left when that is below ten minutes. No text an agent wrote SHALL stand in the line. A line SHALL open the request and offer no answer.
+In the Mac app a waiting request SHALL be one line that begins with cylinder's plain words for the gravest capability it asks for and says how many more there are, never cut. It SHALL say the time left, and SHALL have a warning symbol when the owner should look closely. No text an agent wrote SHALL stand in the line. A line SHALL open the request. Under the pointer it SHALL offer to deny, and it SHALL NOT offer to approve.
 
 #### Scenario: Eight requests waiting, one of them strong
 - **WHEN** the list shows eight waiting requests and one is `strong`
 - **THEN** each has one line in cylinder's words, and only the `strong` one has the warning symbol
+
+#### Scenario: When to look closely
+- **WHEN** a request is dangerous, names a capability cylinder has no words for, can only be denied, or comes from a box that is advisory or did not see who asks
+- **THEN** its line has the warning symbol
+
+#### Scenario: Denied from its line
+- **WHEN** the owner denies a request from its line
+- **THEN** the line stays in its place, marked as denied, until the pointer leaves the list, a second click there denies nothing else, and the denial can be taken back
 
 #### Scenario: An agent's friendly title
 - **WHEN** an agent asks for admin access and explains it as fixing a typo
@@ -51,11 +59,11 @@ In the Mac app the two answers SHALL be in the same two places for every request
 - **THEN** every line keeps its place until the pointer leaves the list
 
 ### Requirement: An open request shows the signed bytes in a fixed order
-An opened request, which on the iPhone is a card, SHALL be built only from the verified signed body. In the Mac app it SHALL take the whole panel and show, in this order: whether it is strong or high-risk; each capability in cylinder's plain words, with its tick; every risk line that says more than these; how long and where; the agent's explanation.
+An opened request, which on the iPhone is a card, SHALL be built only from the verified signed body. In the Mac app it SHALL take the whole panel and show, in this order: whether it is strong or high-risk, the widest access and the time left; the agent's explanation; each capability in cylinder's plain words, with its tick; every risk line that says more than these; how long and where.
 
 #### Scenario: Fixed order
 - **WHEN** a verified request is opened in the Mac app
-- **THEN** its parts appear in the order above, and cylinder's facts stand above the agent's explanation
+- **THEN** its parts appear in the order above, and a fact from cylinder stands above the agent's explanation
 
 #### Scenario: What stands with a capability
 - **WHEN** a capability of an opened request can change things and has a label of the owner's

@@ -12,22 +12,14 @@ struct Speech: View {
     let speaker: String
     var isSmall = false
 
-    #if os(macOS)
-    // Never bold: on the Mac cylinder's words stand above it, and they lead.
-    private var whatFont: Font { Letters.plain }
-    private var whyFont: Font { Letters.plain }
-    private var whyTone: AnyShapeStyle { AnyShapeStyle(what == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(Ink.quiet)) }
-    #else
     private var whatFont: Font { isSmall ? Letters.plain : Letters.title }
     private var whyFont: Font { isSmall ? Letters.small : Letters.plain }
-    private var whyTone: AnyShapeStyle { AnyShapeStyle(.primary) }
-    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: isSmall ? Space.xs : Space.s) {
             VStack(alignment: .leading, spacing: Space.s) {
                 if let what { Text(verbatim: what.description).font(whatFont).whole() }
-                if let why { Text(verbatim: why.description).font(whyFont).foregroundStyle(whyTone).whole() }
+                if let why { Text(verbatim: why.description).font(whyFont).whole() }
                 if let command {
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Text("Command:").font(Letters.small)
@@ -275,14 +267,7 @@ struct Things: View {
     private var hasTicks: Bool { tick != nil && drawn.hasTicks }
     private var isPart: Bool { drawn.request.partial != nil }
 
-    private var head: String {
-        guard tick != nil else { return "It asked for:" }
-        guard hasTicks else {
-            return content.capabilities.count > 1 && !isPart ? "A yes lets it do all of this:" : "A yes lets it:"
-        }
-        if !isPart { return "Tick each one. It is all or nothing:" }
-        return drawn.answer.tickable > 1 ? "Tick what you allow, the rest is refused:" : "Tick to allow:"
-    }
+    private var head: String { tick == nil ? "It asked for:" : Words.whatAYesDoes(drawn, content) }
 
     /// Of one with a tick: whether a yes now would do something, so that a missing tick is a refusal.
     private var givesSomething: Bool { isPart && !drawn.ticks.isEmpty && !isNothing }

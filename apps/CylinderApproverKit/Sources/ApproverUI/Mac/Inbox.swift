@@ -5,7 +5,8 @@
 // Three rules keep the mouse safe:
 // - The two answers never move. After one the next request is there, with its answers in the same two places.
 // - What has just come takes no click: a double click does one thing, never two.
-// - While the pointer is on the list, nothing in it moves. What is new comes in below it.
+// - While the pointer is on the list, nothing in it moves. What is new comes in below it, and what he denies there
+//   keeps its place.
 import AppKit
 import ApprovalProtocol
 import ApproverCore
@@ -193,7 +194,7 @@ public final class Inbox: Answering {
 
     /// A click on a line. A list that is on its way out still gets clicks for a moment: they open nothing more.
     func pick(_ card: Card) {
-        if showsList { show(card.id) }
+        if showsList, isWaiting(card) { show(card.id) }
     }
 
     func go(to place: Place) {
@@ -227,6 +228,36 @@ public final class Inbox: Answering {
 
     // MARK: The list
 
+    /// The line under the pointer.
+    var pointed: String?
+    /// Denied from their lines, and where those are. They stay until the pointer leaves the list: else the next
+    /// one would come under it, and a second click would deny that.
+    private var left: [(card: Card, place: Int)] = []
+    @ObservationIgnored private var deniedFromLine: Set<String> = []
+
+    /// What the list shows, from top to bottom.
+    var lines: [Card] {
+        left.filter { !isWaiting($0.card) }.sorted { $0.place < $1.place }
+            .reduce(into: cards) { $0.insert($1.card, at: min($1.place, $0.count)) }
+    }
+    private func isWaiting(_ card: Card) -> Bool { cards.contains { $0 === card } }
+
+    /// Denied from its line, which is still there.
+    func isLeft(_ card: Card) -> Bool { !isWaiting(card) && left.contains { $0.card === card } }
+
+    func canDeny(_ card: Card) -> Bool {
+        Choices.deniesFromTheLine && isWaiting(card) && card.motion == .resting && card.stand == .open && card.isListed
+            && card.blockOfNo(session.connection) == nil
+    }
+
+    /// A no without opening it. It can be taken back like every other.
+    func deny(_ card: Card) {
+        guard showsList, !isTooSoon, canDeny(card), let place = lines.firstIndex(where: { $0 === card }) else { return }
+        left.append((card, place))
+        deniedFromLine.insert(card.id)
+        refuse(card)
+    }
+
     enum Pointer { case elsewhere, lines, foot }
     /// Where the pointer is. The views put their parts here; asked is the system, because it tells no view of a
     /// pointer that has not moved since the list came.
@@ -246,6 +277,7 @@ public final class Inbox: Answering {
         case .foot: return
         case .lines: if !new.isEmpty { cards += new }
         case .elsewhere:
+            if !left.isEmpty { withAnimation(change) { left = [] } }
             let places = Dictionary(listed.enumerated().map { ($1.id, $0) }) { first, _ in first }
             // First what he opened or answered himself, last what only another device may decide.
             func rank(_ card: Card, _ place: Int) -> (Int, Int) {
@@ -267,7 +299,8 @@ public final class Inbox: Answering {
 
     override func clear() {
         super.clear()
-        (openID, pages, writing, cursor) = (nil, [], nil, nil)
+        (openID, pages, writing, cursor, pointed) = (nil, [], nil, nil, nil)
+        left = []
     }
 
     // MARK: Answering
@@ -433,9 +466,15 @@ public final class Inbox: Answering {
         guard let card = recall(outcome) else { return }
         writing = nil
         outcomes.removeAll { $0 === outcome }
-        cards.append(card)
-        // Where Touch ID is up he stays, and it is in the list again.
-        if current?.motion == .asking { return update() }
+        let isFromLine = deniedFromLine.remove(card.id) != nil
+        // Its line is still there: back into it.
+        let place = left.first { $0.card === card }.map { mine in
+            mine.place - left.count { $0.place < mine.place && !isWaiting($0.card) }
+        }
+        left.removeAll { $0.card === card }
+        cards.insert(card, at: min(place ?? cards.count, cards.count))
+        // Where Touch ID is up he stays, and it is in the list again. So is one he had never opened.
+        if current?.motion == .asking || isFromLine && showsList { return update() }
         show(card.id)
     }
 

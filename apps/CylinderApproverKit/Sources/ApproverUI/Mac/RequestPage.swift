@@ -40,7 +40,7 @@ struct PageTop: View {
             .accessibilityLabel(inbox.pages.count > 1 ? "Back" : "Back to the list, \(count) waiting")
             .padding(.leading, -Space.m)
             Spacer(minLength: 0)
-            LastAnswer(inbox: inbox)
+            LastAnswer(inbox: inbox).layoutPriority(1)
         }
         .padding(.leading, Size.page).padding(.trailing, Space.l).frame(height: Size.head)
     }
@@ -53,6 +53,15 @@ private struct RequestText: View {
     @State private var position = ScrollPosition()
 
     var body: some View {
+        ScrollViewReader { scroll in
+            page.environment(\.showDetails) { part in
+                // After it is laid out.
+                Task { withAnimation(inbox.change) { scroll.scrollTo(part, anchor: part == .exact ? .top : .bottom) } }
+            }
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Size.page) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -124,9 +133,11 @@ private struct RequestText: View {
     @ViewBuilder private func open(_ drawn: Drawn) -> some View {
         if let content = drawn.content, drawn.request.isSupported {
             if drawn.request.canApprove {
+                // Before the agent says anything: how grave it is, in cylinder's words.
+                Stake(drawn: drawn, content: content)
+                Speech(content)
                 Asked(inbox: inbox, card: card, drawn: drawn, content: content)
                 RequestTerms(inbox: inbox, card: card, drawn: drawn, content: content)
-                Speech(content)
             } else {
                 ReadOnly(drawn: drawn, content: content)
             }
@@ -138,6 +149,30 @@ private struct RequestText: View {
 
 // MARK: - What a yes gives
 
+/// Strong or not, the widest access, and how long there is to answer.
+private struct Stake: View {
+    let drawn: Drawn
+    let content: RequestContent
+
+    var body: some View {
+        Live(every: 5) { now in
+            HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                if drawn.request.isDangerous {
+                    Sign()
+                    Text(verbatim: Words.title(drawn.request)).font(Letters.smallStrong).foregroundStyle(Ink.care)
+                }
+                Text(verbatim: Words.access(content.highestAccess)).font(Letters.small)
+                    .foregroundStyle(drawn.request.isDangerous ? Ink.care : Ink.quiet)
+                Spacer(minLength: 0)
+                if content.expiresAt.timeIntervalSince(now) < Choices.saysTimeBelow {
+                    Text(verbatim: Wording.timeLeft(until: content.expiresAt, now: now)).font(Letters.small).monospacedDigit().foregroundStyle(Ink.quiet)
+                }
+            }
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+        }
+    }
+}
+
 private struct Asked: View {
     let inbox: Inbox
     let card: Card
@@ -145,8 +180,8 @@ private struct Asked: View {
     let content: RequestContent
 
     var body: some View {
-        VStack(alignment: .leading, spacing: drawn.hasTicks || drawn.own.count == 1 ? Space.s : Space.m) {
-            above
+        VStack(alignment: .leading, spacing: drawn.hasTicks || drawn.own.count == 1 ? Space.xs : Space.m) {
+            Text(verbatim: Words.whatAYesDoes(drawn, content)).font(Letters.small).foregroundStyle(Ink.quiet)
             ForEach(drawn.own.filter { !comesAnyway($0) }, id: \.self) { position in
                 if drawn.hasTicks {
                     TickLine(inbox: inbox, card: card, drawn: drawn, position: position, thing: content.capabilities[position])
@@ -177,25 +212,6 @@ private struct Asked: View {
     private func care(_ text: String) -> some View {
         Text(verbatim: text).font(Letters.small).foregroundStyle(Ink.care).unhyphenated().whole()
     }
-
-    /// Strong or not, and how long there is to answer when that is short. For most requests: nothing.
-    @ViewBuilder private var above: some View {
-        Live(every: 5) { now in
-            let isSoon = content.expiresAt.timeIntervalSince(now) < Choices.saysTimeBelow
-            if drawn.request.isDangerous || isSoon {
-                HStack(spacing: Space.m) {
-                    if drawn.request.isDangerous {
-                        Sign().frame(width: Size.tick)
-                        Text(verbatim: Words.title(drawn.request)).font(Letters.smallStrong).foregroundStyle(Ink.care)
-                    }
-                    if isSoon {
-                        Text(verbatim: "\(Wording.timeLeft(until: content.expiresAt, now: now)) to answer").font(Letters.small).foregroundStyle(Ink.quiet)
-                    }
-                }
-                .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-            }
-        }
-    }
 }
 
 /// The name of one thing, and below it only what is special about it.
@@ -206,7 +222,7 @@ private struct ThingText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text(verbatim: thing.text).font(Letters.title).unhyphenated()
+            Text(verbatim: thing.text).font(Letters.strong).unhyphenated()
                 .foregroundStyle(isRefused ? AnyShapeStyle(Ink.quiet) : AnyShapeStyle(.primary))
             if let beside = Words.beside(thing, isOnlyOne: isOnlyOne) {
                 // Both are always there, so that a tick moves nothing under the pointer.
@@ -258,6 +274,13 @@ private struct TickLine: View {
 
 // MARK: - How long, where, and what speaks against it
 
+/// What stands at the end of the page only after a click there. The page scrolls to it.
+enum DetailPart { case exact, note }
+
+extension EnvironmentValues {
+    @Entry var showDetails: (DetailPart) -> Void = { _ in }
+}
+
 private struct RequestTerms: View {
     let inbox: Inbox
     @Bindable var card: Card
@@ -265,6 +288,7 @@ private struct RequestTerms: View {
     let content: RequestContent
     @State private var writes = false
     @FocusState private var isWriting: Bool
+    @Environment(\.showDetails) private var showDetails
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
@@ -302,21 +326,29 @@ private struct RequestTerms: View {
                 .menuStyle(.button).menuIndicator(.hidden).buttonStyle(Quiet())
                 .accessibilityLabel("Shorten the time")
             }
-            Button { withAnimation(inbox.change) { card.showsExact.toggle() } } label: {
+            Button {
+                withAnimation(inbox.change) { card.showsExact.toggle() }
+                if card.showsExact { showDetails(.exact) }
+            } label: {
                 word(card.showsExact ? "Hide exact permissions" : "Exact permissions")
             }
             .buttonStyle(Quiet())
             if !writes, card.note.isEmpty {
                 Button {
                     writes = true
-                    Task { isWriting = true }
+                    Task {
+                        isWriting = true
+                        showDetails(.note)
+                    }
                 } label: { word("Add a note") }.buttonStyle(Quiet())
             }
         }
         // Their words begin where the paragraph does; the field under the pointer reaches beyond it.
-        .padding(.leading, -Space.m)
-        if writes || !card.note.isEmpty { NoteField(inbox: inbox, note: $card.note, isWriting: $isWriting) }
+        .padding(.leading, -Space.m).id(DetailPart.exact)
         if card.showsExact { ExactDetails(request: drawn.request, content: content).font(Letters.small) }
+        if writes || !card.note.isEmpty {
+            NoteField(inbox: inbox, note: $card.note, isWriting: $isWriting).padding(.bottom, Space.s).id(DetailPart.note)
+        }
     }
 
     private func word(_ text: String) -> some View { Text(verbatim: text).font(Letters.small).foregroundStyle(Ink.quiet) }
@@ -343,6 +375,7 @@ struct NoteField: View {
 
     var body: some View {
         TextField("The agent reads this", text: $note, axis: .vertical).textFieldStyle(.plain).font(Letters.plain).lineLimit(1...4)
+            .accessibilityLabel("Note for the agent")
             .focused(isWriting)
             .onChange(of: note) { note = NoteText.clean(note) }
             // The keys are his words now, and no answers.

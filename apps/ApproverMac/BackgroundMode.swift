@@ -26,7 +26,7 @@ final class QuietPanel: NSObject, Panel {
             }
         panel.show(content, NSSize(width: 440, height: 500))
         // Beside the panel: a click is refused where another window of the app lies on top.
-        settings.setFrameOrigin(NSPoint(x: 600, y: 60))
+        settings.setFrameOrigin(QuietWindow.origin(NSPoint(x: 600, y: 60)))
         settings.show(MacSettings(app: app), NSSize(width: 520, height: 720))
     }
 
@@ -47,8 +47,16 @@ final class QuietPanel: NSObject, Panel {
 }
 
 private final class QuietWindow: NSWindow {
+    /// `-offscreen YES`: outside of every screen, so that not even the desktop shows it.
+    static func origin(_ point: NSPoint) -> NSPoint {
+        UserDefaults.standard.bool(forKey: "offscreen") ? NSPoint(x: point.x - 20_000, y: point.y) : point
+    }
+    override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
+
     init(_ title: String, _ style: NSWindow.StyleMask) {
-        super.init(contentRect: NSRect(x: 60, y: 60, width: 400, height: 400), styleMask: style, backing: .buffered, defer: true)
+        super.init(
+            contentRect: NSRect(origin: Self.origin(NSPoint(x: 60, y: 60)), size: NSSize(width: 400, height: 400)), styleMask: style,
+            backing: .buffered, defer: true)
         self.title = title
         isReleasedWhenClosed = false
         collectionBehavior = [.ignoresCycle, .transient]
