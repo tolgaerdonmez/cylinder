@@ -114,9 +114,8 @@ fn level(entry: &Entry) -> Level {
         }
         "grant.denied" => Level::Attention,
         "grant.ended" if by_owner(decided_by) => Level::Attention,
-        "grant.failed" | "grant.issue_failed" | "k8s.view.refused" | "k8s.role.refused" => {
-            Level::Notable
-        }
+        "grant.failed" | "grant.issue_failed" | "k8s.view.refused" | "k8s.role.refused"
+        | "approval.undone" => Level::Notable,
         _ => Level::Routine,
     }
 }
@@ -171,8 +170,12 @@ fn covers(scope: &str, job: Option<&str>) -> Option<String> {
 }
 
 fn title(action: &str, what: Option<&str>, subject: &str) -> String {
-    if action == "approval.waiting" {
-        return format!("{} waits for the owner", what.unwrap_or(subject));
+    let who = what.unwrap_or(subject);
+    match action {
+        "approval.waiting" => return format!("{who} waits for the owner"),
+        "approval.held" => return format!("{who}: answer held"),
+        "approval.undone" => return format!("{who}: answer taken back"),
+        _ => {}
     }
     match (action.strip_prefix("grant."), what) {
         (Some("pending"), Some(what)) => format!("{what} requested"),
@@ -215,7 +218,16 @@ fn entry(conn: &Connection, name: &str, record: &Record<'_>) -> ApiResult<Entry>
             .optional()?,
         _ => None,
     };
-    let what = text(&about, &["title"]).or_else(|| text(data, &["title", "what", "kind"]));
+    let mut what = text(&about, &["title"]).or_else(|| text(data, &["title", "what", "kind"]));
+    if what.is_none()
+        && matches!(record.action, "approval.held" | "approval.undone")
+        && let Some(id) = &request
+    {
+        what = conn
+            .prepare_cached("SELECT title FROM requests WHERE id = ?1 AND box = ?2")?
+            .query_row([id, name], |r| r.get(0))
+            .optional()?;
+    }
     let device = text(data, &["device"]);
     let device_name: Option<String> = match &device {
         Some(id) => conn

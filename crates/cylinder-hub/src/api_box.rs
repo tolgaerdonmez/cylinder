@@ -6,12 +6,12 @@ use axum::Json;
 use axum::extract::{Path, State};
 use cylinder_approval::pairing::{BoxPairingAnswer, PairingAction};
 use cylinder_approval::sync::{
-    Acked, CommandState, DecidedBy, RefusedRequest, Resolution, ResolutionState, SyncBody,
-    SyncScope,
+    Acked, CommandState, DecidedBy, Held, RefusedRequest, Resolution, ResolutionState, SyncBody,
+    SyncScope, Wait,
 };
 use cylinder_approval::{
-    Decision, JsonText, OWNER_DEVICE, PublicKey, Refusal, Roster, Signed, Verb, Verified,
-    accept_roster, check_box_pairing, check_sync, verify_request,
+    Body as _, Decision, HOLD_COMMAND_MS, JsonText, OWNER_DEVICE, PublicKey, Refusal, Roster,
+    Signed, Verb, Verified, accept_roster, check_box_pairing, check_sync, verify_request,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::auth::{Call, refused, take_box_nonce};
 use crate::error::{ApiError, ApiResult};
 use crate::serve::{Hub, MAX_BODY, Shared, owner_key};
-use crate::store::{Tx, set_meta, sweep};
+use crate::store::{Tx, decision_digest, set_meta, sweep, was_undone};
 use crate::{api_client, feed, grants, hook, push};
 
 /// How many open requests one box may have.
@@ -57,16 +57,10 @@ pub async fn sync(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Value
     }
     if let Some(wait) = &body.wait {
         hub.wait(i64::from(wait.seconds), || {
-            let state: Option<String> = hub.store.read(|conn| {
-                Ok(conn
-                    .query_row(
-                        "SELECT state FROM requests WHERE id = ?1 AND box = ?2",
-                        [&wait.request, &name],
-                        |r| r.get(0),
-                    )
-                    .optional()?)
-            })?;
-            Ok(state.filter(|s| s != "pending"))
+            let over = hub
+                .store
+                .read(|conn| wait_is_over(conn, &name, wait, body.scope))?;
+            Ok(over.then_some(()))
         })
         .await?;
     }
@@ -76,8 +70,61 @@ pub async fn sync(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Value
     Ok(Json(answer))
 }
 
+/// Whether there is something to answer a box with that waits for a request: the request was
+/// closed, or a decision the box does not hold or a command about the request waits.
+///
+/// A box that holds an answer waits here only to hear of a take-back, and nothing else syncs it
+/// meanwhile. So whatever else waits for it ends the wait too: the owner may answer several
+/// requests in a row. A job (`scope`) hears of its own request alone.
+fn wait_is_over(
+    conn: &Connection,
+    name: &str,
+    wait: &Wait,
+    scope: Option<SyncScope>,
+) -> ApiResult<bool> {
+    let row: Option<(String, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT r.state, d.signed FROM requests r LEFT JOIN decisions d ON d.request = r.id
+             WHERE r.id = ?1 AND r.box = ?2",
+        )?
+        .query_row([&wait.request, name], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((state, decision)) = row else {
+        return Ok(false);
+    };
+    let new = match (state.as_str(), &wait.holding, decision) {
+        ("pending", ..) | ("submitted", Some(_), None) => false,
+        ("submitted", Some(holding), Some(decision)) => decision_digest(&decision)? != *holding,
+        _ => true,
+    };
+    let everything = wait.holding.is_some() && scope.is_none();
+    let command: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM commands
+                            WHERE box = ?1 AND state = 'queued' AND (?3 OR request = ?2))",
+        )?
+        .query_row(params![name, wait.request, everything], |r| r.get(0))?;
+    if new || command || !everything {
+        return Ok(new || command);
+    }
+    let others: Vec<(String, Option<String>)> = conn
+        .prepare_cached(
+            "SELECT d.signed, r.held_decision FROM decisions d JOIN requests r ON r.id = d.request
+             WHERE r.box = ?1 AND r.state = 'submitted' AND r.id != ?2",
+        )?
+        .query_map([name, &wait.request], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (signed, held) in others {
+        if held != Some(decision_digest(&signed)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What waits for a box: a newer roster, decisions and commands. They are handed out until the
-/// box reports what became of them. A scoped body gets only the decisions for requests it names.
+/// box reports what became of them. A scoped body gets only the decisions, and the commands about
+/// decisions, for requests it names.
 fn deliveries(hub: &Hub, body: &SyncBody) -> ApiResult<Value> {
     let (name, held) = (body.box_name.as_str(), body.roster_version);
     let only: Option<BTreeSet<String>> = body.scope.map(|SyncScope::Requests| {
@@ -110,12 +157,20 @@ fn deliveries(hub: &Hub, body: &SyncBody) -> ApiResult<Value> {
             .collect::<ApiResult<Vec<_>>>()?;
         let commands = conn
             .prepare_cached(
-                "SELECT signed FROM commands WHERE box = ?1 AND state = 'queued' ORDER BY at",
+                "SELECT request, signed FROM commands WHERE box = ?1 AND state = 'queued'
+                 ORDER BY at, rowid",
             )?
-            .query_map([name], |r| r.get::<_, String>(0))?
-            .map(|row| Ok(serde_json::from_str(&row?)?))
+            .query_map([name], |r| {
+                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+            })?
+            .filter(|row| match (&only, row) {
+                (Some(only), Ok((request, _))) => {
+                    request.as_ref().is_some_and(|r| only.contains(r))
+                }
+                _ => true,
+            })
+            .map(|row| Ok(serde_json::from_str(&row?.1)?))
             .collect::<ApiResult<Vec<Value>>>()?;
-        let commands = if only.is_some() { Vec::new() } else { commands };
         Ok(json!({
             "roster": roster, "decisions": decisions, "commands": commands, "time": hub.now(),
         }))
@@ -194,7 +249,7 @@ fn take(tx: &Tx<'_>, roster: &Roster, body: &SyncBody) -> ApiResult<Taken> {
         .collect();
     acked.audit_seq = feed::intake(tx, name, &records)?.unwrap_or(body.audit.after);
     for resolution in &body.resolutions {
-        resolve(tx, &roster.owner_key, name, resolution)?;
+        resolve(tx, &roster.owner_key, body, resolution)?;
         acked.resolutions.push(resolution.request.clone());
     }
     for result in &body.commands {
@@ -350,19 +405,62 @@ fn hook_input(conn: &Connection, id: &str) -> ApiResult<Option<Value>> {
         .optional()?)
 }
 
+/// A request as the hub has it when its box reports.
+struct Known {
+    state: String,
+    resolution: Option<String>,
+    last_refusal: Option<String>,
+    digest: String,
+    held_decision: Option<String>,
+    held_until: Option<i64>,
+    /// The signed decision the hub handed out, or would.
+    decision: Option<String>,
+}
+
+impl Known {
+    /// Whether its box said how it ended. The hub's own clock may have called it expired.
+    fn is_closed(&self) -> ApiResult<bool> {
+        Ok(match self.state.as_str() {
+            "pending" | "submitted" => false,
+            "expired" => {
+                let said: Option<Value> = self
+                    .resolution
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()?;
+                said.is_some_and(|r| r["confirmed_by_box"] == true)
+            }
+            _ => true,
+        })
+    }
+}
+
 /// Takes what a box says became of a request. The box decides; the hub only records.
-fn resolve(tx: &Tx<'_>, owner: &PublicKey, name: &str, report: &Resolution) -> ApiResult<()> {
-    let row: Option<(String, Option<String>, Option<String>, String)> = tx
+fn resolve(tx: &Tx<'_>, owner: &PublicKey, body: &SyncBody, report: &Resolution) -> ApiResult<()> {
+    let name = body.box_name.as_str();
+    let row: Option<Known> = tx
         .conn
         .query_row(
-            "SELECT state, resolution, last_refusal, digest FROM requests
-             WHERE id = ?1 AND box = ?2",
+            "SELECT r.state, r.resolution, r.last_refusal, r.digest, r.held_decision,
+                    r.held_until, d.signed
+             FROM requests r LEFT JOIN decisions d ON d.request = r.id
+             WHERE r.id = ?1 AND r.box = ?2",
             [&report.request, name],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| {
+                Ok(Known {
+                    state: r.get(0)?,
+                    resolution: r.get(1)?,
+                    last_refusal: r.get(2)?,
+                    digest: r.get(3)?,
+                    held_decision: r.get(4)?,
+                    held_until: r.get(5)?,
+                    decision: r.get(6)?,
+                })
+            },
         )
         .optional()?;
     // A request the hub no longer holds: nothing to record, and nothing to send again.
-    let Some((state, resolution, last_refusal, digest)) = row else {
+    let Some(row) = row else {
         return Ok(());
     };
     let refusal = report
@@ -371,28 +469,16 @@ fn resolve(tx: &Tx<'_>, owner: &PublicKey, name: &str, report: &Resolution) -> A
         .map(serde_json::to_string)
         .transpose()?;
     if report.state == ResolutionState::Pending {
-        // The same refusal again must not touch a newer decision.
-        if refusal.is_none() || refusal == last_refusal {
-            return Ok(());
-        }
-        let state = if state == "submitted" {
-            tx.conn.execute(
-                "DELETE FROM decisions WHERE request = ?1",
-                [&report.request],
-            )?;
-            "pending"
-        } else {
-            &state
-        };
-        let kept = resolution.filter(|_| state != "pending");
-        let seq = tx.event("request", Some(name), &report.request, state)?;
-        tx.conn.execute(
-            "UPDATE requests SET state = ?2, seq = ?3, resolution = ?4, last_refusal = ?5
-             WHERE id = ?1",
-            params![report.request, state, seq, kept, refusal],
-        )?;
-        return Ok(());
+        return still_open(tx, body, report, &row, refusal.as_deref());
     }
+    let Known {
+        state,
+        resolution,
+        last_refusal,
+        digest,
+        decision: handed,
+        ..
+    } = row;
     let (new_state, decision, otherwise) = match report.state {
         ResolutionState::Approved => ("approved", Some("approve"), None),
         ResolutionState::Denied => ("denied", Some("deny"), None),
@@ -403,6 +489,13 @@ fn resolve(tx: &Tx<'_>, owner: &PublicKey, name: &str, report: &Resolution) -> A
         Some(by) => json!(by),
         None => json!(otherwise),
     };
+    if report.decided_by == Some(DecidedBy::Device)
+        && let Some(handed) = &handed
+        && !is_what_counted(handed, report, decision)
+    {
+        // A second denial that came too late: the first one counted, and is not here any more.
+        drop_decision(tx, &report.request)?;
+    }
     if let Some(signed) = owner_decision(owner, name, report, &digest) {
         tx.conn.execute(
             "INSERT OR REPLACE INTO decisions (request, device, signed, at)
@@ -426,10 +519,131 @@ fn resolve(tx: &Tx<'_>, owner: &PublicKey, name: &str, report: &Resolution) -> A
     let seq = tx.event("request", Some(name), &report.request, new_state)?;
     tx.conn.execute(
         "UPDATE requests SET state = ?2, seq = ?3, resolution = ?4, last_refusal = ?5,
-                             resolved_at = ?6 WHERE id = ?1",
+                             resolved_at = ?6, held_decision = NULL, held_until = NULL
+         WHERE id = ?1",
         params![report.request, new_state, seq, new, refusal, tx.now],
     )?;
     Ok(())
+}
+
+/// Takes a report about a request that is still open at its box: the box holds an answer, an
+/// answer was taken back, or the box refused one. Two calls of one box can arrive in the wrong
+/// order, so what is over already changes nothing.
+fn still_open(
+    tx: &Tx<'_>,
+    body: &SyncBody,
+    report: &Resolution,
+    row: &Known,
+    refusal: Option<&str>,
+) -> ApiResult<()> {
+    let id = report.request.as_str();
+    if let Some(undone) = &report.undone {
+        tx.conn.execute(
+            "INSERT OR IGNORE INTO undone (request, decision) VALUES (?1, ?2)",
+            [id, &undone.decision],
+        )?;
+    }
+    let handed = row.decision.as_deref().map(decision_digest).transpose()?;
+    // The same refusal again must not touch a newer decision.
+    let refused = refusal.is_some() && refusal != row.last_refusal.as_deref();
+    if let Some(held) = &report.held {
+        // Another decision is on its way to the box: the note after a denial.
+        let newer = !refused && handed.as_ref().is_some_and(|d| *d != held.decision);
+        if newer || row.is_closed()? || was_undone(tx.conn, id, &held.decision)? {
+            return Ok(());
+        }
+        let refusal = refusal.filter(|_| refused);
+        return is_held(tx, body, id, held, row, handed.as_deref(), refusal);
+    }
+    let answer = handed.or_else(|| row.held_decision.clone());
+    let undone = row.state == "submitted"
+        && report
+            .undone
+            .as_ref()
+            .is_some_and(|u| answer.as_ref() == Some(&u.decision));
+    if !undone && !refused {
+        return Ok(());
+    }
+    let state = if row.state == "submitted" {
+        drop_decision(tx, id)?;
+        "pending"
+    } else {
+        &row.state
+    };
+    let kept = row.resolution.as_ref().filter(|_| state != "pending");
+    let seq = tx.event("request", Some(&body.box_name), id, state)?;
+    tx.conn.execute(
+        "UPDATE requests SET state = ?2, seq = ?3, resolution = ?4,
+                             last_refusal = COALESCE(?5, last_refusal),
+                             held_decision = NULL, held_until = NULL
+         WHERE id = ?1",
+        params![id, state, seq, kept, refusal],
+    )?;
+    Ok(())
+}
+
+/// Notes that the box holds `held`. A box says so in every call while it does, so only news is an
+/// event.
+fn is_held(
+    tx: &Tx<'_>,
+    body: &SyncBody,
+    id: &str,
+    held: &Held,
+    row: &Known,
+    handed: Option<&str>,
+    refusal: Option<&str>,
+) -> ApiResult<()> {
+    // What is left by the box's own clock, so that no clock is compared with another.
+    let left = held.until.saturating_sub(body.time);
+    let until = tx.now + left.clamp(0, *HOLD_COMMAND_MS.end());
+    let submitted = row.state == "submitted";
+    let known = submitted
+        && row.held_decision.as_ref() == Some(&held.decision)
+        && row.held_until.is_some_and(|at| at.abs_diff(until) < 1000);
+    if known && refusal.is_none() {
+        return Ok(());
+    }
+    let is_here = handed == Some(held.decision.as_str());
+    if handed.is_some() && !is_here {
+        drop_decision(tx, id)?;
+    }
+    let resolution = match &row.resolution {
+        Some(resolution) if submitted && is_here => resolution.clone(),
+        _ => json!({
+            "decision": held.verb, "decided_by": "device", "device": held.device, "at": held.at,
+            "note": held.note, "confirmed_by_box": false,
+        })
+        .to_string(),
+    };
+    let seq = tx.event("request", Some(&body.box_name), id, "submitted")?;
+    tx.conn.execute(
+        "UPDATE requests SET state = 'submitted', seq = ?2, resolution = ?3,
+                             last_refusal = COALESCE(?4, last_refusal), resolved_at = NULL,
+                             held_decision = ?5, held_until = ?6
+         WHERE id = ?1",
+        params![id, seq, resolution, refusal, held.decision, until],
+    )?;
+    Ok(())
+}
+
+fn drop_decision(tx: &Tx<'_>, request: &str) -> ApiResult<()> {
+    tx.conn
+        .execute("DELETE FROM decisions WHERE request = ?1", [request])?;
+    Ok(())
+}
+
+/// Whether `signed` is the decision of a device that a box reports as final. The hub checked it
+/// when it took it.
+fn is_what_counted(signed: &str, report: &Resolution, verb: Option<&str>) -> bool {
+    let read = || {
+        let signed: Signed = serde_json::from_str(signed).ok()?;
+        Decision::parse(&signed.body_bytes().ok()?).ok()
+    };
+    read().is_some_and(|d| {
+        json!(d.decision).as_str() == verb
+            && Some(&d.device) == report.device.as_ref()
+            && d.note == report.note
+    })
 }
 
 /// The signed decision in a report, if the owner key made it for exactly this request and it says
@@ -467,20 +681,24 @@ fn command_result(
     message: Option<&str>,
 ) -> ApiResult<()> {
     // A box may have applied a command just before the hub's own clock called it expired.
-    let grant: Option<String> = tx
+    let about: Option<(String, Option<String>)> = tx
         .conn
         .query_row(
             "UPDATE commands SET state = ?3, at = ?4, message = ?5
              WHERE id = ?1 AND box = ?2 AND state IN ('queued', 'expired') AND state != ?3
-             RETURNING grant_id",
+             RETURNING grant_id, request",
             params![id, name, state, at, message],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let Some(grant) = grant else {
+    let Some((grant, request)) = about else {
         return Ok(());
     };
     tx.event("command", Some(name), id, state)?;
+    if request.is_some() {
+        // About a decision: it changes no grant, and what became of the request is reported.
+        return Ok(());
+    }
     let over = matches!(state, "applied" | "already_ended")
         && grants::set_state(tx, name, &grant, "ended")?;
     if !over {
