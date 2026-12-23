@@ -10,12 +10,24 @@ struct Desk: View {
     let inbox: Inbox
     @Environment(\.colorScheme) private var scheme
 
+    /// The app's own, from its catalog in this checkout.
+    private static func symbol(_ name: String) -> Image? {
+        let set = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../ApproverMac/Assets.xcassets/\(name).imageset")
+        let files = (try? FileManager.default.contentsOfDirectory(at: set, includingPropertiesForKeys: nil)) ?? []
+        guard let file = files.filter({ $0.pathExtension != "json" }).max(by: { $0.lastPathComponent < $1.lastPathComponent }),
+            let image = NSImage(contentsOf: file)
+        else { return nil }
+        image.size = NSSize(width: 18, height: 18)
+        image.isTemplate = true
+        return Image(nsImage: image)
+    }
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
             HStack(spacing: 14) {
                 Spacer()
                 Text(verbatim: "Tue 9:41").font(.system(size: 13, weight: .medium))
-                MenuBarLabel(inbox.session.menuBar)
+                MenuBarLabel(inbox.session.menuBar, symbol: Self.symbol("MenuBarSymbol"), strongSymbol: Self.symbol("MenuBarSymbolStrong"))
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
             }
