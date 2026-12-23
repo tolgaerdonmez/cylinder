@@ -241,7 +241,7 @@ import Testing
 
     /// The screen tells the core when it is seen; approve works only then.
     @Test func thePageSaysWhenItIsOnScreen() {
-        let decision = WatchedDecision(fixtures.wordRequest)
+        let decision = WatchedDecision(FixtureDecision(request: fixtures.wordRequest))
         func view(_ isVisible: Bool) -> some View {
             RequestPage(session: FixtureSession(fixtures), decision: decision, isVisible: isVisible, openGrant: nil, close: {})
         }
@@ -573,32 +573,5 @@ import Testing
         let page = Screen(GrantView(session: session, reference: made[0].id), height: 1600).spoken
         #expect(page.contains { $0.hasPrefix("The agent writes this command") } && page.contains { $0.contains("One run") })
     }
-}
-
-/// Remembers what the screen says about being seen.
-@MainActor
-@Observable
-private final class WatchedDecision: DecisionProviding {
-    private let inner: FixtureDecision
-    private(set) var isOnScreen: Bool?
-    init(_ request: RequestModel) { inner = FixtureDecision(request: request) }
-
-    var requestID: String { inner.requestID }
-    var request: RequestModel? { inner.request }
-    var phase: DecisionPhase { inner.phase }
-    var notice: DecisionNotice? { inner.notice }
-    var revision: Int { inner.revision }
-    var confirmed: Set<Int> { inner.confirmed }
-    var answer: ApprovalAnswer { inner.answer }
-    var scope: GrantScope? { inner.scope }
-    var readiness: ApprovalReadiness { inner.readiness }
-    func setOnScreen(_ isOnScreen: Bool) { self.isOnScreen = isOnScreen }
-    func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) {}
-    func pick(_ scope: GrantScope, of shown: RequestModel) {}
-    func reload() async {}
-    func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {}
-    func deny(_ shown: RequestModel, note: String?) async {}
-    func sendAgain() async {}
-    func dismissNotice() {}
 }
 #endif

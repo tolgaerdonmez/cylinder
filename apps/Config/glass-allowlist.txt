@@ -1,3 +1,6 @@
 # Source files that may call a custom glass effect, one per line, relative to apps/.
 # Read by scripts/check-appearance.sh. Glass belongs to bars and controls, and the system's
-# components bring it by themselves, so this list starts empty.
+# components bring it by themselves, so this list stays as short as it can.
+
+# The bar that floats on the iPhone's deck for some seconds after an answer. No system component does that.
+CylinderApproverKit/Sources/ApproverUI/Phone/OutcomeBar.swift

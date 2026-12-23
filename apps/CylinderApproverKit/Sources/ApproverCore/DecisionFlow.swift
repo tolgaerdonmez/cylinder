@@ -46,6 +46,7 @@ final class DecisionFlow: DecisionProviding {
     private(set) var confirmed: Set<Int> = []
     private(set) var scope: GrantScope?
     private(set) var isSettled = false
+    private(set) var isSending = false
     private var isOnScreen = false
     /// Shared with the session: the decide key is gone.
     private let keys: DecideKeyState
@@ -453,6 +454,8 @@ final class DecisionFlow: DecisionProviding {
 
     private func send() async {
         guard let sent else { return }
+        isSending = true
+        defer { isSending = false }
         do {
             let id = requestID
             let row = try await link.call { try await $0.decide(id, sent.signed) }

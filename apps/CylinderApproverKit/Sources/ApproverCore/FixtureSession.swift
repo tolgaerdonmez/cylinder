@@ -134,6 +134,8 @@ public final class FixtureDecision: DecisionProviding {
     /// Play an offline hub or a lost key.
     public var isConnected = true
     public var mustPairAgain = false
+    /// Play an answer on its way: with `phase` `working`.
+    public var isSending = false
     /// Off by default, so a preview can show the button as it is after the first second.
     public var isSettling = false
     /// What the screen asked for, in order.

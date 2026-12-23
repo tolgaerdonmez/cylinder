@@ -64,6 +64,19 @@ targets:
         products: [ApprovalProtocol, ApprovalKeys, HubClient, ApproverCore, ApproverUI]
       - target: ApproverWidget
 
+  # Real touches on the iPhone app in a simulator, against the fake hub: scripts/ios-touch.sh.
+  ApproverIOSTouch:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ApproverIOSTouch]
+    settings:
+      SDKROOT: iphoneos
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: $(APPROVER_BUNDLE_PREFIX).approver.touch
+      TEST_TARGET_NAME: ApproverIOS
+    dependencies:
+      - target: ApproverIOS
+
   ApproverWidget:
     type: app-extension
     platform: iOS
@@ -89,6 +102,7 @@ schemes:
     run: { config: Debug }
     archive: { config: Release }
   ApproverIOS:
-    build: { targets: { ApproverIOS: all } }
+    build: { targets: { ApproverIOS: all, ApproverIOSTouch: [test] } }
     run: { config: Debug }
+    test: { config: Debug, targets: [ApproverIOSTouch] }
     archive: { config: Release }

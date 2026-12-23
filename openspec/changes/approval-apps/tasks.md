@@ -63,7 +63,7 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 
 ## 8. iOS app
 
-- [ ] 8.1 Create `ApproverIOSApp` with the four tabs, the bottom accessory for pending requests while on another tab, and settings; verify an unsigned device compile and that the app opens on Now in a debug run against the fake hub
+- [ ] 8.1 Create `ApproverIOSApp` with the deck, the pages behind its key, and settings; verify an unsigned device compile and that the app opens on the deck in a debug run against the fake hub
 - [ ] 8.2 Add the QR scanner, paste, and handling of `cylinder-approver://pair`, `request/<id>` and `pending`; verify links route as `LaunchRouteTests` expect in a debug run
 - [ ] 8.3 Add background refresh, the badge and local notifications with the single "Open" action; verify with the debugger's simulated background fetch that one notification is posted once
 - [ ] 8.4 Write `Info.plist` and the entitlements (Face ID and camera texts, background fetch, app group, keychain group; no transport exception, no local network text); verify `apps/scripts/check-bundle.sh` on the built app

@@ -1,6 +1,7 @@
 #if DEBUG
 import ApprovalKeys
 import ApprovalProtocol
+import ApproverCore
 import UIKit
 
 /// What a debug build can do for a simulator, where no real key and no Face ID is used. Not in a
@@ -8,10 +9,20 @@ import UIKit
 ///
 ///   -faceid YES   a dialog plays the Face ID prompt, so that a strong request can be approved. The
 ///                 keys say `biometry` and are software: for the fake hub, never for a real box
+///   -pair <link>  pairs with the fake hub at once, as "demo phone"
 ///   -camera YES   offers the scanner although a simulator has none, to look at the pages around it
 @MainActor
 enum DebugOptions {
     static var offersCamera: Bool { UserDefaults.standard.bool(forKey: "camera") }
+
+    static func pair(_ session: any SessionProviding) async {
+        guard let link = UserDefaults.standard.string(forKey: "pair"), case .unpaired = session.phase else { return }
+        PretendFaceID.isPairing = true
+        await session.pairing.open(link: link, source: .pasted)
+        let hasFace = UserDefaults.standard.bool(forKey: "faceid")
+        await session.pairing.accept(deviceName: "demo phone", presence: hasFace ? .biometry : .absent)
+        PretendFaceID.isPairing = false
+    }
 
     static func keyStore() -> (any KeyStore)? {
         UserDefaults.standard.bool(forKey: "faceid") ? PretendFaceStore() : nil
@@ -37,7 +48,11 @@ private struct PretendFaceStore: KeyStore {
 /// In a window of its own above the app, and gone when the task is cancelled, as the real prompt is.
 @MainActor
 private enum PretendFaceID {
+    /// `-pair` stands for the owner's face too.
+    static var isPairing = false
+
     static func ask(_ prompt: PresencePrompt) async throws(KeyError) {
+        if isPairing { return }
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
             throw .presenceFailed
         }

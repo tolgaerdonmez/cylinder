@@ -20,8 +20,6 @@ never=(
   'the tab bar is hidden|\.toolbarVisibility\([^)]*\.tabBar'
   'code for a system before 26.0|[#@](un)?available\([^)]*(iOS|macOS) *(1[0-9]|2[0-6])([^0-9]|$)'
 )
-# The one page whose own actions take the place of the tabs: approve and deny of an opened request.
-WITHOUT_TABS=CylinderApproverKit/Sources/ApproverUI/RequestView.swift
 # Only in a file of the allowlist.
 listed=(
   'a custom glass effect|(^|[^A-Za-z])glassEffect'
@@ -45,7 +43,6 @@ check() {
   while IFS= read -r file; do
     [ -n "$file" ] || continue
     for rule in "${never[@]}"; do
-      [ "$file|${rule%%|*}" != "$WITHOUT_TABS|the tab bar is hidden" ] || continue
       hits=$(lines "${rule#*|}" "$file")
       [ -z "$hits" ] || { echo "$file: line $hits: ${rule%%|*}"; bad=1; }
     done

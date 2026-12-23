@@ -1,11 +1,11 @@
+#if os(macOS)
 import ApprovalProtocol
 import ApproverCore
 import SwiftUI
 
 /// One request, opened. The only screen with approve.
 ///
-/// On the iPhone it is a page of a navigation stack. In the Mac panel it is the panel's content, two
-/// columns wide (`PanelView` shows it).
+/// In the panel it is the panel's content, two columns wide (`PanelView` shows it); in the window a page.
 public struct RequestView: View {
     private let session: any SessionProviding
     private let requestID: String
@@ -105,7 +105,6 @@ struct RequestPage: View {
 
     // MARK: The two layouts
 
-    #if os(macOS)
     private var page: some View {
         VStack(spacing: 0) {
             let columns = plan.columns
@@ -170,61 +169,6 @@ struct RequestPage: View {
         Button("Signed request…") { showsSigned = true }
             .buttonStyle(.link).font(.footnote).disabled(decision.request == nil)
     }
-    #else
-    /// With the largest text the two buttons would cover half of the screen, and the request would open
-    /// with nothing of it in view. Then they are the end of the page.
-    private var barIsInPage: Bool { typeSize >= .accessibility3 }
-
-    private var page: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                // Very large, they would cover the page from below. Then they are its first lines.
-                if typeSize.isAccessibilitySize {
-                    VStack(spacing: 10) { notices }.padding(.horizontal, Metrics.pad)
-                }
-                if decision.phase == .loading {
-                    ProgressView().frame(maxWidth: .infinity, minHeight: 240)
-                }
-                let bands: Set<RequestPlan.Part> = [.danger, .outcome, .notVerified, .update, .elsewhere, .refusedBefore]
-                ForEach(plan.parts.filter(bands.contains), id: \.self) { part in view(of: part) }
-                VStack(alignment: .leading, spacing: Metrics.gap + 4) {
-                    ForEach(plan.parts.filter { !bands.contains($0) }, id: \.self) { part in
-                        if [.capabilities, .risks, .terms, .note].contains(part) { Divider() }
-                        view(of: part)
-                    }
-                }
-                .padding(Metrics.pad)
-                if barIsInPage { bar.padding(.horizontal, Metrics.pad).padding(.bottom, Metrics.pad) }
-            }
-        }
-        .scrollPosition($scroll)
-        .scrollDismissesKeyboard(.interactively)
-        .scrollEdgeEffectStyle(.hard, for: .bottom)
-        .plainContent()
-        .safeAreaBar(edge: .bottom) {
-            if !barIsInPage {
-                VStack(spacing: 10) {
-                    if !typeSize.isAccessibilitySize { notices }
-                    bar
-                }
-                .padding(.horizontal, Metrics.pad).padding(.bottom, 6)
-            }
-        }
-        .navigationTitle(Self.title(decision.request))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu("More", systemImage: "ellipsis") {
-                    Button("Signed request", systemImage: "signature") { showsSigned = true }
-                        .disabled(decision.request == nil)
-                    Button("Look again", systemImage: "arrow.clockwise") { Task { await decision.reload() } }
-                }
-            }
-        }
-        // The actions of the request take the place of the tabs.
-        .toolbarVisibility(.hidden, for: .tabBar)
-    }
-    #endif
 
     // MARK: Parts
 
@@ -410,56 +354,7 @@ struct NoticeCard<Actions: View>: View {
         .accessibilityElement(children: .contain)
     }
 
-    private static var background: Color {
-        #if os(macOS)
-        Color(nsColor: .controlBackgroundColor)
-        #else
-        Color(uiColor: .secondarySystemBackground)
-        #endif
-    }
-}
-
-/// The bytes the box signed, for a careful look.
-struct SignedRequestView: View {
-    let request: RequestModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if request.failure != nil {
-                        Banner(Wording.notVerified(request.failure)).padding(.horizontal, -Metrics.pad)
-                    }
-                    part("SHA-256 of the signed bytes", request.digest)
-                    if let key = request.boxKeyFingerprint {
-                        part("Key it says it is signed with", Fingerprint.grouped(key))
-                    }
-                    part("Signed bytes", request.rawJSON.isEmpty ? "Empty, or not readable as text" : request.rawJSON)
-                }
-                .padding(Metrics.pad)
-            }
-            .navigationTitle("Signed request")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-        }
-        #if os(macOS)
-        .frame(width: 560, height: 480)
-        #endif
-    }
-
-    private func part(_ name: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-            Text(verbatim: value).font(.caption.monospaced()).unhyphenated().textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
+    private static var background: Color { Color(nsColor: .controlBackgroundColor) }
 }
 
 extension EnvironmentValues {
@@ -467,3 +362,4 @@ extension EnvironmentValues {
     /// outside the panel: a window has a height of its own.
     @Entry var panelHeight: CGFloat?
 }
+#endif

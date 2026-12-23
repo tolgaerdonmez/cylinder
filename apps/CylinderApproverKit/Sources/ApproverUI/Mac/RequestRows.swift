@@ -1,3 +1,4 @@
+#if os(macOS)
 import ApprovalProtocol
 import ApproverCore
 import SwiftUI
@@ -149,3 +150,4 @@ struct EarlierRow: View {
         }
     }
 }
+#endif

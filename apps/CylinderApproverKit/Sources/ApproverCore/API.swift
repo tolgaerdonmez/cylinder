@@ -441,6 +441,8 @@ public protocol DecisionProviding: AnyObject, Observable {
     var scope: GrantScope? { get }
     /// For the approve button.
     var readiness: ApprovalReadiness { get }
+    /// While `phase` is `working`: signed, so nobody is asked for anything any more, and on its way.
+    var isSending: Bool { get }
 
     /// Call it with `true` when the request appears and `false` when it goes. Approve works only
     /// in between, and leaving takes a presence prompt down.

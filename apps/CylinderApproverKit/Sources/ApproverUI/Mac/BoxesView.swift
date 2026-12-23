@@ -1,3 +1,4 @@
+#if os(macOS)
 import ApprovalProtocol
 import ApproverCore
 import SwiftUI
@@ -214,18 +215,4 @@ struct DeviceView: View {
         .padding(Metrics.pad)
     }
 }
-
-/// Takes this device out of the pairing, after a question.
-struct UnpairButton: View {
-    let session: any SessionProviding
-    @State private var asks = false
-
-    var body: some View {
-        Button("Unpair this device…", role: .destructive) { asks = true }
-            .confirmationDialog("Unpair this device?", isPresented: $asks, titleVisibility: .visible) {
-                Button("Unpair", role: .destructive) { Task { await session.unpair() } }
-            } message: {
-                Text("Its keys are deleted, and it can no longer approve or deny. You can pair it again.")
-            }
-    }
-}
+#endif

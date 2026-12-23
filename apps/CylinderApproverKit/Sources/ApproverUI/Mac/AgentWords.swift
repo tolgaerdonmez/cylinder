@@ -1,3 +1,4 @@
+#if os(macOS)
 // The agent's voice. What an agent wrote is in the serif face and in quotation marks, everywhere;
 // everything in the system face comes from cylinder or from this app.
 import ApprovalProtocol
@@ -65,3 +66,4 @@ struct AgentLetter: View {
             "The agent writes: \(explanation.what.spoken). Its reason: \(explanation.why.spoken). \(signature)")
     }
 }
+#endif

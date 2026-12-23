@@ -38,7 +38,7 @@ private struct AppView: View {
 
     var body: some View {
         PhoneView(
-            session: app.session, navigation: app.navigation, deviceName: UIDevice.current.name,
+            deck: app.deck, navigation: app.navigation, deviceName: UIDevice.current.name,
             scanner: hasScanner ? { QRScanner(found: $0) } : nil
         )
         .onOpenURL { url in Task { await app.open(url) } }

@@ -1,3 +1,4 @@
+#if os(macOS)
 import ApprovalProtocol
 import ApproverCore
 import HubClient
@@ -71,39 +72,20 @@ public struct ActivityView: View {
 
     // MARK: The list, day by day
 
-    private struct Day: Identifiable {
-        let id: Date
-        var entries: [ActivityEntry]
-    }
-
-    private var byDay: [Day] {
-        activity.entries.reduce(into: []) { days, entry in
-            let day = Calendar.current.startOfDay(for: entry.at)
-            if days.last?.id == day { days[days.count - 1].entries.append(entry) } else { days.append(Day(id: day, entries: [entry])) }
-        }
-    }
-
     @ViewBuilder private func days(_ now: Date) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             if activity.entries.isEmpty, activity.state.asOf != nil {
                 Text(activity.filter == .attention ? "Nothing asked for you here." : "Nothing happened here yet.")
                     .foregroundStyle(.secondary).padding(.horizontal, Metrics.pad).padding(.vertical, 24)
             }
-            ForEach(byDay) { day in
-                SectionHead(title(day.id, now)).padding(.top, 14).padding(.bottom, 4)
+            ForEach(ActivityDay.of(activity.entries)) { day in
+                SectionHead(day.title(now)).padding(.top, 14).padding(.bottom, 4)
                 ForEach(day.entries) { entry in
                     row(entry)
                     Divider().padding(.leading, Metrics.pad + 32)
                 }
             }
         }
-    }
-
-    private func title(_ day: Date, _ now: Date) -> String {
-        if Calendar.current.isDate(day, inSameDayAs: now) { return "Today" }
-        let isYesterday = Calendar.current.date(byAdding: .day, value: -1, to: now)
-            .map { Calendar.current.isDate(day, inSameDayAs: $0) } ?? false
-        return isYesterday ? "Yesterday" : Wording.day(day)
     }
 
     @ViewBuilder private func row(_ entry: ActivityEntry) -> some View {
@@ -122,28 +104,9 @@ public struct ActivityView: View {
     }
 }
 
-extension ActivityEntry {
-    var at: Date {
-        switch self {
-        case .event(let event): event.at
-        case .rollup(let rollup): rollup.from
-        }
-    }
-}
-
 struct EventRow: View {
     let event: ActivityEventModel
     var showsChevron = false
-
-    private var symbol: String {
-        if event.action.hasSuffix(".approved") { return "checkmark" }
-        if event.action.hasSuffix(".denied") { return "xmark" }
-        if event.action.hasSuffix(".failed") || event.action.hasSuffix(".refused") { return "exclamationmark.triangle" }
-        if event.action.hasSuffix(".pending") || event.action.hasSuffix(".waiting") { return "questionmark" }
-        if event.action.hasSuffix(".ended") || event.action.hasSuffix(".expired") { return "stop" }
-        if event.action.hasPrefix("device.") { return "iphone" }
-        return "circle.fill"
-    }
 
     private var tone: AnyShapeStyle {
         if event.tier == .strong { return AnyShapeStyle(Tone.danger) }
@@ -158,7 +121,7 @@ struct EventRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: symbol).font(.footnote.weight(.bold)).foregroundStyle(tone)
+            Image(systemName: event.symbol).font(.footnote.weight(.bold)).foregroundStyle(tone)
                 .frame(minWidth: 22).padding(.top, 3).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 FlexRow {
@@ -193,17 +156,12 @@ struct RollupRow: View {
                 Text(verbatim: "\(rollup.count) routine on \(rollup.box)")
                     .font(.subheadline).foregroundStyle(.secondary)
                 Spacer(minLength: 4)
-                Text(verbatim: Self.hours(rollup)).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                Text(verbatim: rollup.hours).font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
             }
             Chevron()
         }
         .padding(.vertical, 9).padding(.horizontal, Metrics.pad)
         .accessibilityElement(children: .combine)
-    }
-
-    static func hours(_ rollup: ActivityRollupModel) -> String {
-        let style = Date.FormatStyle(locale: Wording.locale).hour().minute()
-        return "\(rollup.from.formatted(style)) – \(rollup.to.formatted(style))"
     }
 }
 
@@ -245,7 +203,7 @@ struct RollupView: View {
             }
         }
         .plainContent()
-        .navigationTitle("\(rollup.box), \(RollupRow.hours(rollup))")
+        .navigationTitle("\(rollup.box), \(rollup.hours)")
         .inlineTitle()
         .task { await load() }
     }
@@ -255,3 +213,4 @@ struct RollupView: View {
         do throws(HubProblem) { events = try await session.activity.events(in: rollup) } catch { problem = error }
     }
 }
+#endif

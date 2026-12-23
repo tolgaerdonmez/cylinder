@@ -1,3 +1,4 @@
+#if os(macOS)
 // What an approval is for when a running job asks for more: one run, or as long as the job.
 import ApprovalProtocol
 import ApproverCore
@@ -128,3 +129,4 @@ struct OrchestratorReason: View {
         .accessibilityElement(children: .combine)
     }
 }
+#endif

@@ -9,7 +9,8 @@ import WidgetKit
 @MainActor
 final class AppModel {
     let session: any SessionProviding
-    let navigation = ApproverNavigation()
+    let deck: Deck
+    let navigation = PhoneNavigation()
     private let notifications = Notifications()
     private var isInFront = false
 
@@ -29,21 +30,26 @@ final class AppModel {
         session = Sessions.live(
             SessionConfiguration(
                 deviceModel: Self.deviceModel, cacheDirectory: identity.cacheDirectory(), keyStore: keyStore,
-                notifier: notifications))
+                notifier: notifications,
+                // One Face ID counts for five minutes. In that time the deck asks for more than a tap.
+                lockWatch: PhoneLock()))
+        deck = Deck(session: session)
         notifications.opened = { [weak self] in await self?.open($0) }
-        notifications.showsList = { [weak self] in
-            guard let self else { return false }
-            return navigation.place == .requests && !navigation.showsSettings && navigation.openRequest == nil
+        notifications.showsDeck = { [weak self] in self?.navigation.showsDeck ?? false }
+        Task {
+            await session.start()
+            #if DEBUG
+            await DebugOptions.pair(session)
+            #endif
         }
-        Task { await session.start() }
         followOutsideFacts()
     }
 
     var isPaired: Bool { if case .paired = session.phase { true } else { false } }
 
-    /// A link, also one from a notification. It opens a page and decides nothing.
+    /// A link, also one from a notification. It brings a card to the top and decides nothing.
     func open(_ url: URL) async {
-        if let route = await session.open(url) { navigation.follow(route) }
+        if let route = await session.open(url) { navigation.follow(route, deck) }
     }
 
     /// Only once there is something to notify about. iOS asks the owner a single time.
@@ -55,14 +61,18 @@ final class AppModel {
     func sceneIs(_ phase: ScenePhase) {
         switch phase {
         case .active:
-            isInFront = true
             session.setForeground(true)
+            if !isInFront { deck.appIsBack() }
+            isInFront = true
             // Locked at the last look, for example when iOS started the app in the background.
             if case .keysUnavailable = session.phase { Task { await session.start() } }
             askForNotifications()
         case .background:
             isInFront = false
+            // Before the session stops: a denial that he could still undo goes out now.
+            let sending = deck.appLeaves()
             session.setForeground(false)
+            if let sending { stayAwake(until: sending) }
             guard isPaired else { return }
             BackgroundTasks.askForRefresh()
             reloadWidget()
@@ -72,6 +82,21 @@ final class AppModel {
     }
 
     // MARK: Background
+
+    /// iOS gives an app about half a minute after it was left. What did not arrive by then is on the deck
+    /// when he comes back.
+    private func stayAwake(until work: Task<Void, Never>) {
+        var stay = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            UIApplication.shared.endBackgroundTask(stay)
+            stay = .invalid
+        }
+        stay = UIApplication.shared.beginBackgroundTask(withName: "denials") { end() }
+        Task {
+            await work.value
+            end()
+        }
+    }
 
     /// The system ends the app when this goes on after the time is up, so it does not wait for a
     /// silent hub longer than that.

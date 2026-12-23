@@ -98,6 +98,10 @@ import Testing
         #expect(await session.obey("quiet"))
         for sample in SampleRequest.allCases { #expect(await session.obey("request \(sample.rawValue)")) }
         #expect(await hub.requests.count { $0.row.state == .pending } == SampleRequest.allCases.count)
+        let answered = try #require(await hub.requests.first { $0.row.state == .pending && $0.row.tier == .word }).row.id
+        #expect(await session.obey("orchestrator \(answered)"))
+        #expect(await hub.requests.first { $0.row.id == answered }?.row.resolution?.decidedBy == .orchestrator)
+        #expect(await session.obey("orchestrator"))
         #expect(await session.obey("nonsense"))
         #expect(await !session.obey("quit"))
     }

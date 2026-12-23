@@ -1,3 +1,4 @@
+#if os(macOS)
 import ApprovalProtocol
 import ApproverCore
 import CoreImage.CIFilterBuiltins
@@ -165,3 +166,4 @@ struct CopyButton: View {
         }
     }
 }
+#endif

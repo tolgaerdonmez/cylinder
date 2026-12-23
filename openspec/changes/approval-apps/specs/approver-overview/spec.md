@@ -7,7 +7,7 @@ What the apps show when nothing waits for the owner, which is nearly always: wha
 ## ADDED Requirements
 
 ### Requirement: Requests are shown first
-Each app SHALL open on one view, "Requests", that shows in this order: the requests that wait for the owner, what the agents hold now, on the iPhone the earlier requests, and one line summarising today. An app opened normally SHALL NOT open a request by itself; an app opened by `cylinder-approver://request/<id>` SHALL open that request.
+The Mac app SHALL open on one view, "Requests", that shows in this order: the requests that wait for the owner, what the agents hold now, and one line summarising today. It SHALL NOT open a request by itself. The iPhone app SHALL open on the deck of waiting requests, with the first one readable at once. An app opened by `cylinder-approver://request/<id>` SHALL open that request, on the iPhone as the card on top; one that is over SHALL say how it ended.
 
 #### Scenario: Opened from a link
 - **WHEN** the app is opened by `cylinder-approver://request/ar_1`
@@ -15,14 +15,21 @@ Each app SHALL open on one view, "Requests", that shows in this order: the reque
 
 #### Scenario: One request pending
 - **WHEN** the app is opened normally and exactly one request is pending
-- **THEN** the view is shown with that request in its list, not the request screen
+- **THEN** the Mac app shows it in its list, and the iPhone app shows its card, with approve inactive for the first second
+
+### Requirement: One button leads from the deck to everything else
+The iPhone app SHALL have one button over the deck that shows how many grants a person or an orchestrator approved and leads to them. Behind it SHALL also be the automatic grants, the earlier requests, the activity, the machines and devices, and the settings.
+
+#### Scenario: Two agents have access
+- **WHEN** two approved grants are active
+- **THEN** the button shows "2", and a tap lists both with what they allow and a way to end each
 
 ### Requirement: A quiet day says what the agents hold
-With nothing pending the first view SHALL say so with the time the owner was last asked, and SHALL list the grants a person approved in cylinder's plain words, and SHALL count those an orchestrator approved in one line that names it; with something pending the grants SHALL be one line.
+With nothing pending the first view SHALL say so with the time the owner was last asked. The Mac app SHALL then list the grants a person approved in cylinder's plain words, and SHALL count those an orchestrator approved in one line that names it; with something pending the grants SHALL be one line. The iPhone app SHALL say how many have access.
 
 #### Scenario: Quiet day
 - **WHEN** no request is pending
-- **THEN** the view shows "Nothing is waiting for you", the grants the owner approved, the number of automatic ones and today's line, and no empty list
+- **THEN** the Mac app's view shows "Nothing is waiting for you", the grants the owner approved, the number of automatic ones and today's line, and no empty list
 
 #### Scenario: Quiet, and the hub does not answer
 - **WHEN** nothing was pending at the last contact and the hub is unreachable
@@ -111,7 +118,7 @@ A grant with a `scope` SHALL be shown as "one run" or as extending its parent's 
 - **THEN** the new grant is listed with the job's grant and named as its extension
 
 ### Requirement: The owner can end a grant
-Ending a grant SHALL ask for confirmation naming the grant and the number of grants made from it, SHALL sign a `grant.end` command with the auth key, and SHALL show the command's state: ended, already ended, waiting for the box with the time it last checked in, refused with the reason, or expired.
+Ending a grant SHALL ask for confirmation naming the grant and the number of grants made from it; on the iPhone that is a second tap on the same place, which counts only after a moment, so that a double tap ends nothing. It SHALL sign a `grant.end` command with the auth key, and SHALL show the command's state: ended, already ended, waiting for the box with the time it last checked in, refused with the reason, or expired.
 
 #### Scenario: Remote box not yet reached
 - **WHEN** the hub answers `queued`

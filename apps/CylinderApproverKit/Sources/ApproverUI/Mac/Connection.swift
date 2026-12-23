@@ -1,3 +1,4 @@
+#if os(macOS)
 import ApproverCore
 import HubClient
 import SwiftUI
@@ -94,3 +95,4 @@ struct AttentionBanners: View {
         }
     }
 }
+#endif

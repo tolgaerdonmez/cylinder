@@ -248,12 +248,46 @@ extension View {
     /// The last known content while the hub does not answer.
     func dimmed(_ isStale: Bool) -> some View { opacity(isStale ? 0.55 : 1) }
 
-    /// The background of the content layer. Never glass, no cards.
+    /// The background of the content layer. Never glass.
     func plainContent() -> some View {
         #if os(iOS)
-        background(Color(uiColor: .systemBackground))
+        background(Ink.page)
         #else
         self
         #endif
+    }
+}
+
+/// Runs its action once and is off until it is over.
+struct AsyncButton<Label: View>: View {
+    var role: ButtonRole?
+    let action: @MainActor () async -> Void
+    @ViewBuilder let label: Label
+    @State private var isRunning = false
+
+    init(role: ButtonRole? = nil, action: @escaping @MainActor () async -> Void, @ViewBuilder label: () -> Label) {
+        self.role = role
+        self.action = action
+        self.label = label()
+    }
+
+    var body: some View {
+        Button(role: role) {
+            guard !isRunning else { return }
+            isRunning = true
+            Task {
+                await action()
+                isRunning = false
+            }
+        } label: {
+            label
+        }
+        .disabled(isRunning)
+    }
+}
+
+extension AsyncButton where Label == Text {
+    init(_ title: String, role: ButtonRole? = nil, action: @escaping @MainActor () async -> Void) {
+        self.init(role: role, action: action) { Text(title) }
     }
 }

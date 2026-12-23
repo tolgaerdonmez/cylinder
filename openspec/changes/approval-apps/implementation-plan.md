@@ -210,10 +210,13 @@ apps/
                                     ActivityStore, RosterStore, SnapshotCache, NotificationPolicy, PushRegistrar,
                                     NotificationRewriter, LaunchRoute, MenuBarState, WidgetEntry, CyDeviceCommand,
                                     TailnetCheck
-    Sources/ApproverUI/             PhoneView, MacViews (panel, window), RequestsView, RequestRows, RequestView, RequestPlan,
-                                    RequestSections, DecisionBar, AgentWords, Wording, AccessView, ActivityView, BoxesView,
-                                    SettingsView, PairingView, AddDeviceView, SessionGate, Connection,
-                                    Style (colours with dark and high-contrast values)
+    Sources/ApproverUI/             Wording, Requests, Grants, Activity (facts for both), SettingsView, PairingView,
+                                    SessionGate, SignedRequestView, Parts, Style (colours with dark and high-contrast values)
+    Sources/ApproverUI/Phone/       PhoneView, PhoneNavigation, Deck (order, swipes, answers, undo), Card, DeckView,
+                                    CardParts, Answers, OutcomeBar, DeckBar, SideSwipe, AccessPages, LookupPages, Words, Look
+    Sources/ApproverUI/Mac/         MacViews (panel, window), Pages, RequestsView, RequestRows, RequestView, RequestPlan,
+                                    RequestSections, ScopeSection, DecisionBar, AgentWords, AccessView, ActivityView,
+                                    BoxesView, AddDeviceView, Connection
     Sources/FakeHub/                FakeHub (state machine), Scenes, FakeBox, FakeHubTransport, FakeHubServer
     Sources/fake-hub/main.swift     the loopback server as a command
     Tests/ApprovalProtocolTests/    VectorTests, VerificationTests, AgentTextTests
@@ -223,15 +226,16 @@ apps/
     Tests/ApproverCoreTests/        PairingFlowTests, PendingStoreTests, DecisionFlowTests, HostileHubTests, GrantsTests,
                                     ActivityTests, RosterTests, CacheTests, NotificationPolicyTests, PushTests,
                                     LaunchRouteTests, MenuBarStateTests, WidgetEntryTests, CyDeviceCommandTests,
-                                    DevicesModelTests
-    Tests/ApproverUITests/          RequestScreenModelTests, RenderSmokeTests
+                                    DevicesModelTests, DeckOnTheHubTests
+    Tests/ApproverUITests/          DeckTests, DeckRenderTests, RequestScreenModelTests, RenderSmokeTests
     Tests/Vectors/provisional/      vectors made by the Swift side until the shared ones exist
 
   Gallery/                          the screens with made-up content, a package of its own; scripts/gallery.sh
 
   ApproverMac/                      ApproverMacApp, MenuBarLabel, PanelView, MainWindow, DevicesPane, MacNotifications,
                                     Info.plist, ApproverMac.entitlements
-  ApproverIOS/                      ApproverIOSApp, RootTabs, QRScanner, BackgroundRefresh, IOSNotifications,
+  ApproverIOSTouch/                 TouchTests: real touches on the app in a simulator, against the fake hub
+  ApproverIOS/                      ApproverIOSApp, AppModel, QRScanner, PhoneLock, BackgroundTasks, Notifications,
                                     Info.plist, ApproverIOS.entitlements
   ApproverWidget/                   PendingWidget, Info.plist, ApproverWidget.entitlements
   ApproverNotificationService/      NotificationService, Info.plist (built only when APPROVER_PUSH = YES)
@@ -359,6 +363,11 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Friendly words for an admin permission | `HostileHubTests`; the marking in `RequestScreenModelTests` |
 | Changed before the tap; Changed under the prompt | `DecisionFlowTests` |
 | Face ID cancelled | `ApproverCoreTests/DecisionFlowTests.testPresenceCancelled` |
+| A strong request arrives while a harmless one is on top; Back in the app; Over while the card is under the thumb | `ApproverUITests/DeckTests` |
+| Not far enough; Nothing ticked; Tap and flick while remembered | `DeckTests`, `ApproverIOSTouch/TouchTests` |
+| Two quick swipes; An orchestrator was faster; Left in between | `ApproverCoreTests/DeckOnTheHubTests` |
+| Undo | `DeckTests`, `TouchTests` |
+| VoiceOver; A risk that no capability shows; Friendly words over an admin permission | `ApproverUITests/DeckRenderTests` |
 | Double tap from the list; One tick missing | `RenderSmokeTests.testApproveInactiveForFirstSecond`, `.approveIsOffUntilEveryTick` |
 | Deny with a note; Preset above the request's maximum | `DecisionFlowTests` |
 | Strong request on a word-only device | `DecisionFlowTests.testNotDecidable` |

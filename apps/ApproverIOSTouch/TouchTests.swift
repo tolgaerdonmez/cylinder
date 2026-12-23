@@ -1,0 +1,346 @@
+// Real touches on the app, against the fake hub that scripts/ios-touch.sh starts. The keys are software, and
+// a dialog plays Face ID. Not part of test.sh: it needs a booted simulator.
+import XCTest
+
+@MainActor
+final class TouchTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() async throws { continueAfterFailure = false }
+
+    // MARK: Steps
+
+    /// The hub in `scene`, and the app paired with it. `requests`: more that arrive, in this order.
+    private func start(_ scene: String, _ requests: [String] = [], _ options: [String] = []) throws {
+        let hub = try Hub()
+        try hub.tell("remove", expecting: nil)
+        try hub.tell(scene, expecting: "scene \(scene)")
+        for request in requests { _ = try hub.request(request) }
+        app = XCUIApplication()
+        app.launchArguments = ["-faceid", "YES", "-pair", try hub.link()] + options
+        app.launch()
+        // The question about notifications comes once per install.
+        let question = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if question.waitForExistence(timeout: 3) { question.buttons.element(boundBy: 1).tap() }
+    }
+
+    private func waits(_ count: Int, _ line: UInt = #line) {
+        XCTAssert(app.navigationBars["\(count) waiting"].waitForExistence(timeout: 10), "\(count) waiting", line: line)
+    }
+
+    private func isEmpty(_ line: UInt = #line) {
+        XCTAssert(app.staticTexts["Nothing is waiting"].waitForExistence(timeout: 10), "nothing is waiting", line: line)
+    }
+
+    /// From one place to another in shares of the screen, with a stop at the end or without.
+    private func move(
+        _ from: (Double, Double), _ to: (Double, Double), hold: Double = 0.05, speed: XCUIGestureVelocity = 700
+    ) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: from.0, dy: from.1)).press(
+            forDuration: 0.01, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to.0, dy: to.1)),
+            withVelocity: speed, thenHoldForDuration: hold)
+    }
+    private func swipeRight(hold: Double = 0.05) { move((0.12, 0.55), (0.85, 0.55), hold: hold) }
+    private func swipeLeft() { move((0.85, 0.55), (0.2, 0.55)) }
+
+    private func ticks(_ value: String) -> XCUIElementQuery {
+        app.switches.matching(NSPredicate(format: "value == %@", value))
+    }
+
+    private func has(_ text: String, _ line: UInt = #line) {
+        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        XCTAssert(found.waitForExistence(timeout: 10), text, line: line)
+    }
+
+    private func face(_ answer: String, _ line: UInt = #line) {
+        let button = app.alerts["Pretend Face ID"].buttons[answer]
+        XCTAssert(button.waitForExistence(timeout: 10), "Face ID is asked for", line: line)
+        button.tap()
+    }
+
+    /// The first second of a card, in which nothing is approved.
+    private func read() { Thread.sleep(forTimeInterval: 1.6) }
+
+    /// For the pictures of the report: only where the script names a folder.
+    private func picture(_ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["PICTURES"], !folder.isEmpty else { return }
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: folder).appending(path: "\(name).png"))
+    }
+
+    // MARK: In part
+
+    /// Two of three things: said before, refused in the result and in the list of who has access.
+    func testAllowingAPart() throws {
+        try start("in-part")
+        waits(3)
+        read()
+        picture("1-strong")
+        // Nothing is ticked, so nothing goes to the right.
+        swipeRight()
+        waits(3)
+        // One of the requests takes all or nothing: a single tick is not enough there.
+        has("It is all or nothing")
+        ticks("not ticked").firstMatch.tap()
+        XCTAssert(app.buttons["One more tick"].waitForExistence(timeout: 5))
+        swipeRight()
+        waits(3)
+        app.buttons["Later"].tap()
+        read()
+        // Only what is automatic is ticked, which is no choice yet.
+        XCTAssertEqual(ticks("ticked").count, 1)
+        XCTAssert(app.buttons["Tick first"].exists)
+        ticks("not ticked").firstMatch.tap()
+        XCTAssert(app.buttons["Allow 2 of 3"].waitForExistence(timeout: 5))
+        has("Will be refused.")
+        picture("2-in-part")
+        swipeRight()
+        face("Look")
+        waits(2)
+        has("Allowed 2, refused 1")
+        picture("3-allowed")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'access now'")).firstMatch.tap()
+        has("Refused: ")
+        picture("4-access")
+    }
+
+    func testAHarmlessOneStartsTicked() throws {
+        try start("quiet", ["partial-read"])
+        waits(1)
+        read()
+        let all = ticks("ticked").count
+        XCTAssertGreaterThan(all, 1)
+        XCTAssert(app.buttons["Approve"].exists)
+        ticks("ticked").firstMatch.tap()
+        XCTAssert(app.buttons["Allow \(all - 1) of \(all)"].waitForExistence(timeout: 5))
+        for _ in 1..<all { ticks("ticked").firstMatch.tap() }
+        // Nothing left to allow: only a no.
+        XCTAssert(app.buttons["Tick first"].waitForExistence(timeout: 5))
+        swipeRight()
+        waits(1)
+    }
+
+    // MARK: Swiping
+
+    func testScrollingAndShortSwipesAnswerNothing() throws {
+        try start("two-pending")
+        waits(2)
+        read()
+        // Up and down scrolls, also when it is a little to the side.
+        move((0.5, 0.7), (0.62, 0.3))
+        waits(2)
+        move((0.5, 0.35), (0.42, 0.7))
+        // Too short: it comes back.
+        move((0.8, 0.55), (0.62, 0.55))
+        move((0.2, 0.55), (0.45, 0.55))
+        waits(2)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    func testADenialAndItsUndo() throws {
+        try start("two-pending")
+        waits(2)
+        swipeLeft()
+        waits(1)
+        picture("5-denied")
+        app.buttons["Undo"].tap()
+        waits(2)
+        // Longer than the undo would have lasted: it is still there.
+        Thread.sleep(forTimeInterval: 7)
+        waits(2)
+        app.buttons["Deny"].tap()
+        waits(1)
+        Thread.sleep(forTimeInterval: 8)
+        waits(1)
+        try XCTAssertEqual(Hub().denials(), 1)
+    }
+
+    /// Left while it could be undone: the hub hears of it at once.
+    func testLeavingSendsTheDenial() throws {
+        try start("two-pending")
+        waits(2)
+        swipeLeft()
+        waits(1)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        try XCTAssertEqual(Hub().denials(), 1)
+        app.activate()
+        waits(1)
+    }
+
+    // MARK: Face ID
+
+    /// A cancelled Face ID brings the card back. After one that worked a tap and a flick approve nothing.
+    func testWithoutAFaceAYesTakesLonger() throws {
+        try start("quiet", ["docs-typo", "read-pulls", "issue-triage"])
+        waits(3)
+        read()
+        swipeRight()
+        face("Cancel")
+        has("Not approved. You stopped it.")
+        waits(3)
+        read()
+        app.buttons["Approve"].tap()
+        face("Look")
+        waits(2)
+        read()
+        picture("6-no-face-id")
+        app.buttons["Hold to approve"].tap()
+        move((0.1, 0.55), (0.95, 0.55), hold: 0, speed: .fast)
+        read()
+        waits(2)
+        app.buttons["Hold to approve"].press(forDuration: 1.1)
+        waits(1)
+        read()
+        swipeRight(hold: 0.9)
+        isEmpty()
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    /// He ends the five minutes himself, and the next yes asks again.
+    func testEndingTheFiveMinutes() throws {
+        try start("quiet", ["docs-typo", "read-pulls"])
+        waits(2)
+        read()
+        app.buttons["Approve"].tap()
+        face("Look")
+        waits(1)
+        read()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'No Face ID'")).firstMatch.tap()
+        app.buttons["Ask for Face ID again"].tap()
+        XCTAssert(app.buttons["Approve"].waitForExistence(timeout: 5))
+        app.buttons["Approve"].tap()
+        face("Look")
+        isEmpty()
+    }
+
+    // MARK: Misleading, and over
+
+    /// Each of the misleading requests: a yes needs a tick, or there is none.
+    func testMisleadingRequests() throws {
+        try start("hostile")
+        XCTAssert(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'waiting'")).firstMatch.waitForExistence(timeout: 10))
+        let title = app.navigationBars.firstMatch.identifier
+        let count = try XCTUnwrap(Int(title.prefix { $0.isNumber }))
+        for number in 1...count {
+            read()
+            picture("h\(number)")
+            if !app.buttons["Approve"].exists {
+                swipeRight()
+                XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 0.5))
+            }
+            if number < count { app.buttons["Later"].tap() }
+        }
+        waits(count)
+    }
+
+    /// A new request goes behind the card he reads, also a strong one. When somebody else answers the one he
+    /// reads, it says who, and stays until he puts it away.
+    func testDecidedByTheOrchestratorWhileOnTop() throws {
+        try start("quiet")
+        isEmpty()
+        let hub = try Hub()
+        let id = try hub.request("read-pulls")
+        waits(1)
+        _ = try hub.request("restart-service")
+        waits(2)
+        // The cards behind are not read, so this is the one on top.
+        has("Read pull requests in acme/site")
+        try hub.tell("orchestrator \(id)", expecting: "the orchestrator approved")
+        has("Your orchestrator approved this")
+        has("Read pull requests in acme/site")
+        waits(1)
+        picture("7-orchestrator")
+        app.buttons["Next"].tap()
+        has("Strong request")
+        waits(1)
+    }
+
+    // MARK: Pages
+
+    func testEndingAccessTakesTwoTaps() throws {
+        try start("quiet")
+        isEmpty()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'access now'")).firstMatch.tap()
+        let end = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'End ' AND label CONTAINS '“ci-cache”'")).firstMatch
+        XCTAssert(end.waitForExistence(timeout: 10))
+        end.doubleTap()
+        // A double tap asked, and ended nothing.
+        let again = app.buttons["End it now, once more"]
+        XCTAssert(again.waitForExistence(timeout: 3))
+        Thread.sleep(forTimeInterval: 0.6)
+        again.tap()
+        XCTAssert(
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'End'")).firstMatch.waitForExistence(timeout: 10))
+        picture("8-ended")
+    }
+
+    func testTheOtherPages() throws {
+        try start("busy-day")
+        XCTAssert(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'waiting'")).firstMatch.waitForExistence(timeout: 10))
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'access now'")).firstMatch.tap()
+        for (row, title) in [("Automatic", "Automatic"), ("Earlier", "Earlier"), ("Machines", "Machines"), ("Settings", "Settings")] {
+            let link = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", row)).firstMatch
+            while !link.isHittable { app.swipeUp() }
+            link.tap()
+            XCTAssert(app.navigationBars[title].waitForExistence(timeout: 10), title)
+            Thread.sleep(forTimeInterval: 0.5)
+            picture("p-\(title.lowercased())")
+            app.navigationBars[title].buttons.firstMatch.tap()
+            XCTAssert(app.navigationBars["Access now"].waitForExistence(timeout: 5))
+        }
+    }
+}
+
+/// The fake hub of ios-touch.sh: a pipe with its commands, and a file with what it says.
+@MainActor
+private struct Hub {
+    private let input: String
+    private let output: String
+
+    init() throws {
+        let environment = ProcessInfo.processInfo.environment
+        input = try XCTUnwrap(environment["HUB_IN"], "start this with apps/scripts/ios-touch.sh")
+        output = try XCTUnwrap(environment["HUB_OUT"])
+    }
+
+    private var said: String { (try? String(contentsOfFile: output, encoding: .utf8)) ?? "" }
+
+    /// What it says after a command, once `expecting` is in it.
+    @discardableResult
+    func tell(_ command: String, expecting: String?) throws -> String {
+        let before = said.count
+        let pipe = try XCTUnwrap(FileHandle(forWritingAtPath: input))
+        try pipe.write(contentsOf: Data("\(command)\n".utf8))
+        try pipe.close()
+        guard let expecting else {
+            Thread.sleep(forTimeInterval: 0.3)
+            return ""
+        }
+        let end = Date.now + 10
+        while .now < end {
+            let new = String(said.dropFirst(before))
+            if new.contains(expecting), new.hasSuffix("\n") { return new }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTFail("the fake hub did not answer '\(command)'")
+        return ""
+    }
+
+    /// A new request arrives. Its id.
+    func request(_ name: String) throws -> String {
+        let answer = try tell("request \(name)", expecting: "ar_")
+        return try XCTUnwrap(answer.split(whereSeparator: { " :\n".contains($0) }).first { $0.hasPrefix("ar_") }.map(String.init))
+    }
+
+    func link() throws -> String {
+        let answer = try tell("pair", expecting: "cylinder-approver://")
+        return try XCTUnwrap(answer.split(separator: "\n").first { $0.hasPrefix("cylinder-approver://") }.map(String.init))
+    }
+
+    /// How many denials reached it since the scene began.
+    func denials() throws -> Int {
+        let answer = try tell("decisions", expecting: "decisions: ")
+        let line = try XCTUnwrap(answer.split(separator: "\n").last { $0.hasPrefix("decisions: ") })
+        return line.split(separator: " ").count { $0 == "deny" }
+    }
+}

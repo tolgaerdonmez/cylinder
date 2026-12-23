@@ -1,3 +1,4 @@
+#if os(macOS)
 import ApprovalProtocol
 import ApproverCore
 import HubClient
@@ -221,3 +222,4 @@ struct TodayLine: View {
         .accessibilityElement(children: .combine)
     }
 }
+#endif

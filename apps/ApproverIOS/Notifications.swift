@@ -7,8 +7,8 @@ import UserNotifications
 final class Notifications: NSObject, NotificationDelivery {
     /// Opens the link of a tapped notification.
     var opened: (URL) async -> Void = { _ in }
-    /// The list of what waits is on screen, so a banner would say nothing new.
-    var showsList: () -> Bool = { false }
+    /// The deck is on screen, where a new request joins the others, so a banner would say nothing new.
+    var showsDeck: () -> Bool = { false }
 
     private nonisolated static let category = "waiting"
     private nonisolated static let open = "open"
@@ -57,7 +57,7 @@ extension Notifications: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
-        Task { @MainActor in completionHandler(showsList() ? [.list] : [.list, .banner, .sound]) }
+        Task { @MainActor in completionHandler(showsDeck() ? [.list] : [.list, .banner, .sound]) }
     }
 
     nonisolated func userNotificationCenter(

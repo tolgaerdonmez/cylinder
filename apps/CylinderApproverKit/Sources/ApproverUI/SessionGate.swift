@@ -47,32 +47,12 @@ public struct SessionGate<Scanner: View, Content: View>: View {
 }
 
 extension View {
-    /// A pairing link was opened, but this device is paired.
-    func alreadyPairedAlert(_ navigation: ApproverNavigation) -> some View {
-        alert(
-            "This device is already paired",
-            isPresented: Binding { navigation.showsAlreadyPaired } set: { navigation.showsAlreadyPaired = $0 }
-        ) {
+    /// A pairing link was opened, but this device is paired. `place`: where it is unpaired.
+    func alreadyPairedAlert(_ isShown: Binding<Bool>, place: String) -> some View {
+        alert("This device is already paired", isPresented: isShown) {
             Button("OK") {}
         } message: {
-            Text("The link was not used and nothing was sent. To pair with another hub, unpair this device under Boxes first.")
-        }
-    }
-
-    /// The pages behind the rows of a list.
-    func approverPages(
-        _ session: any SessionProviding, _ navigation: ApproverNavigation, admin: (any DeviceAdminProviding)? = nil
-    ) -> some View {
-        navigationDestination(for: ApproverRoute.self) { route in
-            switch route {
-            case .request(let id):
-                RequestView(session: session, requestID: id, openGrant: { navigation.open(.grant($0)) })
-            case .grant(let reference): GrantView(session: session, reference: reference)
-            case .automatic(let profile): AutomaticView(session: session, navigation: navigation, profile: profile)
-            case .rollup(let rollup): RollupView(session: session, rollup: rollup)
-            case .box(let name): BoxView(session: session, name: name)
-            case .device(let id): DeviceView(session: session, admin: admin, id: id)
-            }
+            Text("The link was not used and nothing was sent. To pair with another hub, unpair this device \(place) first.")
         }
     }
 }

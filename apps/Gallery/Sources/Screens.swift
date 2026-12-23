@@ -12,8 +12,8 @@ import SwiftUI
 struct Shot {
     let session: any SessionProviding
     let navigation = ApproverNavigation()
-    /// Open it scrolled to its end.
-    var atEnd = false
+    /// The pages over the phone's deck. `nil`: the deck.
+    var pages: [PhonePage]?
     var clock = ApproverClock { Content.now }
 
     static let names = [
@@ -21,7 +21,7 @@ struct Shot {
         "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
         "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "grant-long", "activity", "boxes", "box", "device",
         "settings", "offline", "removed", "new-device", "pairing", "paste", "offered", "words", "pairing-failed", "locked",
-        "empty", "phone-cut-off", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
+        "empty", "phone-cut-off", "earlier", "automatic", "in-part", "in-part-one", "in-part-read", "remembered", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
     ]
 
     /// `nil` for an unknown name.
@@ -72,9 +72,7 @@ struct Shot {
         case "empty": session = FixtureSession.empty(fixtures)
         case "normal": session = request(Content.normal)
         case "strong": session = request(Content.strong)
-        case "strong-ready":
-            session = request(Content.strong) { tick($0, 3) }
-            atEnd = true
+        case "strong-ready": session = request(Content.strong) { tick($0, 3) }
         case "strong-one-missing": session = request(Content.strong) { tick($0, 2) }
         case "long": session = request(fixtures.longRequest)
         case "forged": session = request(fixtures.unverifiedRequest)
@@ -95,6 +93,12 @@ struct Shot {
                 $0.phase = .decidedElsewhere(fixtures.approvedElsewhere, answerDropped: false)
             }
         case "refused": session = request(Content.normal) { $0.phase = .refusedByBox(fixtures.boxRefusal) }
+        case "in-part": session = request(fixtures.partialRequest)
+        case "in-part-one": session = request(fixtures.partialRequest) { tick($0, 1) }
+        case "in-part-read": session = request(fixtures.partialReadRequest) { $0.confirm(2, false, of: $0.request!) }
+        case "remembered":
+            session = request(Content.normal)
+            two.fixturePresence.rememberedUntil = Content.now.addingTimeInterval(4 * 60)
         case "expired": session = request(Content.normal) { $0.phase = .expired }
         case "not-connected": session = request(Content.normal) { $0.isConnected = false }
         case "access": session = two
@@ -105,7 +109,7 @@ struct Shot {
             two.fixtureGrants.grants = [Content.grantWithLongNames]
             session = two
             route = .grant(Content.grantWithLongNames.id)
-        case "activity", "boxes", "settings": session = two
+        case "activity", "boxes", "settings", "earlier", "automatic": session = two
         case "box":
             session = two
             route = .box(name: "atlas")
@@ -139,6 +143,16 @@ struct Shot {
         if let place = ApproverNavigation.Place(rawValue: name) { navigation.place = place }
         if name == "settings" { navigation.showsSettings = true }
         if case .request(let id)? = route { navigation.panelRequest = id }
+        switch name {
+        case "access", "job-grants": pages = []
+        case "grant", "grant-long": if case .grant(let grant)? = route { pages = [.grant(grant)] }
+        case "automatic": pages = [.automatic]
+        case "earlier": pages = [.earlier]
+        case "activity": pages = [.earlier, .activity]
+        case "boxes", "box", "device": pages = [.machines]
+        case "settings": pages = [.settings]
+        default: break
+        }
     }
 
     /// A real session on the fake hub, paired by itself. `index` opens the request at that place.

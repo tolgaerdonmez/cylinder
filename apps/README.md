@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status:** the package works against the hub and has every screen, and both apps are built around it. The screens are being replaced by a new design, a deck of cards.
+**Status:** the package works against the hub and has every screen, and both apps are built around it. The iPhone app is a deck of cards. The Mac app gets a new design next.
 
 ## Test
 
@@ -58,7 +58,7 @@ Package modules, each using only those above it:
 | `ApprovalKeys` | The device's three keys and the one Keychain item |
 | `HubClient` | The calls of `cylinder-hub/1`, errors, the event stream, why the hub cannot be reached |
 | `ApproverCore` | Pairing, deciding, lists, cache: facts and actions, no layout |
-| `ApproverUI` | Views for both apps |
+| `ApproverUI` | Views: `Phone/`, `Mac/`, and what both use |
 | `FakeHub`, `fake-hub` | The hub for tests and development. Uses the first three modules, linked by no app |
 
 ## Working on a module
@@ -106,7 +106,7 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 | Keys go when the owner says so or signed a roster without this device. A hub's `device_revoked` only stops the app and asks: `Connection.saysDeviceWasRemoved`, `forgetPairing` | `SessionProviding` |
 
 - **Allowing a part** (contract 1.11): with `RequestModel.partial` each position of `tickable` has a tick, and one without it is refused; without `partial` every tick is needed. `DecisionProviding.answer` says what is allowed, refused and counted ("Allow 1 of 2"), and with `worksAsApp` that the work will appear under the App's name. **Show `answer.refused` and hand the same back** in `ApprovalOptions(refused:)`; a difference approves nothing. `partial.included` come along and have no tick. `DecisionReceipt.allowed` and `.refused` are read from what was signed.
-- **Face ID for five minutes** (iPhone): `SessionProviding.presence` says whether the next yes asks (`willAsk`), until when it does not (`rememberedUntil`), and ends it (`forget`). `PresenceMemory` keeps the evaluated `LAContext`, so the key stops signing when it goes. It is off until the app passes a `lockWatch` (`PhoneLock` in `ApproverIOS`). Do that together with screens that ask for more than a tap while `willAsk` is false. A Mac never remembers.
+- **Face ID for five minutes** (iPhone): `SessionProviding.presence` says whether the next yes asks (`willAsk`), until when it does not (`rememberedUntil`), and ends it (`forget`). `PresenceMemory` keeps the evaluated `LAContext`, so the key stops signing when it goes. It is on only when the app passes a `lockWatch` (`PhoneLock` in `ApproverIOS`), and then the screens have to ask for more than a tap while `willAsk` is false. A Mac never remembers.
 - **When a grant was approved**: `GrantModel.decidedAt`, `nil` from an older box; `refused` is what was left out.
 - **A running job asks for more** (contract 1.9): `RequestModel.scopes` says what the owner may pick, `nil` when there is nothing to pick. Show `DecisionProviding.scope` as picked, change it with `pick`, offer the lifetimes of `lifetimes(for:)`, and approve with `ApprovalOptions(scope: decision.scope)`; "Only this run" is picked at first, and when a request offers only "Until the job ends" nothing is (`readiness` is `noScopePicked`); options that differ from the pick approve nothing. A hub without `features.scope` would refuse a scope, so the offer is then "Only this run" alone (`isSent` false) and the decision names none, which a box takes as one run.
 - **An orchestrator decided** (`decidedBy` `orchestrator`, only for `word`, at any moment): say "Your orchestrator approved this", never that the owner did. Its reason is `orchestratorReason`, an agent's words; `note` and `detail` are then `nil`.
@@ -126,21 +126,32 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 
 ## ApproverUI
 
-Every screen of both apps. An app makes the session and one `ApproverNavigation`, and shows:
+Every screen of both apps. An app makes the session, and the Mac app one `ApproverNavigation`, the iPhone app one `Deck(session:)` and one `PhoneNavigation`, and shows:
 
 | App | View |
 |---|---|
-| iPhone | `PhoneView(session:navigation:deviceName:scanner:)`, the whole app. `scanner` gets a `found` closure and returns a view with the camera; leave it out for pasting only |
+| iPhone | `PhoneView(deck:navigation:deviceName:scanner:)`, the whole app. `scanner` gets a `found` closure and returns a view with the camera; leave it out for pasting only |
 | Mac, menu bar | `MenuBarLabel(session.menuBar)` as the label (`MenuBarLabel.spoken(_:)` is its text for VoiceOver, for the button of a status item), `PanelView(session:navigation:isOpen:maxHeight:openWindow:openSettings:quit:)` as the content. It sets its own width: 370, or 720 with a request open |
 | Mac, window | `WindowView(session:navigation:admin:)`, with one `DeviceAdmins.live()` that the app keeps |
 | Mac, Settings scene | `SettingsView(session:) { … }`, with the app's own rows inside |
 
-- **Links and notifications**: pass what `session.open(url)` returns to `navigation.follow`. For the Mac panel set `navigation.panelRequest`.
+- **Links and notifications**: pass what `session.open(url)` returns to `navigation.follow`; on the iPhone with the deck, which brings the card to the top. For the Mac panel set `navigation.panelRequest`.
 - **`isOpen`** of the panel: `false` while it is closed, `true` under the Touch ID prompt. A closed panel must not count as "on screen", and one that counts as closed takes the prompt down.
-- **What an agent wrote** is in the serif face and in quotation marks, names included, and only from bytes that verify. Use `AgentTextView` or `Text.agent`, never the words alone in a sentence of ours.
-- **Order and actions of the request page** are in `RequestPlan`, the app's own words in `Wording`; both are plain values with tests. Further choices about an approval get a `TermRow` in `TermsSection`.
-- **Colours with a meaning** are in `Tone`, with values for light, dark and more contrast; a test measures them.
+- **What an agent wrote** comes only from bytes that verify. On the iPhone it stands in a speech bubble, `Speech`, and nothing else does; in the Mac app it is in the serif face and in quotation marks, `AgentTextView` or `Text.agent`. Its names are in quotation marks on both.
+- **Order and actions of the Mac's request page** are in `RequestPlan`, the app's own words in `Wording`; both are plain values with tests. Further choices about an approval get a `TermRow` in `TermsSection`.
+- **Colours with a meaning** are in `Ink` (iPhone) and `Tone` (Mac), with values for light, dark and more contrast; a test measures them. The iPhone's type, spacing and shapes are in `Phone/Look.swift`.
 - **To look at it**: `apps/scripts/gallery.sh`, which also saves pictures from the simulator and of the Mac panel.
+
+### The deck
+
+`Deck` decides what happens to the cards, `DeckView` only draws it, and the core decides what may be signed.
+
+- **A card draws a snapshot, `Card.drawn`, and an answer names exactly that**: the request, and what it shows as refused. The core signs nothing when it holds something else.
+- **The top card stays** until it is answered, put off or put away. New requests go behind it. When its request ends or changes under the thumb, the card goes back and the finger does nothing until it is lifted.
+- **`approve(isHeld:)`**: while a Face ID is remembered (`willAsk` is `false`) nothing is approved without `isHeld: true`, whatever button was on screen. Only the button that has to be held, a card held at the far end, and an action picked with VoiceOver pass it.
+- **A denial is signed when the undo is over.** The app calls `deck.appLeaves()` before `session.setForeground(false)`: open denials go out then, and the task it returns ends when they are sent.
+- **An answer that came to nothing** brings its card back, behind the top one, and the bar says so.
+- **SwiftUI**: what belongs together changes in one `withAnimation`. A change without animation right before an animated one can keep that one from ever starting.
 
 ## Mac app
 
@@ -187,7 +198,7 @@ Nothing in it is real: software keys in memory, a dialog that plays Touch ID, a 
 
 ## iPhone app
 
-`ApproverIOS/` puts the screens around a live session: `AppModel` holds it and tells it when the app is in front, `Notifications` posts what the core decides, `BackgroundTasks` asks for the next refresh, `QRScanner` reads the pairing code.
+`ApproverIOS/` puts the deck around a live session: `AppModel` holds both and tells them when the app is in front, `PhoneLock` ends a remembered Face ID with the lock, `Notifications` posts what the core decides, `BackgroundTasks` asks for the next refresh, `QRScanner` reads the pairing code.
 
 **In the simulator**, against the fake hub. The app takes only `https` addresses, so the script puts a TLS proxy before the hub; its certificate is made for the run and only the simulator trusts it.
 
@@ -199,9 +210,13 @@ apps/scripts/ios-simulator.sh                                 # in a second term
 
 Choose "Paste a link" in the app, compare the six words, type `yes` in the hub's terminal.
 
+`-pair <link>` as an option of the app pairs at once, when the hub runs with `--yes`.
+
+**Real touches**: `apps/scripts/ios-touch.sh` starts the fake hub and swipes, ticks and holds in the app, with a dialog that plays Face ID. It needs a booted simulator but no window, and is not part of `test.sh`. `APPROVER_PICTURES=<folder>` saves what the tests see.
+
 - A debug build has its keys in memory: pair again after each start. It can approve `word` requests and never `strong` ones, unless started with `-faceid YES`: then a dialog plays Face ID, for the fake hub only. `-camera YES` offers the scanner, whose camera then does not start (`DebugOptions`).
 - The simulator has no camera for the scanner and no background refresh. Links work: `xcrun simctl openurl booted cylinder-approver://pending`.
-- **Notifications**: the permission is asked for after pairing. The text names the box and whether the request is strong, more only with "Show details" on. The one action is "Open", the same as a tap. No banner while the list of requests is on screen.
+- **Notifications**: the permission is asked for after pairing. The text names the box and whether the request is strong, more only with "Show details" on. The one action is "Open", the same as a tap. No banner while the deck is on screen.
 - **Background refresh** is `<bundle id>.refresh`, asked for when the app leaves the screen and again in each refresh. On an iPhone, a debugger can start it: `_simulateLaunchForTaskWithIdentifier:`.
 - **Widget**: reloaded when a count, the nearest end or the pairing changes, and when the app leaves the screen.
 - **App icon**: `Assets.xcassets/AppIcon.appiconset`, each size as default, dark and tinted. Keep the single sizes: 1024 px is a different drawing, and its maze is unreadable on the phone.
@@ -234,6 +249,7 @@ It listens on 127.0.0.1 only. For an app that reaches it under another address, 
 | `hostile` | Signed by a box, and misleading: friendly words for an admin permission, false claims, a list row that lies, an unknown kind, and two with direction characters, which are unreadable |
 | `job-asks` | A running job asks for more: with a command, without one, and with a command written to mislead. The owner picks the scope |
 | `job-asks-old-hub` | The same on a hub that refuses a decision with a scope |
+| `in-part` | Requests that can be allowed in part, a strong and a harmless one, and one that takes only everything |
 | `new-device` | A device `kitchen tablet` joins: one second after the scene starts, or ten after the first pairing |
 | `busy-day` | 8000 activity rows in the last ten hours, 35 grants, four requests |
 
@@ -268,7 +284,7 @@ The widget and the extension read their keys through the shared keychain group. 
 
 `CylinderApproverKit/Package.swift`, every `API.swift`, `project.yml`, `project.push.yml`, `Config/` and `scripts/lib.sh` have one owner, the scaffold step of the plan.
 Ask for a change instead of editing them: other work compiles against them at the same time.
-`scripts/check-appearance.sh` keeps custom glass, bar backgrounds and code for older systems out of the sources, and lets only the request page hide the tab bar; `Config/glass-allowlist.txt` names the exceptions, none so far.
+`scripts/check-appearance.sh` keeps custom glass, bar backgrounds, a hidden tab bar and code for older systems out of the sources; `Config/glass-allowlist.txt` names the one exception.
 A new check is a new `scripts/check-<name>.sh` with a `--self-test` that proves it can fail; `test.sh` picks it up.
 
 ## Signing

@@ -1,26 +1,8 @@
+#if os(macOS)
 // Deny and approve. The system's glass buttons, because these are controls. On a dangerous request deny
 // is the main action and stands where approve is otherwise.
 import ApproverCore
-import LocalAuthentication
 import SwiftUI
-
-/// The symbol of what this device asks for before it signs.
-enum PresenceSymbol {
-    static let name: String = {
-        #if os(macOS)
-        "touchid"
-        #else
-        let context = LAContext()
-        // Shows nothing. The type is known only after this call, also when it says no.
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
-        return switch context.biometryType {
-        case .touchID: "touchid"
-        case .none: "lock.open"
-        default: "faceid"
-        }
-        #endif
-    }()
-}
 
 struct ActionBar: View {
     let actions: RequestPlan.Actions
@@ -59,12 +41,6 @@ struct ActionBar: View {
             .controlSize(.large)
         }
     }
-
-    #if os(macOS)
-    private static let smallestScale: CGFloat = 1
-    #else
-    private static let smallestScale: CGFloat = 0.75
-    #endif
 
     private var isWorking: Bool { if case .working = decision.phase { true } else { false } }
 
@@ -111,7 +87,7 @@ struct ActionBar: View {
                 }
             }
             .fontWeight(.semibold)
-            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(Self.smallestScale)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             .frame(maxWidth: .infinity)
             if isDangerous, readiness == .ready { text.foregroundStyle(Tone.danger) } else { text }
         }
@@ -119,37 +95,4 @@ struct ActionBar: View {
         .accessibilityHint(isDangerous ? "A \(danger) approval" : "")
     }
 }
-
-/// Runs its action once and is off until it is over.
-struct AsyncButton<Label: View>: View {
-    var role: ButtonRole?
-    let action: @MainActor () async -> Void
-    @ViewBuilder let label: Label
-    @State private var isRunning = false
-
-    init(role: ButtonRole? = nil, action: @escaping @MainActor () async -> Void, @ViewBuilder label: () -> Label) {
-        self.role = role
-        self.action = action
-        self.label = label()
-    }
-
-    var body: some View {
-        Button(role: role) {
-            guard !isRunning else { return }
-            isRunning = true
-            Task {
-                await action()
-                isRunning = false
-            }
-        } label: {
-            label
-        }
-        .disabled(isRunning)
-    }
-}
-
-extension AsyncButton where Label == Text {
-    init(_ title: String, role: ButtonRole? = nil, action: @escaping @MainActor () async -> Void) {
-        self.init(role: role, action: action) { Text(title) }
-    }
-}
+#endif

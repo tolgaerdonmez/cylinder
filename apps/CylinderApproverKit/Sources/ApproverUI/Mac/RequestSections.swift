@@ -1,3 +1,4 @@
+#if os(macOS)
 // The parts of an opened request, in the order `RequestPlan` gives.
 import ApprovalProtocol
 import ApproverCore
@@ -424,3 +425,4 @@ struct NoteField: View {
         }
     }
 }
+#endif

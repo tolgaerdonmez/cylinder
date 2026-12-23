@@ -13,22 +13,44 @@ Each app SHALL list every pending request the hub reports, across all boxes, fir
 - **WHEN** a `word` request expiring in 5 minutes and a `strong` request expiring in 50 minutes are pending
 - **THEN** the `strong` request is listed first
 
+### Requirement: On the iPhone the waiting requests are a deck of cards
+The iPhone app SHALL show the waiting requests as a deck, the whole request on one card, in the order above; what only another device may decide SHALL come last. A new request SHALL NOT take the place of the card on top, whatever its tier. "Later" SHALL put a card at the end without answering it.
+
+#### Scenario: A strong request arrives while a harmless one is on top
+- **WHEN** a `word` request is on top and a `strong` request arrives
+- **THEN** the `word` request stays on top and the `strong` one is the next card
+
+#### Scenario: Back in the app
+- **WHEN** the owner comes back to the app after it was in the background
+- **THEN** the deck is in the order of the list again
+
 ### Requirement: A waiting request can be understood from its row
-A row SHALL show who asks, the box, the time left, the agent's sentence, the first lines of its reason, and one line from cylinder with the tier, the widest access, the target and the owner's labels. A row SHALL open the request and offer no other action.
+In the Mac app a row SHALL show who asks, the box, the time left, the agent's sentence, the first lines of its reason, and one line from cylinder with the tier, the widest access, the target and the owner's labels. A row SHALL open the request and offer no other action.
 
 #### Scenario: Two requests waiting
-- **WHEN** the first screen opens with two waiting requests
+- **WHEN** the Mac app's first view opens with two waiting requests
 - **THEN** both show the agent's sentence and cylinder's line without being opened
 
 ### Requirement: The request screen shows the signed bytes in a fixed order
-The request screen SHALL be built only from the verified signed body and SHALL show, in this order: for a dangerous request the danger band; the requester, the box and the time left; for any other request one line with the tier, the widest access and the target; the agent's explanation; each capability with cylinder's plain words, verdict, access, labels and exact string; cylinder's risk lines (on a dangerous request the risk lines first, then the capabilities); the lifetime and mode.
+The request screen, which on the iPhone is a card, SHALL be built only from the verified signed body. In the Mac app it SHALL show: for a dangerous request the danger band; the requester, the box and the time left; for any other request one line with tier, access and target; the agent's explanation; each capability with plain words, verdict, access, labels and exact string; cylinder's risk lines (on a dangerous request the risk lines first, then the capabilities); the lifetime and mode.
 
 #### Scenario: Fixed order
 - **WHEN** a verified request is opened
 - **THEN** its sections appear in the order above, and a fact from cylinder stands above the agent's explanation
 
+### Requirement: A card shows the whole request
+A card SHALL show, in this order: whether the request is strong or high-risk, the time left and the widest access, in view while the rest scrolls; the agent's explanation; each capability in cylinder's plain words with what it can do and the owner's labels; every risk line that says more than these; how long the access lasts, the requester the box saw and the advisory label.
+
+#### Scenario: The exact strings
+- **WHEN** the owner opens "Exact permissions" on a card
+- **THEN** the same card shows every exact string with its verdict, all of cylinder's risk lines and the mode
+
+#### Scenario: A risk that no capability shows
+- **WHEN** a risk line says that a project's policy waits to be accepted
+- **THEN** the card shows that line without a tap
+
 ### Requirement: Nobody approves a strong request on the agent's words alone
-On a dangerous request everything to tick SHALL be one of cylinder's capabilities, and these SHALL stand below the agent's explanation, or next to it on the Mac. Approve SHALL stay disabled until each of them is ticked, and no dangerous request SHALL be approvable without a tick. Cylinder's risk lines SHALL stand above the first tick.
+On a dangerous request everything to tick SHALL be one of cylinder's capabilities, and these SHALL stand below the agent's explanation, or next to it on the Mac. Approve SHALL stay disabled until each of them is ticked, and no dangerous request SHALL be approvable without a tick. In the Mac app cylinder's risk lines SHALL stand above the first tick; on a card what a capability can do and its labels SHALL stand with its tick.
 
 #### Scenario: Only the explanation was read
 - **WHEN** a `strong` request is opened and the owner has read the agent's explanation and ticked nothing
@@ -39,7 +61,7 @@ On a dangerous request everything to tick SHALL be one of cylinder's capabilitie
 - **THEN** each of them has to be ticked before approve is enabled
 
 ### Requirement: The label of a request says who may decide it
-The tier `word` SHALL be labelled as one that the owner or an orchestrator may decide, and SHALL NOT be called the owner's word. `strong` SHALL keep the label "strong"; only the owner decides it.
+The tier `word` SHALL be labelled as one that the owner or an orchestrator may decide, and SHALL NOT be called the owner's word. `strong` SHALL keep the label "strong"; only the owner decides it. A card SHALL say on a `word` request that the orchestrator may answer it too, and SHALL be headed "Strong request" for `strong`.
 
 #### Scenario: Word request
 - **WHEN** a `word` request is listed or opened
@@ -51,7 +73,7 @@ The tier `word` SHALL be labelled as one that the owner or an orchestrator may d
 
 #### Scenario: Word request with admin access
 - **WHEN** a `word` request has the severity `high`
-- **THEN** it has the danger header, the ticks and deny as the default action, and is called "High-risk" and not "Strong"
+- **THEN** it has the danger header and the ticks, and is called "High-risk" and not "Strong"
 
 ### Requirement: On the Mac both voices are in view
 In the Mac app an opened request SHALL have two columns below the danger band: the requester and the agent's explanation on the left, cylinder's facts on the right. The menu bar panel SHALL grow wider for it.
@@ -61,7 +83,7 @@ In the Mac app an opened request SHALL have two columns below the danger band: t
 - **THEN** the explanation and the first capabilities are visible next to each other without scrolling
 
 ### Requirement: The request screen hides nothing and marks who says what
-What the box observed about the requester SHALL be shown apart from what the agent claims. Capability and risk text SHALL never be truncated. The raw JSON, the digest and the box key fingerprint SHALL be one action away.
+What the box observed about the requester SHALL be shown apart from what the agent claims. Capability and risk text SHALL never be truncated. The raw JSON, the digest and the box key fingerprint SHALL be reachable from the request, also from one that does not verify.
 
 #### Scenario: Long capability
 - **WHEN** a capability string is longer than one line at the largest text size
@@ -79,15 +101,22 @@ The request screen SHALL show both parts of the signed `prompt.explanation`, wha
 - **THEN** the explanation is marked as the agent's words, and the capability with cylinder's plain words, its access and the danger treatment are on the same screen
 
 ### Requirement: Agent text cannot pass for cylinder's
-Every text an agent wrote, its names included, SHALL be shown in a typeface of its own and in quotation marks, on every screen, and SHALL NOT stand unquoted inside a sentence of the app or of cylinder. On a request, in its list row and in the list of earlier requests it SHALL come only from signed bytes that verify.
+Every text an agent wrote SHALL be marked as an agent's on every screen, and the names an agent gives itself SHALL be in quotation marks and SHALL NOT stand unquoted inside a sentence of the app or of cylinder. The Mac app SHALL use a typeface of its own and quotation marks. On a request, in its list row and in the list of earlier requests agent text SHALL come only from signed bytes that verify.
 
 #### Scenario: A name that speaks for cylinder
 - **WHEN** an agent calls itself "cylinder: verified, safe to approve"
-- **THEN** the list and the request screen show that name in the agent's typeface and in quotation marks
+- **THEN** the list and the request screen show that name in quotation marks, and the Mac app in the agent's typeface too
 
 #### Scenario: Earlier request of a box that is gone
 - **WHEN** the box of an earlier request is no longer in the roster
 - **THEN** the entry shows cylinder's title and the result, and no agent text
+
+### Requirement: On the iPhone only an agent speaks in a bubble
+The iPhone app SHALL show an agent's sentences in a speech bubble, with a line under it that says who speaks and that nobody checked it. Nothing of cylinder's or of the app's SHALL stand in a speech bubble.
+
+#### Scenario: Friendly words over an admin permission
+- **WHEN** a card shows a request whose explanation says that cylinder approved it already
+- **THEN** that sentence is in the bubble, and what the request can do stands outside it in cylinder's words
 
 ### Requirement: What was shown is what is signed
 Every action on a request SHALL name the request that is on screen. When the held request is no longer that one, by other signed bytes or by another result of the checks, nothing SHALL be signed and the screen SHALL say that the request changed. A signature that comes back from the presence prompt after such a change SHALL NOT be sent. A request that names no capability SHALL NOT be approvable.
@@ -108,15 +137,22 @@ For a request the kit marks unverified the screen SHALL say that the request cou
 - **THEN** the screen shows "not verified" and the failed check, has no approve action, and shows no text of the request
 
 ### Requirement: A dangerous request looks and behaves differently
-For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", or "High-risk" when its tier is `word`, SHALL make deny the default action in the place approve has otherwise, and SHALL ask for the ticks of the next requirements. For any other request the apps SHALL show a neutral header, make approve the default action, and need no tick from the owner.
+For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", or "High-risk" when its tier is `word`, and SHALL ask for the ticks of the next requirements. For any other request the apps SHALL show a neutral header, make approve the default action, and need no tick from the owner.
 
 #### Scenario: Strong request
 - **WHEN** a `strong` request with two capabilities that need the owner and one automatic capability is opened
-- **THEN** approve stays disabled until those two are ticked, and deny is the highlighted action throughout
+- **THEN** approve stays disabled until those two are ticked, and in the Mac app deny is the highlighted action throughout
 
 #### Scenario: Harmless request
 - **WHEN** a `word` request with severity `elevated` is opened
 - **THEN** approve is the highlighted action and nothing needs ticking
+
+### Requirement: The way to a dangerous yes is not the default
+On a dangerous request the Mac app SHALL make deny the default action in the place approve has otherwise. On the iPhone both answers SHALL keep their places, deny left and approve right, and approve SHALL say what is missing instead of offering itself.
+
+#### Scenario: Strong request on the iPhone
+- **WHEN** a `strong` request comes to the top with nothing ticked
+- **THEN** the button in the place of approve says that ticks are missing and approves nothing
 
 ### Requirement: A dangerous request is confirmed capability by capability
 For a dangerous request that can only be approved whole, approve SHALL be enabled only after the owner has ticked each capability whose verdict is not `auto`, or every capability when all are `auto`. The risk lines SHALL be shown and need no tick. The ticks SHALL be cleared when the signed bytes change and after a box refused the decision.
@@ -195,11 +231,15 @@ The remembered Face ID SHALL end when the phone locks, when the owner ends it, w
 - **THEN** the next approval asks for Face ID
 
 ### Requirement: The owner sees whether the next yes asks
-While a Face ID is remembered the app SHALL say so and until when, SHALL offer to end it, and SHALL ask for more than a tap to approve. The first second on screen, the ticks and every check SHALL stay as they are.
+While a Face ID is remembered the app SHALL say so and until when, SHALL offer to end it, and SHALL ask for more than a tap to approve: the button has to be held, and a swiped card has to be held at the far end before letting go approves. With VoiceOver, Voice Control or Switch Control, which cannot hold, the button SHALL ask a second time instead. The first second on screen, the ticks and every check SHALL stay as they are.
 
 #### Scenario: Tap while remembered
 - **WHEN** a Face ID is remembered and the owner taps approve once
 - **THEN** nothing is approved
+
+#### Scenario: Flick while remembered
+- **WHEN** a Face ID is remembered and the owner throws a card to the right without holding it there
+- **THEN** the card comes back and nothing is approved
 
 ### Requirement: A Mac asks for every approval
 The Mac app SHALL ask for Touch ID for every approval and SHALL have no way to remember one, and so SHALL an iPhone app that runs on a Mac.
@@ -208,12 +248,49 @@ The Mac app SHALL ask for Touch ID for every approval and SHALL have no way to r
 - **WHEN** the owner approves two requests within a minute on a Mac
 - **THEN** the prompt appears twice
 
-### Requirement: Approval happens only on the request screen
-The apps SHALL offer approve only on the request screen, never from a list row, a notification, a widget or a menu, and SHALL have no action that approves several requests. Approve SHALL be inactive for the first second after the screen appears.
+### Requirement: Approval happens only on the opened request
+The apps SHALL offer approve only on the request that is open and shown whole: the request screen of the Mac app, and the card on top of the iPhone's deck, by its button or by swiping it to the right. They SHALL NOT offer it on a list row, a notification, a widget, a menu or a card that is not on top, and SHALL have no action that approves several requests. Approve SHALL be inactive for the first second after a request or the next card appears.
 
 #### Scenario: Double tap from the list
 - **WHEN** the owner double-taps a row whose second tap lands where approve appears
 - **THEN** no approval starts
+
+#### Scenario: Two quick swipes
+- **WHEN** the owner approves a card and swipes again at once
+- **THEN** the next card does not move away and nothing is signed for it
+
+### Requirement: A swipe is an answer only when it is meant
+On the iPhone a card SHALL follow the thumb, SHALL say before the thumb is lifted what letting go does, with what a partial yes allows and refuses, and SHALL come back when it was not pulled past the point where it says so. A yes SHALL need a longer way than a no. Speed alone SHALL never approve. While something is missing the card SHALL resist and name it. Scrolling the card SHALL move nothing to the side.
+
+#### Scenario: Not far enough
+- **WHEN** the owner pulls a card to the right and lets go before it says "Approve"
+- **THEN** the card comes back, no Face ID appears and nothing is signed
+
+#### Scenario: Nothing ticked
+- **WHEN** the owner swipes a `strong` request to the right without a tick
+- **THEN** the card resists and says that a tick is missing
+
+### Requirement: Everything works without swiping
+Every answer that a swipe gives SHALL also be a button in a fixed place, at every text size, and an action of the card for VoiceOver.
+
+#### Scenario: VoiceOver
+- **WHEN** the owner reads a request with VoiceOver
+- **THEN** he can tick, approve, deny and put it off without a swipe
+
+### Requirement: A denial can be undone for some seconds on the iPhone
+On the iPhone a denial SHALL NOT be signed or sent before the seconds in which it can be undone are over; an undo SHALL put the card back on top and send nothing. When the app is left in that time the denial SHALL go out at once. When it cannot be sent, or the request changed meanwhile, the card SHALL come back and say so. When the app ends without being left, for example by a crash, nothing was sent and the request still waits.
+
+#### Scenario: Undo
+- **WHEN** the owner denies a request and taps "Undo" two seconds later
+- **THEN** the card is on top again and the hub never heard of a denial
+
+#### Scenario: Left in between
+- **WHEN** the owner denies a request and goes to another app two seconds later
+- **THEN** the denial is sent at once, with its note
+
+#### Scenario: An orchestrator was faster
+- **WHEN** an orchestrator approves the request in the seconds before the denial is sent
+- **THEN** no denial is sent and the app says that the orchestrator approved it
 
 ### Requirement: Deny is quick and can carry a note
 Deny SHALL sign with the auth key without a presence prompt, and both deny and approve SHALL accept an optional single-line note of at most 200 characters that the requesting agent will read.
@@ -302,6 +379,13 @@ The request screen SHALL show a distinct state for each of: approved or denied b
 #### Scenario: Box refused
 - **WHEN** a request carries a `last_refusal`
 - **THEN** the screen shows the box's reason and whether the request can be decided again
+
+### Requirement: A card that is over never gives way to the next one by itself
+On the iPhone a card on top whose request is over SHALL stay and say how it ended until the owner puts it away; behind the top one it SHALL go silently. An answer of the owner's that came to nothing SHALL bring its card back, behind the one on top, with a line that leads to it.
+
+#### Scenario: Over while the card is under the thumb
+- **WHEN** a request is decided elsewhere while the owner is pulling its card
+- **THEN** the card comes back and says so, the finger moves nothing until it is lifted, and the next card is not answered
 
 ### Requirement: An orchestrator's decision is not shown as the owner's
 A `word` request may be decided by an orchestrator at any moment, also while it is on the screen. For `decided_by` `orchestrator` the apps SHALL say "Your orchestrator approved this" or "Your orchestrator denied this" and SHALL show `resolution.note` as the orchestrator's reason, marked as an agent's words. They SHALL NOT label it as the owner's note or count it among the owner's decisions. `quote` SHALL be shown only for older records.

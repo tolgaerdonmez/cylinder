@@ -5,8 +5,7 @@ import UIKit
 /// ten seconds after the lock, and only to an app that is awake: this one stays awake for as long as iOS
 /// allows, about half a minute, and after that takes it for locked.
 ///
-/// Pass it as `SessionConfiguration.lockWatch` with the screens that ask for more than a tap while no Face
-/// ID follows (`PresenceProviding.willAsk`). Until then every approval asks.
+/// While a Face ID is remembered the deck asks for more than a tap (`PresenceProviding.willAsk`).
 @MainActor
 final class PhoneLock: LockWatching {
     var onLock: () -> Void = {}

@@ -38,6 +38,10 @@ public struct PairingView<Scanner: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Metrics.gap + 4) { content }
                     .padding(Metrics.pad)
+                    #if os(iOS)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .card(lifted: 0).padding(Space.m)
+                    #endif
                     .frame(maxWidth: 520, alignment: .leading)
                     .frame(maxWidth: .infinity)
             }

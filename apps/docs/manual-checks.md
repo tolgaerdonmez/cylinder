@@ -1,20 +1,23 @@
 # Checks by hand
 
 What no test can say. Do them on the iPhone and on the Mac before a release, with the scenes `two-pending` and `hostile` of the fake hub.
-`RenderSmokeTests` already draws every state and reads the request page and the rows as VoiceOver gets them; here a person looks and listens.
+`DeckRenderTests` (iPhone) and `RenderSmokeTests` (Mac) already draw every state and read the request as VoiceOver gets it; here a person looks and listens.
 
 ## Accessibility (`approver-appearance`)
 
 | Scenario | How | Expected |
 |---|---|---|
-| Largest text size | Settings, Accessibility, Larger Text to the end; open a strong request | Rows, the band and the two buttons stand below each other. No capability or risk text is cut. Deny and approve can be reached |
-| VoiceOver order | VoiceOver on; swipe through a strong request | Danger band, who asks, what the box saw, the explanation as the agent's words, risk lines, each capability as one element with "ticked" or "not ticked", time, actions |
+| Largest text size | Settings, Accessibility, Larger Text to the end; read a strong request | No capability or risk text is cut. iPhone: the card scrolls to its last line, and the yes has a line of its own above deny and later. Mac: rows, the band and the two buttons stand below each other |
+| VoiceOver order, iPhone | VoiceOver on; swipe through a strong card | "Strong request" with the time left and what is at stake, the explanation as the agent's words, each capability as one element with "ticked" or "not ticked", what else cylinder says, how long, where, the answers. The cards behind are not read |
+| VoiceOver order, Mac | VoiceOver on; go through a strong request | Danger band, who asks, what the box saw, the explanation as the agent's words, risk lines, each capability as one element with "ticked" or "not ticked", time, actions |
+| VoiceOver, no swiping | iPhone; approve, deny and "Later" from the buttons and from the actions of the card; again while a Face ID is remembered | Each works. While it is remembered the button asks "Once more to approve" |
+| Voice Control and Switch Control | iPhone; the same with each | The same |
 | VoiceOver, a decision | Tick, approve, deny | The new state is spoken without touching the screen |
-| Reduce Motion | Switch it on; approve, and let a request arrive | Nothing slides or grows: the state changes at once |
+| Reduce Motion | Switch it on; approve, and let a request arrive | Nothing slides or grows: the state changes at once. A card still follows the finger, without leaning, and fades when it goes |
 | Reduce Transparency | Switch it on; scroll a request under the bars | Bars and buttons are opaque and readable |
 | Increase Contrast | Switch it on, light and dark | Band, chips and red text are stronger; every chip can be read |
-| Differentiate Without Colour | Colour filter greyscale | A strong request still has its symbol, the word "Strong", its place on top, its ticks, and deny on the right |
-| Danger header | Dark mode, a strong request | White on an opaque red, the same in every place it is scrolled to |
+| Differentiate Without Colour | Colour filter greyscale | A strong request still has its symbol, the word "Strong" and its ticks; in the Mac app also its place on top, and deny on the right |
+| Danger header (Mac) | Dark mode, a strong request | White on an opaque red, the same in every place it is scrolled to |
 
 ## Look
 
@@ -49,15 +52,19 @@ What the simulator cannot do. With a build of `ios-install.sh`, paired with the 
 | Pairing by QR code: first another QR code, then the one of the Mac | The camera is asked for once. "That is not a pairing code" for the first; the second leads to "Pair with this hub?" |
 | The camera refused | The scanner says so and offers Settings; pasting a link works |
 | A new request while the phone is locked for an hour or more | One notification, without what is asked for. The badge fits. The next refresh posts no second one |
-| Tap it, and swipe it to "Open" | Both open the request; nothing is approved |
+| Tap it, and swipe it to "Open", also from another page of the app | Both bring its card to the top; nothing is approved. For a request that is over, the card says how it ended |
 | Decide it on the Mac, then wait for the next refresh | The notification and the badge are gone |
-| The Face ID prompt over an opened request | The app stays connected, and approve goes through |
-| **Face ID for five minutes**, in a build that passes `PhoneLock`. Approve one request with Face ID, then another | The second shows no Face ID and goes through. The app says until when |
+| Swipe right with Face ID | The card waits at the side while Face ID looks, then goes. The app stays connected |
+| Use the deck for a day: scroll long cards, carry the phone unlocked in a hand and in a pocket | No card is answered without wanting it. If one is, note whether to the left or the right |
+| The taps in the hand: pull past the point and back, pull a card that is not ticked, approve | One at the point, one on the way back, a dull one for "not possible", one when it is done |
+| Deny, and lock the phone or leave the app within six seconds | The agent hears no at once |
+| Deny, and end the app in the app switcher within six seconds | Either the no arrived, or the request still waits. Never a yes |
+| **Face ID for five minutes**. Approve one request with Face ID, then another | The second shows no Face ID. A tap and a quick swipe do nothing; the button has to be held, the card held at the far end. The app says for how long |
 | Approve again just before and just after five minutes, counted from the Face ID | Before: no Face ID. After: Face ID, also when approvals came in between |
 | Approve, lock the phone at once with the side button, wait 15 seconds, unlock, approve | Face ID is asked for |
 | The same, but unlock within a few seconds | It may still be remembered: iOS reports the lock about ten seconds late. Unlocking needed a face or the passcode |
 | Approve, go to another app for 10 seconds, come back; the same with a minute | After 10 seconds no Face ID; after a minute Face ID |
-| End it in the app; end the app in the app switcher; pair again | The next approval asks each time |
+| End it in the app ("No Face ID", "Ask for Face ID again"); end the app in the app switcher; pair again | The next approval asks each time |
 | With a remembered Face ID, turn on airplane mode and approve; then off again, "Send again" | The same signature is sent, without Face ID |
 | Cover the camera so that Face ID fails, then cancel | Nothing is approved and nothing is remembered |
 | The same app on a Mac ("iPhone apps on Mac"), if it installs there | Every approval asks |

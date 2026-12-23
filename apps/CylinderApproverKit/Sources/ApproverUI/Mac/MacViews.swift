@@ -101,7 +101,7 @@ public struct PanelView: View {
         }
         .frame(width: isPaired && navigation.panelRequest != nil ? Self.requestWidth : Self.width, alignment: .topLeading)
         .environment(\.panelHeight, max(200, maxHeight - 120))
-        .alreadyPairedAlert(navigation)
+        .alreadyPairedAlert($navigation.showsAlreadyPaired, place: "under Boxes")
     }
 
     private func go(_ route: ApproverRoute, _ place: ApproverNavigation.Place) {
@@ -207,7 +207,7 @@ public struct WindowView: View {
             }
         }
         .frame(minWidth: 780, minHeight: 480)
-        .alreadyPairedAlert(navigation)
+        .alreadyPairedAlert($navigation.showsAlreadyPaired, place: "under Boxes")
     }
 
     private var place: Binding<ApproverNavigation.Place?> {
