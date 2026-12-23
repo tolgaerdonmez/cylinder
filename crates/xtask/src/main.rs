@@ -205,7 +205,7 @@ fn check(root: &Path, base: &str, clippy: bool) -> Result<bool, String> {
     }
     let path = steps::tool_path(root, &tools)?;
     let from = merge_base(root, base);
-    let mut all = steps(root, from.as_deref());
+    let mut all = steps(root, from.as_deref())?;
     if clippy {
         let args = [
             "clippy",
@@ -234,7 +234,7 @@ fn check(root: &Path, base: &str, clippy: bool) -> Result<bool, String> {
     Ok(good)
 }
 
-fn steps(root: &Path, from: Option<&str>) -> Vec<Step> {
+fn steps(root: &Path, from: Option<&str>) -> Result<Vec<Step>, String> {
     let mut all = vec![
         Step::new("fmt", "cargo", &["fmt", "--check"]),
         Step::new(
@@ -259,11 +259,6 @@ fn steps(root: &Path, from: Option<&str>) -> Vec<Step> {
             "gitleaks",
             &["git", "--redact", "--no-banner", "-v", "."],
         ),
-        Step::new(
-            "secrets not committed",
-            "gitleaks",
-            &["git", "--pre-commit", "--redact", "--no-banner", "-v", "."],
-        ),
         Step::new("workflows", "actionlint", &[]),
     ];
     let scripts = steps::git(root, &["ls-files", "*.sh"]).unwrap_or_default();
@@ -272,6 +267,26 @@ fn steps(root: &Path, from: Option<&str>) -> Vec<Step> {
     all.push(Step::new("scripts", "shellcheck", &shell));
     if cfg!(target_os = "macos") {
         all.push(Step::new("swift", "apps/scripts/check-swiftlint.sh", &[]));
+    }
+    let config = root.join(".gitleaks.toml").display().to_string();
+    match uncommitted(root) {
+        Ok(dir) => all.push(Step {
+            dir: Some(dir),
+            ..Step::new(
+                "secrets not committed",
+                "gitleaks",
+                &[
+                    "dir",
+                    "--config",
+                    &config,
+                    "--redact",
+                    "--no-banner",
+                    "-v",
+                    ".",
+                ],
+            )
+        }),
+        Err(e) => return Err(format!("cannot copy the uncommitted files: {e}")),
     }
     // A new advisory must not stop unrelated work, so they are read only when the lockfile
     // changes, and once a week (.github/workflows/quality-weekly.yml).
@@ -285,7 +300,29 @@ fn steps(root: &Path, from: Option<&str>) -> Vec<Step> {
             &["--log-level", "error", "check", "advisories"],
         ));
     }
-    all
+    Ok(all)
+}
+
+/// A folder with a copy of every file that is edited, staged or new, for the search for keys:
+/// gitleaks itself does not look at new files before they are committed.
+fn uncommitted(root: &Path) -> std::io::Result<PathBuf> {
+    let dir = root.join("target/uncommitted");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    std::fs::create_dir_all(&dir)?;
+    let edited = steps::git(root, &["diff", "--name-only", "-z", "HEAD"]).unwrap_or_default();
+    let new =
+        steps::git(root, &["ls-files", "-z", "--others", "--exclude-standard"]).unwrap_or_default();
+    for name in edited.split('\0').chain(new.split('\0')) {
+        let (from, to) = (root.join(name), dir.join(name));
+        // A deleted file is in the list too.
+        if from.is_file() {
+            std::fs::create_dir_all(to.parent().unwrap_or(&dir))?;
+            std::fs::copy(from, to)?;
+        }
+    }
+    Ok(dir)
 }
 
 /// Lists what this branch changes about the rules, so that nobody has to look for it.

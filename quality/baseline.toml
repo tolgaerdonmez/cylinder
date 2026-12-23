@@ -108,7 +108,6 @@
 
 [unused-public]
 "crates/cylinder-approval/src/soft.rs" = 3
-"crates/cylinder-core-macros/src/lib.rs" = 1
 "crates/cylinder-core/src/config.rs" = 1
 "crates/cylinder-core/src/event.rs" = 2
 "crates/cylinder-core/src/journal.rs" = 3

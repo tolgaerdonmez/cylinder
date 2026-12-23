@@ -102,3 +102,8 @@ reason = "it is the clock the rest is given"
 rule = "raw-write"
 path = "src/fsutil.rs"
 reason = "it holds the writers the rule asks for"
+
+[[allow]]
+rule = "unused-public"
+path = "crates/cylinder-core-macros/"
+reason = "a derive macro is called by its derive name"

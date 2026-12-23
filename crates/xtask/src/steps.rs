@@ -1,6 +1,6 @@
 //! The other programs `cargo xtask check` runs, side by side.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -10,6 +10,8 @@ pub struct Step {
     pub name: &'static str,
     pub program: &'static str,
     pub args: Vec<String>,
+    /// Where it runs, when not in the repository root.
+    pub dir: Option<PathBuf>,
 }
 
 impl Step {
@@ -18,6 +20,7 @@ impl Step {
             name,
             program,
             args: args.iter().map(|a| (*a).to_owned()).collect(),
+            dir: None,
         }
     }
 }
@@ -84,7 +87,7 @@ fn run(root: &Path, path: &str, step: &Step) -> Option<String> {
     let out = Command::new(step.program)
         .args(&step.args)
         .env("PATH", path)
-        .current_dir(root)
+        .current_dir(step.dir.as_deref().unwrap_or(root))
         .stdin(Stdio::null())
         .output();
     match out {
