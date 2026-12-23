@@ -3,9 +3,8 @@ import AppKit
 import ApproverUI
 import SwiftUI
 
-/// The app for tests on a Mac somebody works at (`-background YES`): no menu bar item, no popover, and
-/// the panel and the settings in windows that go behind all others and never take the
-/// keyboard. The session, the views and the rules are those of the app. Not in a release build.
+/// The app for tests on a Mac somebody works at (`-background YES`): no menu bar item, and the panel and the
+/// settings in windows that go behind all others and never take the keyboard. The session, the views and the rules are those of the app. Not in a release build.
 @MainActor
 final class QuietPanel: NSObject, Panel {
     private let app: MacApp

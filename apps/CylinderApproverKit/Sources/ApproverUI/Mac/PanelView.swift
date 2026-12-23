@@ -64,7 +64,7 @@ public struct PanelView: View {
         @Bindable var inbox = inbox
         Group {
             if isPaired {
-                PanelPages(inbox: inbox, openSettings: openSettings, quit: quit).modifier(Keys(inbox: inbox, close: close))
+                PanelPages(inbox: inbox, openSettings: openSettings, quit: quit).id(inbox.unseen).transition(.identity).modifier(Keys(inbox: inbox, close: close))
             } else {
                 VStack(spacing: 0) {
                     HStack {
@@ -95,7 +95,7 @@ public struct PanelView: View {
 /// page dissolves into the other. Everything hangs from the top, so nothing else moves.
 ///
 /// The pages have their last size at once and only dissolve. How tall the panel gets is told to its window, which
-/// glides there (`PanelPopover`), or taken from here by one that jumps.
+/// glides there (`HangingPanel`), or taken from here by one that jumps.
 struct PanelPages: View {
     let inbox: Inbox
     let openSettings: () -> Void
@@ -161,8 +161,8 @@ private struct SizesWindow: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onChange(of: height.map { CGSize(width: Size.panel, height: $0) }, initial: true) { _, size in
-            // Before it is on the screen, and with Reduce Motion, it has its size at once.
-            if let size { window?.go(size, inbox.isShown && inbox.change != nil) }
+            // Before he sees it, and with Reduce Motion, it has its size at once.
+            if let size { window?.go(size, inbox.change != nil) }
         }
     }
 }

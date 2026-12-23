@@ -177,8 +177,8 @@ Every screen of both apps. An app makes the session, and the Mac app one `Inbox(
 | `MacNotifications.swift`, `LoginItem.swift`, `MacSettings.swift` | Notifications, "Start at login", their rows in the settings |
 | `DebugOptions.swift`, `BackgroundMode.swift` | What a debug build does instead of touching the Mac it runs on |
 
-- **The panel is an `NSPopover`, not a `MenuBarExtra`**, so that the app decides when it closes: with a click outside, on the item, or when the screen sleeps or locks. While `isAnswering`, a click outside does not close it and a link does not change it.
-- **The panel's height is `PanelPopover`'s** (in `ApproverUI`), not SwiftUI's: the page tells how tall it is, and the lower edge glides there. To see it frame by frame: `apps/scripts/gallery.sh film <folder>`, which shows nothing on a screen.
+- **The panel is a window of our own, not a `MenuBarExtra` and not an `NSPopover`**, so that the app decides when it closes: with a click outside, on the item, or when the screen sleeps or locks. While `isAnswering`, a click outside does not close it and a link does not change it.
+- **Its window stands still, and only the card in it grows** (`HangingPanel` in `ApproverUI`; why: `design.md`, "The Mac app"). The empty part lets clicks through. Sheets hang on a second window over the card. To see the movement picture by picture: `apps/scripts/gallery.sh film <folder>`, which shows nothing on a screen.
 - **Closing the panel takes a Touch ID prompt down**, and nothing is sent.
 - A link or notification opens the panel. When the menu bar is hidden, it opens a small window with the same content.
 - Start at login is off until you turn it on. The app asks for notifications once, right after it was paired.

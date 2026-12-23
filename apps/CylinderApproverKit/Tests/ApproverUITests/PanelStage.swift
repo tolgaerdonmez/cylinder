@@ -45,15 +45,17 @@ final class PanelStage {
     let session: FixtureSession
     let inbox: Inbox
     let window: NSWindow
-    /// Under the menu bar the panel is in this one. It is not opened: AppKit would put it on the screen.
-    let popover: PanelPopover?
+    /// The same window, where it is the one under the menu bar.
+    let panel: HangingPanel?
+    /// Where the menu bar item would be, and its screen.
+    static let item = CGRect(x: 1200, y: 1000, width: 40, height: 22), screen = CGRect(x: 0, y: 0, width: 2000, height: 1000)
     private(set) var hasClosed = false
     /// The clicks of a double click are this far apart, however busy the Mac is.
     private var heldAt: Date?
     /// Shorter than on a Mac, so that the tests are. The second half of a double click comes well before.
     static let settles: TimeInterval = 0.16
 
-    init(_ requests: [RequestModel], scale: CGFloat = 1, room: CGFloat = 780, admin: FixtureDeviceAdmin? = nil, inPopover: Bool = false) {
+    init(_ requests: [RequestModel], scale: CGFloat = 1, room: CGFloat = 780, admin: FixtureDeviceAdmin? = nil, inPanel: Bool = false) {
         session = FixtureSession(.fixed, pending: requests)
         inbox = Inbox(
             session: session, admin: admin,
@@ -63,21 +65,21 @@ final class PanelStage {
         TextSize.shared.scale = scale
         inbox.opens()
         NSApplication.shared.accessibilitySetValue(true, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
-        window = QuietKeyWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
-        popover = inPopover ? PanelPopover() : nil
+        panel = inPanel ? HangingPanel(isAway: true) : nil
+        window = panel ?? QuietKeyWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
         inbox.clock = { [weak self] in self?.heldAt ?? .now }
-        window.isReleasedWhenClosed = false
-        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-        let panel = PanelView(inbox: inbox, openSettings: {}, quit: {}, close: { [weak self] in self?.hasClosed = true })
+        let view = PanelView(inbox: inbox, openSettings: {}, quit: {}, close: { [weak self] in self?.hasClosed = true })
             .environment(\.approverClock, ApproverClock { Fixtures.fixed.now })
             .environment(\.controlActiveState, .key)
-        if let popover {
-            popover.hold(panel)
-            window.contentView = popover.contentViewController?.view
+        if let panel {
+            panel.hold(view)
+            panel.show(under: Self.item, on: Self.screen)
         } else {
-            window.contentViewController = NSHostingController(rootView: panel)
+            window.isReleasedWhenClosed = false
+            window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+            window.contentViewController = NSHostingController(rootView: view)
+            window.orderFrontRegardless()
         }
-        window.orderFrontRegardless()
         precondition(!NSScreen.screens.contains { $0.frame.intersects(window.frame) }, "on a screen")
     }
 
@@ -85,7 +87,7 @@ final class PanelStage {
     func holdStill() { inbox.reduceMotion = true }
 
     func close() {
-        window.close()
+        window.orderOut(nil)
         TextSize.shared.scale = 1
     }
 

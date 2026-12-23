@@ -10,9 +10,9 @@
 # [-index <n>]` for a real session on it. The phone is the booted simulator, or the one named in
 # APPROVER_SIMULATOR; it has to be booted. <size> is a name of `simctl ui content_size`.
 #
-# `film` photographs the Mac's panel in a real popover, outside of every screen, about a hundred times a second while
-# it goes from page to page: a folder for each change, with `frames.tsv` (time, upper and lower edge). The upper edge
-# has to stay. A few single pictures have it elsewhere: the camera caught the window between two frames.
+# `film` photographs the Mac's panel outside of every screen, about a hundred times a second while it goes from page to
+# page: a folder for each change, with `frames.tsv` (time, upper and lower edge). The upper edge has to be the same in
+# every line.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

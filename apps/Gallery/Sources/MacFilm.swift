@@ -4,11 +4,9 @@ import ApproverCore
 @testable import ApproverUI
 import SwiftUI
 
-/// Films the panel in a real popover, as it hangs from the menu bar: `Gallery -film <folder>`. A picture of every
-/// moment of each change of page, and `frames.tsv` with the time and the edges of the panel.
-///
-/// Nothing of it is on a screen: AppKit moves a popover to where it can be seen, so every place it gives to that
-/// window is shifted away from all screens. It never has the keyboard.
+/// Films the panel as it hangs under the menu bar: `Gallery -film <folder>`. A picture of every moment of each change
+/// of page, and `frames.tsv` with the time and the edges of the panel. Outside of every screen, and never with the
+/// keyboard.
 @MainActor
 enum Film {
     struct Frame: Sendable {
@@ -23,28 +21,6 @@ enum Film {
             let behind = pixel(0), filled = (0..<image.height).filter { line in zip(pixel(line), behind).contains { abs(Int($0) - Int($1)) > 24 } }
             return (filled.first ?? 0, filled.last ?? 0)
         }
-    }
-
-    // MARK: Outside of every screen
-
-    nonisolated private static let away: CGFloat = -20_000
-    nonisolated(unsafe) private static var column: CGFloat?
-
-    /// Only on the class of popover windows, and only in this program.
-    private static func keepAway() -> Bool {
-        let selector = NSSelectorFromString("_setFrameCommon:display:fromServer:")
-        guard let popover: AnyClass = NSClassFromString("_NSPopoverWindow"), let method = class_getInstanceMethod(popover, selector) else { return false }
-        typealias SetFrame = @convention(c) (NSWindow, Selector, NSRect, Bool, Bool) -> Void
-        let original = unsafeBitCast(method_getImplementation(method), to: SetFrame.self)
-        let shifted: @convention(block) (NSWindow, NSRect, Bool, Bool) -> Void = { window, frame, display, fromServer in
-            var frame = frame
-            // Always the first place: a way there that AppKit worked out leads across the screens.
-            if column == nil { column = frame.origin.x + away }
-            frame.origin.x = column ?? away
-            original(window, selector, frame, display, fromServer)
-        }
-        class_replaceMethod(popover, selector, imp_implementationWithBlock(shifted), method_getTypeEncoding(method))
-        return true
     }
 
     private static func isAway(_ window: NSWindow) -> Bool { !NSScreen.screens.contains { $0.frame.intersects(window.frame) } }
@@ -87,7 +63,6 @@ enum Film {
     }
 
     static func run(into folder: String) async {
-        guard keepAway() else { return print("this macOS places popovers in another way") }
         let fixtures = Fixtures.fixed
         let session = FixtureSession(fixtures, pending: [
             fixtures.partialRequest, fixtures.jobRequest, fixtures.strongRequest, fixtures.longRequest, fixtures.wordRequest,
@@ -97,37 +72,23 @@ enum Film {
         inbox.settles = 0
         inbox.pointer = { .elsewhere }
 
-        // Where the menu bar item would be, but nothing can be seen of it or clicked in it.
-        let bar = NSWindow(
-            contentRect: NSRect(x: 1200, y: (NSScreen.main?.visibleFrame.maxY ?? 900) + 2, width: 40, height: 22),
-            styleMask: .borderless, backing: .buffered, defer: false)
-        bar.isReleasedWhenClosed = false
-        bar.alphaValue = 0
-        bar.ignoresMouseEvents = true
-        bar.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 22))
-        bar.orderBack(nil)
-        // As in `MenuBarItem`.
-        let popover = PanelPopover()
-        popover.behavior = .applicationDefined
-        popover.hold(
+        // Where a menu bar item would be, and a screen with just enough room.
+        let item = NSRect(x: 1200, y: 1400, width: 40, height: 22), screen = NSRect(x: 0, y: item.minY - 730, width: 2560, height: 752)
+        let window = HangingPanel(isAway: true)
+        window.appearance = NSAppearance(named: UserDefaults.standard.bool(forKey: "dark") ? .darkAqua : .aqua)
+        window.hold(
             PanelView(inbox: inbox, openSettings: {}, quit: {}, close: {})
                 .environment(\.approverClock, ApproverClock { fixtures.now })
                 .environment(\.controlActiveState, .key))
-        popover.appearance = NSAppearance(named: UserDefaults.standard.bool(forKey: "dark") ? .darkAqua : .aqua)
-        func open() -> NSWindow {
+        func open() {
             inbox.willOpen()
-            popover.show(relativeTo: bar.contentView!.bounds, of: bar.contentView!, preferredEdge: .minY)
-            guard let window = popover.contentViewController?.view.window, isAway(window) else {
-                popover.contentViewController?.view.window?.alphaValue = 0
-                print("the popover would have been on a screen")
-                exit(1)
-            }
-            return window
+            window.show(under: item, on: screen)
+            guard isAway(window) else { print("it would have been on a screen"); exit(1) }
+            inbox.opens()
         }
-        var window = open()
-        inbox.opens()
+        open()
         let behind = NSWindow(
-            contentRect: NSRect(x: window.frame.minX - 10, y: window.frame.maxY - 730, width: window.frame.width + 20, height: 740),
+            contentRect: NSRect(x: window.frame.minX - 23, y: window.frame.maxY - 730, width: window.frame.width + 46, height: 740),
             styleMask: .borderless, backing: .buffered, defer: false)
         behind.isReleasedWhenClosed = false
         behind.backgroundColor = NSColor(white: 0.55, alpha: 1)
@@ -155,14 +116,14 @@ enum Film {
             if !isAway(window) { print("on a screen after \(name)") ; exit(1) }
         }
         // The first moment of a panel that has another page than when it was closed.
-        func reopen(_ name: String, _ change: () -> Void) async {
-            popover.close()
+        func reopen(_ name: String, then link: () -> Void = {}, _ change: () -> Void) async {
+            window.hide()
             _ = inbox.closes()
             try? await Task.sleep(for: .seconds(0.5))
             change()
-            window = open()
-            inbox.opens()
             let camera = Camera(window, before: behind)
+            open()
+            link()
             try? await Task.sleep(for: .seconds(0.7))
             save(camera.stop(), name, folder)
         }
@@ -185,11 +146,12 @@ enum Film {
         await film("16-list-gets-longer") { session.fixturePending.requests = all }
         await reopen("18-opens-on-the-list") {}
         await reopen("19-opens-on-a-request") { inbox.open(all[0].id) }
+        inbox.openList()
+        await reopen("21-opens-for-a-link", then: { inbox.open(all[1].id) }) {}
         await reopen("20-opens-on-a-short-list") {
             inbox.openList()
             session.fixturePending.requests = Array(all.prefix(2))
         }
-        popover.close()
         exit(0)
     }
 

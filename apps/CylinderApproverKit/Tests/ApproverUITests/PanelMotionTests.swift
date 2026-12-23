@@ -13,10 +13,24 @@ import Testing
     private var three: [RequestModel] { [fixtures.partialRequest, fixtures.jobRequest, fixtures.wordRequest] }
 
     private func stage(_ requests: [RequestModel], scale: CGFloat = 1) async -> PanelStage {
-        let stage = PanelStage(requests, scale: scale, inPopover: true)
-        stage.window.setContentSize(CGSize(width: Size.panel, height: 680))
+        let stage = PanelStage(requests, scale: scale, inPanel: true)
         await stage.rest(0.4)
         return stage
+    }
+
+    /// The heights the card has on the way, seen as often as this Mac gets to it. The window stands still and the card
+    /// hangs from the same place in all of them.
+    private func heights(_ stage: PanelStage, _ change: () -> Void) async throws -> [CGFloat] {
+        let panel = try #require(stage.panel), window = panel.frame, top = panel.cardFrame.minY
+        var seen = [panel.cardFrame.height]
+        change()
+        let end = Date.now + 0.7
+        while Date.now < end {
+            try await Task.sleep(for: .milliseconds(4))
+            #expect(panel.frame == window && panel.cardFrame.minY == top)
+            if panel.cardFrame.height != seen.last { seen.append(panel.cardFrame.height) }
+        }
+        return seen
     }
 
     @Test func theLowerEdgeGoesOneWayAndArrives() {
@@ -29,69 +43,45 @@ import Testing
         }
     }
 
-    /// Not the taller one of the two that dissolve into each other, and nothing on the way.
-    @Test func theWindowIsToldOnlyTheHeightOfThePageThatComes() async throws {
+    @Test func theWindowStandsStillAndOnlyTheCardGrows() async throws {
         let stage = await stage(three)
         defer { stage.close() }
-        let popover = try #require(stage.popover)
-        var told: [CGFloat] = []
-        let watch = popover.observe(\.contentSize, options: .new) { _, change in
-            // AppKit says each of them twice.
-            if let height = change.newValue?.height, height != told.last { told.append(height) }
-        }
-        defer { watch.invalidate() }
-        let list = popover.contentSize.height, request = Size.request(in: stage.inbox.room)
-        #expect(popover.contentSize.width == Size.panel && list > 100 && list < request)
-        stage.inbox.pick(stage.inbox.cards[0])
-        await stage.rest(0.4)
-        stage.inbox.back()
-        await stage.rest(0.4)
-        #expect(told == [request, list])
-        stage.inbox.go(to: .machines)
-        await stage.rest(0.4)
-        #expect(told.count == 3 && told.last.map { $0 != list && $0 != request } == true)
-        stage.inbox.back()
-        await stage.rest(0.4)
-        #expect(told.count == 4 && told.last == list)
-        stage.session.fixturePending.requests = Array(three.prefix(1))
-        await stage.until { told.last != list }
-        #expect(told.count == 5 && told.last.map { $0 < list } == true, "a shorter list, a shorter panel")
+        let inbox = stage.inbox, request = Size.request(in: inbox.room)
+        let opened = try await heights(stage) { inbox.pick(inbox.cards[0]) }, list = opened[0]
+        #expect(list > 100 && list < request && opened.last == request && opened == opened.sorted())
+        let back = try await heights(stage) { inbox.back() }
+        #expect(back.last == list && back == back.sorted(by: >), "not first as tall as the taller of the two")
+        let machines = try await heights(stage) { inbox.go(to: .machines) }
+        #expect(machines.last != list && machines.last != request)
+        _ = try await heights(stage) { inbox.back() }
+        let shorter = try await heights(stage) { stage.session.fixturePending.requests = Array(three.prefix(1)) }
+        #expect(shorter.last! < list && shorter == shorter.sorted(by: >))
     }
 
     /// While the pages still dissolve, there are two of the same.
     @Test func backAndForthEndsWithTheRightHeight() async throws {
         let stage = await stage(three)
         defer { stage.close() }
-        let list = stage.popover?.contentSize.height, request = Size.request(in: stage.inbox.room)
+        let list = stage.panel?.cardFrame.height, request = Size.request(in: stage.inbox.room)
         for count in 1...5 {
             if count.isMultiple(of: 2) { stage.inbox.back() } else { stage.inbox.pick(stage.inbox.cards[0]) }
             await stage.rest(0.04)
         }
-        await stage.rest(0.5)
-        #expect(stage.inbox.current != nil && stage.popover?.contentSize.height == request)
+        await stage.rest(0.7)
+        #expect(stage.inbox.current != nil && stage.panel?.cardFrame.height == request)
         stage.inbox.back()
-        await stage.rest(0.5)
-        #expect(stage.popover?.contentSize.height == list)
+        await stage.rest(0.7)
+        #expect(stage.panel?.cardFrame.height == list)
     }
 
-    /// The window is not as tall as the page while it glides.
-    @Test func thePageHangsFromTheTop() async throws {
+    @Test func withReduceMotionItIsThereAtOnce() async throws {
         let stage = await stage(three)
         defer { stage.close() }
-        for isOpen in [false, true] {
-            if isOpen { stage.inbox.pick(stage.inbox.cards[0]) }
-            var depths: Set<CGFloat> = []
-            for height in [680.0, 493, 300, 251] {
-                stage.window.setContentSize(CGSize(width: Size.panel, height: height))
-                await stage.rest(0.3)
-                let title = try #require(stage.place(isOpen ? "Back to the list" : "3 waiting"))
-                depths.insert((height - title.maxY).rounded())
-            }
-            #expect(depths.count == 1 && depths.allSatisfy { $0 > 0 && $0 < Size.head }, "\(depths)")
-        }
+        stage.holdStill()
+        #expect(try await heights(stage) { stage.inbox.pick(stage.inbox.cards[0]) }.count == 2)
+        #expect(try await heights(stage) { stage.inbox.back() }.count == 2)
     }
 
-    /// The page is not the popover's own view, but in one.
     @Test func clicksAndKeysReachThePage() async throws {
         let stage = await stage(three)
         defer { stage.close() }
@@ -109,10 +99,60 @@ import Testing
         #expect(stage.hasClosed)
     }
 
+    @Test func whatFadesOutTakesNothingAndCanComeBack() async throws {
+        let stage = await stage(three)
+        defer { stage.close() }
+        let panel = try #require(stage.panel), line = try #require(stage.place("Read pull requests in acme/site"))
+        var gone = 0
+        panel.hide { gone += 1 }
+        #expect(!panel.isShown && panel.isVisible)
+        await stage.click(at: CGPoint(x: line.midX, y: line.midY))
+        #expect(stage.inbox.showsList, "nothing was opened")
+        await stage.until { !panel.isVisible }
+        #expect(gone == 1)
+        panel.show(under: PanelStage.item, on: PanelStage.screen)
+        panel.hide { gone += 1 }
+        panel.show(under: PanelStage.item, on: PanelStage.screen)
+        await stage.rest(0.5)
+        #expect(panel.isShown && panel.isVisible && panel.alphaValue == 1 && gone == 1, "opened again, it stays")
+    }
+
+    /// As with a click on a notification: it opens, and right after that a link brings another page.
+    @Test func whatNobodySawComeIsJustThere() async throws {
+        let stage = await stage(three)
+        defer { stage.close() }
+        let panel = try #require(stage.panel), inbox = stage.inbox
+        panel.hide()
+        await inbox.closes()?.value
+        await stage.until { !panel.isVisible }
+        let seen = try await heights(stage) {
+            inbox.willOpen()
+            panel.show(under: PanelStage.item, on: PanelStage.screen)
+            inbox.opens()
+            inbox.open(three[1].id)
+        }
+        #expect(inbox.current?.id == three[1].id && seen.count == 2, "no way there: \(seen)")
+        #expect(!stage.shows("3 waiting") || stage.shows("Back to the list"))
+    }
+
+    /// Under the middle of the item, and never over the edge of the screen.
+    @Test func itHangsUnderTheItem() async throws {
+        let stage = await stage(three)
+        defer { stage.close() }
+        let panel = try #require(stage.panel), screen = PanelStage.screen
+        func left(_ x: CGFloat) -> CGFloat {
+            panel.move(under: CGRect(x: x, y: 1000, width: 40, height: 22), on: screen)
+            return panel.frame.minX + 20_000
+        }
+        #expect(left(1200) == 1220 - Size.panel / 2 && panel.frame.maxY == 1000)
+        #expect(left(1950) == screen.maxX - HangingPanel.margin - Size.panel)
+        #expect(left(5) == HangingPanel.margin)
+    }
+
     @Test func largerTextMakesItWider() async throws {
         let stage = await stage(three, scale: 1.4)
         defer { stage.close() }
-        #expect(Size.panel > 440 && stage.popover?.contentSize.width == Size.panel)
+        #expect(Size.panel > 440 && stage.panel?.frame.width == Size.panel)
     }
 }
 #endif

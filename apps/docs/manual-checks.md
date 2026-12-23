@@ -24,6 +24,9 @@ What no test can say. Do them on the iPhone and on the Mac before a release, wit
 |---|---|
 | Open a request in the Mac's panel, go back, open another. Then "Earlier", "Everything that happened", "Machines", and back | Only the lower edge of the panel moves, in one movement. Its top and its arrow stand still, nothing flickers at the edges, and it is never empty. The two answers are always in the same place |
 | The same with Reduce Motion | Page and height change in one step |
+| Click just below the open panel, on something of another app | That app gets the click, and the panel closes |
+| "Show what arrived" on a request that cannot be checked, and "Forget the pairing" without a connection | The sheet is in the middle of the panel. Only the panel gets darker, not a strip below it. A click outside does not close anything |
+| Open the panel on the second screen, and at the right end of the menu bar | It hangs under the item, its arrow points to it, and it does not leave the screen |
 | Touch ID over the open panel | The panel stays, and approve goes through |
 
 ## Mac app

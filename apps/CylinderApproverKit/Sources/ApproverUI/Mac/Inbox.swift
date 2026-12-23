@@ -41,6 +41,8 @@ public final class Inbox: Answering {
     private var reach = Reach()
     /// Rises whenever something else comes into view.
     private var visit = 0
+    /// Rises when another page came that nobody has seen come: it is just there.
+    private(set) var unseen = 0
     /// Rises when he wants to see the rest of it.
     private(set) var readsOn = 0
     /// How high the panel may get on this screen.
@@ -71,6 +73,7 @@ public final class Inbox: Answering {
     @ObservationIgnored var clock: () -> Date = { .now }
     @ObservationIgnored private var changedAt = Date.distantPast
     @ObservationIgnored private var askedAt = Date.distantPast
+    @ObservationIgnored private var openedAt = Date.distantPast
     @ObservationIgnored private var meaning: Meaning?
     /// A link asked for it before the panel was on the screen.
     @ObservationIgnored private var wanted: String?
@@ -144,6 +147,7 @@ public final class Inbox: Answering {
         isShown = true
         wanted = nil
         changedAt = clock()
+        openedAt = changedAt
         update()
     }
 
@@ -222,6 +226,7 @@ public final class Inbox: Answering {
     /// Something else stands where the pointer is.
     private func came() {
         visit += 1
+        if !isSeen { unseen += 1 }
         changedAt = clock()
         meaning = nil
     }
@@ -305,7 +310,9 @@ public final class Inbox: Answering {
 
     // MARK: Answering
 
-    override var change: Animation? { reduceMotion ? nil : Motion.animation }
+    /// While it still fades in, a link may bring another page than the one that was left here.
+    private var isSeen: Bool { isShown && clock().timeIntervalSince(openedAt) > 0.25 }
+    override var change: Animation? { reduceMotion || !isSeen ? nil : Motion.animation }
     /// Who listens needs longer.
     override var undoTime: Duration { NSWorkspace.shared.isVoiceOverEnabled ? max(pace.undo, .seconds(30)) : pace.undo }
 

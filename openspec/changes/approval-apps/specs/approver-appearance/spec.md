@@ -71,6 +71,14 @@ When another page comes into the Mac's panel, or its list gets longer or shorter
 - **WHEN** an answer brings the next request
 - **THEN** the panel keeps its height, the two answers stand still, and never two words are on top of each other in one of them
 
+#### Scenario: The panel opens with another page
+- **WHEN** a link or a notification opens the panel on another page than the one it was closed with
+- **THEN** that page is there from the first moment, with the height of the panel for it
+
+#### Scenario: A click beside the panel
+- **WHEN** the owner clicks below or beside the panel, where nothing of it can be seen
+- **THEN** the click reaches what is behind it
+
 #### Scenario: Reduce Motion on the Mac
 - **WHEN** Reduce Motion is on and another page comes
 - **THEN** the page and the height of the panel change at once, in the same step
