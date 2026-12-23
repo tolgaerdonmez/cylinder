@@ -8,9 +8,12 @@
 use std::fs::File;
 use std::path::PathBuf;
 
-use cylinder_approval::sync::{DecidedBy, RefusalReport, Resolution, ResolutionState};
+use cylinder_approval::sync::{
+    DecidedBy, Held, RefusalReport, Resolution, ResolutionState, Undone,
+};
 use cylinder_approval::{
-    PublicKey, Refusal, Request, Roster, Signed, Tier, Verified, accept_roster, b64_encode, digest,
+    AcceptedCommand, Body as _, Decision, PublicKey, Refusal, Request, Roster, Signed, Tier,
+    Verified, accept_roster, b64_encode, digest,
 };
 use cylinder_core::{Cause, Tx};
 use ed25519_dalek::SigningKey;
@@ -90,27 +93,87 @@ CREATE TABLE IF NOT EXISTS approval_refusals (
 CREATE INDEX IF NOT EXISTS approval_refusals_subject ON approval_refusals (subject);
 ";
 
+/// Columns added after the tables were first made, for the answers this box holds (contract 1.14).
+/// They are nullable and added when missing. An older `cy` ignores them: for it a held request is
+/// one that waits, which is true.
+///
+/// - `held_*`: a device's decision that does not count yet, when it was taken and when it counts.
+///   They mean something only while the request is `pending`.
+/// - `undone` of a request: the last answer that was taken back, for the hub. `replaced`: the
+///   digests of held denials another one took the place of. They never count again either.
+/// - `request` of a command: the request it is about. `undone`: the digest of the decision it took
+///   back. That decision never counts again, so the row stays.
+const COLUMNS_SINCE: [(&str, &str, &str); 9] = [
+    ("approval_requests", "held_body", "BLOB"),
+    ("approval_requests", "held_sig", "TEXT"),
+    ("approval_requests", "held_key", "TEXT"),
+    ("approval_requests", "held_at", "INTEGER"),
+    ("approval_requests", "held_until", "INTEGER"),
+    ("approval_requests", "undone", "TEXT"),
+    ("approval_requests", "replaced", "TEXT"),
+    ("approval_commands", "request", "TEXT"),
+    ("approval_commands", "undone", "TEXT"),
+];
+
+/// Clears the held decision, in an `UPDATE` of `approval_requests`.
+const DROP_HELD: &str = "held_body = NULL, held_sig = NULL, held_key = NULL, held_at = NULL, \
+                         held_until = NULL";
+
 /// Creates the approval tables. An older `cy` ignores them.
 ///
 /// # Errors
 ///
 /// A database error.
 pub(super) fn create_tables(tx: &Tx<'_>) -> cylinder_core::Result<()> {
-    Ok(tx.conn().execute_batch(TABLES)?)
+    tx.conn().execute_batch(TABLES)?;
+    Ok(add_columns(tx.conn())?)
 }
 
-/// Whether this database has approval tables; a box that never held a roster has none.
+/// Adds the columns of [`COLUMNS_SINCE`] that the tables lack.
+pub(crate) fn add_columns(conn: &Connection) -> rusqlite::Result<()> {
+    for (table, name, kind) in COLUMNS_SINCE {
+        let there: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, name],
+            |r| r.get(0),
+        )?;
+        if !there {
+            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the approval tables were made by an older `cy` and lack a column. Opening the database
+/// adds them, see [`add_columns`].
+pub(crate) fn is_older(conn: &Connection) -> rusqlite::Result<bool> {
+    let made: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master
+                        WHERE type = 'table' AND name = 'approval_refusals')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(made && !is_current(conn)?)
+}
+
+/// Whether the last of [`COLUMNS_SINCE`] is there; they are added in one transaction.
+fn is_current(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('approval_commands')
+                        WHERE name = 'undone')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// Whether this database has approval tables; a box that never held a roster has none. Tables that
+/// an older `cy` made since this process opened the database count as none.
 ///
 /// # Errors
 ///
 /// A database error.
 pub fn has_tables(conn: &Connection) -> cylinder_core::Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master
-                        WHERE type = 'table' AND name = 'approval_refusals')",
-        [],
-        |r| r.get(0),
-    )?)
+    Ok(is_current(conn)?)
 }
 
 /// One process at a time checks and applies decisions or replaces the roster: what a decision was
@@ -121,6 +184,15 @@ pub fn has_tables(conn: &Connection) -> cylinder_core::Result<bool> {
 /// A filesystem error.
 pub(super) fn lock(app: &App) -> CyResult<File> {
     fsutil::lock(&app.state_dir.join(LOCK_FILE)).map_err(CyError::internal)
+}
+
+/// [`lock`], if nobody holds it, this process included.
+///
+/// # Errors
+///
+/// A filesystem error.
+pub(super) fn try_lock(app: &App) -> CyResult<Option<File>> {
+    fsutil::try_lock(&app.state_dir.join(LOCK_FILE)).map_err(CyError::internal)
 }
 
 // Meta
@@ -341,12 +413,15 @@ pub(super) fn first_version(app: &App) -> CyResult<u64> {
         .ok_or_else(|| CyError::internal("the roster version is exhausted"))
 }
 
-/// Withdraws the open requests; their grants stay pending. Returns how many there were.
+/// Withdraws the open requests; their grants stay pending. An answer that was held goes with its
+/// request. Returns how many there were.
 pub(super) fn withdraw_requests(tx: &Tx<'_>, now: i64) -> cylinder_core::Result<usize> {
     Ok(tx.conn().execute(
-        "UPDATE approval_requests SET state = 'withdrawn', decided_by = 'system', decided_at = ?1,
-                                      resolution_sent = 0
-         WHERE state = 'pending'",
+        &format!(
+            "UPDATE approval_requests SET state = 'withdrawn', decided_by = 'system',
+                                          decided_at = ?1, resolution_sent = 0, {DROP_HELD}
+             WHERE state = 'pending'"
+        ),
         [now],
     )?)
 }
@@ -484,22 +559,100 @@ pub struct Stored {
     pub created_at: i64,
     /// Whether the hub has it.
     pub sent: bool,
+    /// The decision this box holds for it.
+    pub held: Option<Holding>,
+    /// The last answer that was taken back.
+    pub undone: Option<Undone>,
+}
+
+/// A device's decision that this box took and that does not count yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holding {
+    /// The decision.
+    pub signed: Signed,
+    /// Its digest.
+    pub digest: String,
+    /// When it was taken.
+    pub at: i64,
+    /// When it counts.
+    pub until: i64,
+}
+
+impl Holding {
+    /// Whether it counts at `now`. A clock that was set back to before the decision was taken ends
+    /// the hold too: it must not keep an answer waiting.
+    #[must_use]
+    pub fn is_over(&self, now: i64) -> bool {
+        self.until <= now || now < self.at
+    }
+
+    /// What is left of the hold at `now`.
+    #[must_use]
+    pub fn left_ms(&self, now: i64) -> i64 {
+        if self.is_over(now) {
+            0
+        } else {
+            self.until - now
+        }
+    }
+
+    /// The decision's body. It was checked when it was taken; whoever applies it checks it again.
+    ///
+    /// # Errors
+    ///
+    /// The stored bytes are no decision.
+    pub fn decision(&self) -> Result<Decision, Refusal> {
+        Decision::parse(&self.signed.body_bytes()?)
+    }
+
+    /// The decision under the key it is stored with.
+    ///
+    /// # Errors
+    ///
+    /// The signature does not verify, or the bytes are no decision.
+    pub fn opened(&self) -> Result<Verified<Decision>, Refusal> {
+        self.signed.open(&PublicKey::parse(&self.signed.key)?)
+    }
 }
 
 const COLUMNS: &str = "r.id, r.grant_id, r.body, r.sig, r.state, r.decision_body, r.decision_sig, \
                        r.decision_key, r.decided_by, r.device, r.decided_at, r.note, r.created_at, \
-                       r.sent";
+                       r.sent, r.held_body, r.held_sig, r.held_key, r.held_at, r.held_until, \
+                       r.undone";
 
 fn row(r: &Row<'_>) -> rusqlite::Result<Stored> {
     let body: Option<Vec<u8>> = r.get(5)?;
     let sig: Option<String> = r.get(6)?;
     let key: Option<String> = r.get(7)?;
+    let state: String = r.get(4)?;
+    let held = match (
+        r.get::<_, Option<Vec<u8>>>(14)?,
+        r.get::<_, Option<String>>(15)?,
+        r.get::<_, Option<String>>(16)?,
+        r.get::<_, Option<i64>>(17)?,
+        r.get::<_, Option<i64>>(18)?,
+    ) {
+        // An older `cy` may have closed the request and left these.
+        (Some(body), Some(sig), Some(key), Some(at), Some(until)) if state == "pending" => {
+            Some(Holding {
+                digest: digest(&body),
+                signed: Signed {
+                    body_b64: b64_encode(&body),
+                    sig,
+                    key,
+                },
+                at,
+                until,
+            })
+        }
+        _ => None,
+    };
     Ok(Stored {
         id: r.get(0)?,
         grant_id: r.get(1)?,
         body: r.get(2)?,
         sig: r.get(3)?,
-        state: r.get(4)?,
+        state,
         decision: body.zip(sig).zip(key).map(|((body, sig), key)| Signed {
             body_b64: b64_encode(&body),
             sig,
@@ -511,6 +664,10 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Stored> {
         note: r.get(11)?,
         created_at: r.get(12)?,
         sent: r.get(13)?,
+        held,
+        undone: r
+            .get::<_, Option<String>>(19)?
+            .and_then(|text| serde_json::from_str(&text).ok()),
     })
 }
 
@@ -595,13 +752,16 @@ pub(super) fn close_request(
         .transpose()
         .map_err(super::failed)?;
     let n = tx.conn().execute(
-        "UPDATE approval_requests SET
-             state = ?2, decided_by = ?3, decision_body = ?4, decision_sig = ?5, decision_key = ?6,
-             device = (SELECT device FROM grants WHERE id = ?1),
-             note = (SELECT note FROM grants WHERE id = ?1),
-             decided_at = (SELECT COALESCE(decided_at, ended_at) FROM grants WHERE id = ?1),
-             resolution_sent = 0
-         WHERE grant_id = ?1 AND state = 'pending'",
+        &format!(
+            "UPDATE approval_requests SET
+                 state = ?2, decided_by = ?3, decision_body = ?4, decision_sig = ?5,
+                 decision_key = ?6,
+                 device = (SELECT device FROM grants WHERE id = ?1),
+                 note = (SELECT note FROM grants WHERE id = ?1),
+                 decided_at = (SELECT COALESCE(decided_at, ended_at) FROM grants WHERE id = ?1),
+                 resolution_sent = 0, {DROP_HELD}
+             WHERE grant_id = ?1 AND state = 'pending'"
+        ),
         params![
             grant_id,
             state,
@@ -614,8 +774,150 @@ pub(super) fn close_request(
     Ok(n > 0)
 }
 
-/// What the hub should hear about a stored request: how it ended, the last decision this box
-/// refused, or both. `None` while there is nothing to say.
+// Held decisions
+
+/// The open request of a grant whose answer this box holds.
+///
+/// # Errors
+///
+/// A database error.
+pub(super) fn held_for(conn: &Connection, grant_id: &str) -> cylinder_core::Result<Option<Stored>> {
+    if !has_tables(conn)? {
+        return Ok(None);
+    }
+    let found = requests(
+        conn,
+        "WHERE r.grant_id = ?1 AND r.state = 'pending' AND r.held_until IS NOT NULL",
+        &[&grant_id],
+    )?;
+    Ok(found.into_iter().find(|r| r.held.is_some()))
+}
+
+/// The requests whose held decision counts at `now`, the oldest answer first.
+///
+/// # Errors
+///
+/// A database error.
+pub(super) fn over(conn: &Connection, now: i64) -> cylinder_core::Result<Vec<Stored>> {
+    if !has_tables(conn)? {
+        return Ok(Vec::new());
+    }
+    Ok(requests(
+        conn,
+        "WHERE r.state = 'pending' AND r.held_until IS NOT NULL
+           AND (r.held_until <= ?1 OR ?1 < r.held_at)
+         ORDER BY r.held_at, r.created_at",
+        &[&now],
+    )?)
+}
+
+/// Holds `signed` for the open request `id`, in the place of the held decision with the digest
+/// `replaces`. `false` when the request was closed meanwhile.
+pub(super) fn hold(
+    tx: &Tx<'_>,
+    id: &str,
+    signed: &Signed,
+    (at, until): (i64, i64),
+    replaces: Option<&str>,
+) -> cylinder_core::Result<bool> {
+    let body = signed.body_bytes().map_err(super::failed)?;
+    let n = tx.conn().execute(
+        "UPDATE approval_requests SET held_body = ?2, held_sig = ?3, held_key = ?4, held_at = ?5,
+                                      held_until = ?6, undone = NULL, resolution_sent = 0,
+                                      replaced = NULLIF(CONCAT_WS(' ', replaced, ?7), '')
+         WHERE id = ?1 AND state = 'pending'",
+        params![id, body, signed.sig, signed.key, at, until, replaces],
+    )?;
+    Ok(n == 1)
+}
+
+/// Moves the end of a hold.
+pub(super) fn hold_until(tx: &Tx<'_>, id: &str, until: i64) -> cylinder_core::Result<()> {
+    tx.conn().execute(
+        "UPDATE approval_requests SET held_until = ?2, resolution_sent = 0
+         WHERE id = ?1 AND held_until IS NOT NULL",
+        params![id, until],
+    )?;
+    Ok(())
+}
+
+/// Drops what is held for a request, which then waits as before. `undone` says who took it back.
+pub(super) fn drop_held(
+    tx: &Tx<'_>,
+    id: &str,
+    undone: Option<&Undone>,
+) -> cylinder_core::Result<()> {
+    let undone = undone
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(super::failed)?;
+    tx.conn().execute(
+        &format!(
+            "UPDATE approval_requests SET {DROP_HELD}, undone = COALESCE(?2, undone),
+                                          resolution_sent = 0
+             WHERE id = ?1"
+        ),
+        params![id, undone],
+    )?;
+    Ok(())
+}
+
+/// Whether the decision with this digest was taken back: then it never counts again, however often
+/// somebody hands it over.
+pub(super) fn was_undone(conn: &Connection, request: &str, digest: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM approval_commands WHERE request = ?1 AND undone = ?2)",
+        [request, digest],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the decision with this digest was held and another one took its place.
+pub(super) fn was_replaced(
+    conn: &Connection,
+    request: &str,
+    digest: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM approval_requests
+                        WHERE id = ?1 AND INSTR(replaced, ?2) > 0)",
+        [request, digest],
+        |r| r.get(0),
+    )
+}
+
+/// Remembers what became of a command about a decision, so that it is applied once and the hub
+/// hears of it. `undone` is the digest it took back.
+pub(super) fn conclude(
+    tx: &Tx<'_>,
+    accepted: &AcceptedCommand,
+    (state, message): (&str, Option<&str>),
+    undone: Option<&str>,
+    now: i64,
+) -> cylinder_core::Result<()> {
+    create_tables(tx)?;
+    let command = &accepted.command;
+    tx.conn().execute(
+        "INSERT INTO approval_commands (id, body, sig, key, state, at, message, request, undone)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            command.id,
+            command.bytes(),
+            command.signed().sig,
+            command.signed().key,
+            state,
+            now,
+            message,
+            command.request,
+            undone,
+        ],
+    )?;
+    Ok(())
+}
+
+/// What the hub should hear about a stored request: how it ended, that this box holds an answer or
+/// that one was taken back, and the last decision this box refused. `None` while there is nothing
+/// to say.
 pub(super) fn resolution(conn: &Connection, row: &Stored) -> rusqlite::Result<Option<Resolution>> {
     let refusal = conn
         .query_row(
@@ -634,11 +936,32 @@ pub(super) fn resolution(conn: &Connection, row: &Stored) -> rusqlite::Result<Op
         .optional()?;
     let state: ResolutionState =
         serde_json::from_value(json!(row.state)).unwrap_or(ResolutionState::Expired);
-    if state == ResolutionState::Pending && refusal.is_none() {
+    let held = row.held.as_ref().and_then(|held| {
+        let decision = held.decision().ok()?;
+        Some(Held {
+            decision: held.digest.clone(),
+            verb: decision.decision,
+            device: decision.device,
+            at: held.at,
+            until: held.until,
+            note: decision.note,
+        })
+    });
+    // A refusal from before the answer was told already. Said again beside it, a hub from before
+    // 1.14 would take it for the refusal of this answer.
+    let refusal = refusal.filter(|r| held.as_ref().is_none_or(|held| r.at >= held.at));
+    let undone = row
+        .undone
+        .clone()
+        .filter(|_| state == ResolutionState::Pending && held.is_none());
+    if state == ResolutionState::Pending && refusal.is_none() && held.is_none() && undone.is_none()
+    {
         return Ok(None);
     }
     let at = row
         .decided_at
+        .or_else(|| held.as_ref().map(|h| h.at))
+        .or_else(|| undone.as_ref().map(|u| u.at))
         .or_else(|| refusal.as_ref().map(|r| r.at))
         .unwrap_or(row.created_at);
     Ok(Some(Resolution {
@@ -657,8 +980,8 @@ pub(super) fn resolution(conn: &Connection, row: &Stored) -> rusqlite::Result<Op
             .decision
             .clone()
             .filter(|_| row.decided_by.as_deref() == Some("owner-key")),
-        held: None,
-        undone: None,
+        held,
+        undone,
     }))
 }
 

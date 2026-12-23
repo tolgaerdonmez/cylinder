@@ -11,7 +11,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
 use cylinder::privileged::signed::{self, Action};
-use cylinder_approval::{BoxKind, Hub, Roster, RosterBox, Signed};
+use cylinder_approval::soft::P256Key;
+use cylinder_approval::{
+    BoxKind, Command, CommandKind, Decision, Device, Hub, Platform, Presence, Roster, RosterBox,
+    Signed, Signer as _, Tier, Verb,
+};
 use priv_support::{BoxSetup, PrivBox, enabled, show, uid};
 use serde_json::{Value, json};
 
@@ -941,6 +945,15 @@ fn approvals(
 }
 
 fn roster(owner: &ed25519_dalek::SigningKey, box_key: &Value, version: u64) -> Signed {
+    roster_with(owner, box_key, version, Vec::new())
+}
+
+fn roster_with(
+    owner: &ed25519_dalek::SigningKey,
+    box_key: &Value,
+    version: u64,
+    devices: Vec<Device>,
+) -> Signed {
     let roster = Roster {
         v: 1,
         version,
@@ -955,7 +968,7 @@ fn roster(owner: &ed25519_dalek::SigningKey, box_key: &Value, version: u64) -> S
             kind: BoxKind::Linux,
             enforced: true,
         }],
-        devices: Vec::new(),
+        devices,
     };
     Signed::seal(&roster, owner).unwrap().signed().clone()
 }
@@ -1233,6 +1246,137 @@ fn a_job_request_records_what_the_box_observed() {
     );
     // What the job left out is as in its own grant.
     assert_eq!(request["subject"]["mode"], "app-bot");
+}
+
+/// Nothing `cy` or `cy-priv` says tells a job that an answer exists. What it carries does what
+/// the owner said last.
+#[test]
+#[allow(clippy::too_many_lines)] // one story: held, told, taken back, brought again
+fn a_job_sees_a_held_request_as_waiting() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::app_bot();
+    let (b, owner) = approving(&env);
+    let [auth, decide] = [1, 2].map(|n| P256Key::from_bytes(&[n; 32]).unwrap());
+    let phone = cylinder_approval::device_id(&auth.public_key());
+    let device = Device {
+        id: phone.clone(),
+        name: "phone".to_owned(),
+        platform: Platform::Ios,
+        auth_key: auth.public_key(),
+        decide_key: decide.public_key(),
+        kem_key: None,
+        presence: Presence::Biometry,
+        tiers: vec![Tier::Word, Tier::Strong],
+        added_at: 1,
+    };
+    let (_, v) = approvals(&b, &owner, None);
+    let listed = roster_with(&owner, &v["data"]["key"], 2, vec![device]);
+    let (code, v) = approvals(&b, &owner, Some(listed));
+    assert_eq!(code, 0, "{v}");
+    let mine = grant(&b, "fix-1");
+    b.become_worker();
+    let lease = b.lease(&mine);
+    let (_, v) = b.call(&asking(&mine, &lease));
+    let (child, id) = (v["data"]["grant"].clone(), v["data"]["request"].clone());
+
+    let show = || b.call(&json!({ "op": "show", "grant": child, "parent": mine, "lease": lease }));
+    let through_cy = || {
+        let mut cmd = b.cy();
+        cmd.env("CYLINDER_GRANT", &mine);
+        let out = cmd
+            .args(["grant", "show", child.as_str().unwrap()])
+            .output();
+        out.unwrap().stdout
+    };
+    let out = || {
+        let wait = json!({ "request": id, "seconds": 25 });
+        let (code, v) = b.call(&json!({
+            "op": "sync-out", "parent": mine, "lease": lease, "wait": wait,
+        }));
+        assert_eq!(code, 0, "{v}");
+        v["data"]["signed"].clone()
+    };
+    let bring = |sent: &Value, decisions: Value, commands: Value| {
+        let answer = json!({
+            "acked": { "audit_seq": 0, "requests": [id], "resolutions": [], "commands": [] },
+            "roster": null, "decisions": decisions, "commands": commands, "time": 1,
+        });
+        let (code, v) = b.call(&json!({
+            "op": "sync-in", "parent": mine, "lease": lease, "sent": sent,
+            "answer": cylinder_approval::b64_encode(answer.to_string().as_bytes()),
+        }));
+        assert_eq!(code, 0, "{v}");
+        v["data"].clone()
+    };
+
+    let before = (show(), through_cy());
+    let sent = out();
+    let body = opened(&sent);
+    assert_eq!(body["wait"], json!({ "request": id, "seconds": 25 }));
+    let request: Signed = serde_json::from_value(body["requests"][0].clone()).unwrap();
+    let now = jiff::Timestamp::now().as_millisecond();
+    let approval = Signed::seal(
+        &Decision {
+            v: 1,
+            request: id.as_str().unwrap().to_owned(),
+            request_digest: cylinder_approval::digest(&request.body_bytes().unwrap()),
+            box_name: "devbox".to_owned(),
+            decision: Verb::Approve,
+            device: phone.clone(),
+            decided_at: now,
+            constraints: None,
+            note: None,
+        },
+        &decide,
+    )
+    .unwrap();
+    let decision = json!([{ "request": id, "signed": approval.signed() }]);
+    bring(&sent, decision.clone(), json!([]));
+    assert_eq!((show(), through_cy()), before, "the job cannot tell");
+    let held = b.audit();
+    assert!(held.iter().any(|r| r["action"] == "approval.held"));
+
+    // The next body names what the box holds, so that the hub answers for a take-back.
+    let sent = out();
+    let wait = &opened(&sent)["wait"];
+    assert_eq!(wait["holding"], approval.digest().as_str());
+    assert!(wait["seconds"].as_i64().unwrap() <= 7, "{wait}");
+    let undo = Signed::seal(
+        &Command {
+            v: 1,
+            id: "cm_1".to_owned(),
+            command: CommandKind::DecisionUndo,
+            box_name: "devbox".to_owned(),
+            grant: None,
+            request: Some(id.as_str().unwrap().to_owned()),
+            decision: Some(approval.digest()),
+            hold_ms: None,
+            device: phone,
+            issued_at: now,
+            expires_at: now + 86_400_000,
+        },
+        &auth,
+    )
+    .unwrap();
+    bring(&sent, decision.clone(), json!([undo.signed()]));
+    let body = opened(&out());
+    assert_eq!(body["commands"][0]["id"], "cm_1", "{body}");
+    assert_eq!(body["commands"][0]["state"], "applied");
+    let undone = &body["resolutions"][0]["undone"]["decision"];
+    assert_eq!(*undone, approval.digest().as_str());
+
+    // The job kept the old answer and brings it again without the take-back.
+    bring(&sent, decision, json!([]));
+    assert!(opened(&out())["wait"]["holding"].is_null());
+    std::thread::sleep(std::time::Duration::from_secs(7));
+    assert_eq!((show(), through_cy()), before);
+    assert!(
+        b.audit()
+            .iter()
+            .all(|r| { r["action"] != "grant.approved" || r["subject"] != child })
+    );
 }
 
 /// A pending `word` grant: two repositories.

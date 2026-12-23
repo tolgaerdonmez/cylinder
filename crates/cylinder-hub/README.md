@@ -44,13 +44,16 @@ cy-hub dev device --dir $T/device requests
 cy-hub dev device --dir $T/device approve --note "ok for today" --minutes 60
 cy-hub dev device --dir $T/device approve --scope job            # what a job asked for: `once` or `job`; `once` without it
 cy-hub dev device --dir $T/device deny --note "use the reader profile"
+cy-hub dev device --dir $T/device undo                           # takes the last answer back, while its box holds it
+cy-hub dev device --dir $T/device hold --ms 120000               # keeps a denial from counting while a note is written
 cy-hub dev device --dir $T/device grants
 cy-hub dev device --dir $T/device end devbox g_…
 cy-hub dev device --dir $T/device activity
 cy-hub dev device --dir $T/device events
 ```
 
-Terminal 1 prints each decision as its box checks and applies it.
+Terminal 1 prints each decision as its box checks, holds and applies it.
+The boxes hold a device's answer for six seconds before it counts, like real ones; `init --hold-ms 20000` gives you more time to type `undo`, and `init --hold-ms 0` makes boxes that apply an answer at once, as before contract 1.14.
 Stop the hub with `kill %1` and remove the folder.
 
 ### For an app under development
@@ -64,7 +67,10 @@ For a phone or a simulator that reaches the hub under another address, start wit
 | a request with your own words, or a short deadline | `request --what "…" --why "…" --seconds 60` |
 | a job asks for more and names a command | `request --parent g_… -- git push origin fix`, with an active grant from `status` |
 | someone was faster (`already_decided`) | `decide approved --by orchestrator`, `decide denied --by owner-key`, `decide withdrawn` |
+| `submitted` with `resolution.held`, then `approved` | `run`, and approve on the device |
+| an answer taken back, `approval.undone` in the activity | `run`, and `dev device undo` within the hold |
 | `submitted`, and a command that stays `queued` | stop `run`, decide on the device, start `run` again |
+| boxes from before 1.14, where Undo must not appear | `init --hold-ms 0` |
 | the box refuses a decision (`last_refusal`) | `run --refuse` |
 | many automatic grants in one rollup | `grant --count 200` |
 | `device_revoked` | `remove-device "dev phone"` |

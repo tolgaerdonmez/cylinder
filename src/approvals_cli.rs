@@ -406,6 +406,11 @@ fn report(total: &SyncReport) -> CyResult<Report> {
     let text = total.undelivered.iter().fold(text, |text, what| {
         format!("{text}\nthe hub did not take {what}")
     });
+    let mut json = serde_json::to_value(total).map_err(CyError::internal)?;
+    // An answer that can still be taken back is nobody's business yet.
+    for field in ["held", "over"] {
+        json.as_object_mut().map(|json| json.remove(field));
+    }
     Ok(Report::with(
         if total.reached {
             Outcome::Ok
@@ -415,7 +420,7 @@ fn report(total: &SyncReport) -> CyResult<Report> {
         } else {
             Outcome::Problems
         },
-        serde_json::to_value(total).map_err(CyError::internal)?,
+        json,
         text,
     ))
 }

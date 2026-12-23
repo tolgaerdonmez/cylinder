@@ -5,14 +5,15 @@ use std::collections::BTreeMap;
 use cylinder_approval::partial;
 use cylinder_approval::soft::ed25519_from_seed;
 use cylinder_approval::sync::{
-    Audit, AuditRecord, CommandResult, CommandState, DecidedBy, RefusalReport, Resolution,
-    ResolutionState, SyncAnswer, SyncBody, Wait,
+    Audit, AuditRecord, CommandResult, CommandState, DecidedBy, Held as HeldAnswer, RefusalReport,
+    Resolution, ResolutionState, SyncAnswer, SyncBody, Undone, Wait,
 };
 use cylinder_approval::{
-    CommandContext, Decision, DecisionContext, Explanation, JsonText, Kind, OWNER_DEVICE, Observed,
-    ObservedVia, Prompt, PublicKey, Refusal, Request, Requester, Role, Roster, Scope, Severity,
-    Signed, SignedBy, Signer, Subject, Tier, Verb, Verified, accept_roster, b64_decode,
-    check_command, check_decision, digest, validate_command,
+    AcceptedCommand, AcceptedDecision, Body as _, CommandContext, CommandKind, Decision,
+    DecisionContext, Explanation, JsonText, Kind, OWNER_DEVICE, Observed, ObservedVia, Prompt,
+    PublicKey, Refusal, Request, Requester, Role, Roster, Scope, Severity, Signed, SignedBy,
+    Signer, Subject, Tier, Verb, Verified, accept_roster, b64_decode, check_command,
+    check_decision, check_decision_command, digest, validate_command,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +37,16 @@ pub(super) struct World {
     pub(super) owner: String,
     pub(super) roster: Signed,
     pub(super) boxes: BTreeMap<String, BoxState>,
+    /// How long the boxes hold a device's decision; 0 for boxes that do not.
+    #[serde(default = "hold_default")]
+    pub(super) hold_ms: i64,
+}
+
+/// How long a box holds a decision, as `[grants] hold` by default.
+pub(super) const HOLD_MS: i64 = 6000;
+
+fn hold_default() -> i64 {
+    HOLD_MS
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -57,6 +68,12 @@ pub(super) struct Asked {
     pub(super) sent: bool,
     pub(super) resolution: Option<Resolution>,
     pub(super) resolution_sent: bool,
+    /// The decision that is held; `resolution.held` says until when.
+    #[serde(default)]
+    pub(super) answer: Option<Signed>,
+    /// Digests of decisions that were taken back.
+    #[serde(default)]
+    pub(super) taken_back: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -82,10 +99,50 @@ pub(super) fn key(seed: &str) -> DevResult<Key> {
 }
 
 impl Asked {
+    fn new(signed: Signed, grant: String) -> Self {
+        Self {
+            signed,
+            grant,
+            sent: false,
+            resolution: None,
+            resolution_sent: false,
+            answer: None,
+            taken_back: Vec::new(),
+        }
+    }
+
     pub(super) fn pending(&self) -> bool {
         self.resolution
             .as_ref()
             .is_none_or(|r| r.state == ResolutionState::Pending)
+    }
+
+    /// Until when the answer is held, if one is.
+    fn held_until(&self) -> Option<i64> {
+        let held = self.resolution.as_ref()?.held.as_ref()?;
+        self.answer.as_ref().map(|_| held.until)
+    }
+
+    /// The held decision, which was checked when it was taken.
+    fn held(&self) -> Option<Verified<Decision>> {
+        let signed = self.answer.as_ref()?;
+        signed.open(&PublicKey::parse(&signed.key).ok()?).ok()
+    }
+
+    /// Says that the request waits, and why it is worth saying.
+    fn waits(&mut self, id: &str, at: i64, held: Option<HeldAnswer>, undone: Option<Undone>) {
+        self.resolve(Resolution {
+            request: id.to_owned(),
+            state: ResolutionState::Pending,
+            decided_by: None,
+            device: None,
+            at,
+            note: None,
+            refusal: None,
+            signed: None,
+            held,
+            undone,
+        });
     }
 
     pub(super) fn resolve(&mut self, resolution: Resolution) {
@@ -329,7 +386,8 @@ impl BoxState {
     pub(super) fn sweep(&mut self, key: &PublicKey, now: i64) -> DevResult<()> {
         let mut over = Vec::new();
         for (id, asked) in &self.requests {
-            if asked.pending() && asked.open(key)?.expires_at <= now {
+            // A request with a held answer was answered in time.
+            if asked.pending() && asked.answer.is_none() && asked.open(key)?.expires_at <= now {
                 over.push((id.clone(), asked.grant.clone()));
             }
         }
@@ -372,6 +430,7 @@ impl BoxState {
             return;
         };
         let grant = asked.grant.clone();
+        asked.answer = None;
         let more = json!({ "request": id, "grant": grant, "device": device, "message": message });
         asked.resolve(Resolution {
             request: id.to_owned(),
@@ -424,6 +483,7 @@ impl BoxState {
             ResolutionState::Pending => return Err("not a way to settle a request".to_owned()),
         }
         if let Some(asked) = self.requests.get_mut(id) {
+            asked.answer = None;
             asked.resolve(Resolution {
                 request: id.to_owned(),
                 state: to,
@@ -560,6 +620,7 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
     let tier = ask.tier.as_deref().unwrap_or(scenario.tier);
     let tier: Tier = serde_json::from_value(json!(tier)).map_err(text)?;
     let version = world.roster()?.version;
+    let hold_ms = (world.hold_ms > 0).then_some(world.hold_ms);
     let state = world.state(name)?;
     let own_job;
     let job = if let Some(parent) = &ask.parent {
@@ -627,7 +688,7 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
         expires_at: at + ask.seconds * 1000,
         nonce: hex(16)?,
         roster_version: version,
-        hold_ms: None,
+        hold_ms,
     };
     let state = world.state(name)?;
     let signed = Signed::seal(&request, &*key(&state.key)?).map_err(text)?;
@@ -642,13 +703,7 @@ pub(super) fn make_request(world: &mut World, name: &str, ask: &Ask, at: i64) ->
     state.record(at, "grant.pending", &grant, &more);
     state.requests.insert(
         request.id.clone(),
-        Asked {
-            signed: signed.signed().clone(),
-            grant,
-            sent: false,
-            resolution: None,
-            resolution_sent: false,
-        },
+        Asked::new(signed.signed().clone(), grant),
     );
     Ok(request.id.clone())
 }
@@ -763,18 +818,25 @@ pub(super) fn build(
     world: &mut World,
     name: &str,
     wait: Option<(&str, u32)>,
+    lines: &mut Lines,
 ) -> DevResult<(String, SyncBody, Signed)> {
-    let roster_version = world.roster()?.version;
+    let roster = world.roster()?;
     let hub = world.hub.clone();
     let state = world.state(name)?;
     let key = key(&state.key)?;
+    settle(state, name, &roster, &key.public_key(), lines)?;
     state.sweep(&key.public_key(), now())?;
+    // The hub answers for a take-back while an answer is held, and not later than it counts.
+    let held = wait.and_then(|(id, _)| {
+        let asked = state.requests.get(id)?;
+        Some((asked.held()?.digest(), asked.held_until()? - now()))
+    });
     let body = SyncBody {
         v: 1,
         box_name: name.to_owned(),
         time: now(),
         nonce: hex(16)?,
-        roster_version,
+        roster_version: roster.version,
         requests: state
             .requests
             .values()
@@ -805,8 +867,11 @@ pub(super) fn build(
             .collect(),
         wait: wait.map(|(request, seconds)| Wait {
             request: request.to_owned(),
-            seconds,
-            holding: None,
+            seconds: held
+                .as_ref()
+                .and_then(|(_, left)| u32::try_from(left / 1000 + 1).ok())
+                .map_or(seconds, |left| left.min(seconds)),
+            holding: held.map(|(digest, _)| digest),
         }),
         scope: None,
     };
@@ -887,27 +952,30 @@ pub(super) fn take(
 
     let mut news = !state.unsent.is_empty();
     for delivery in &answer.decisions {
-        news = true;
-        lines.push(apply(state, name, &roster, &own, &delivery.signed, refuse)?);
+        if let Some(line) = apply(state, name, &roster, &own, &delivery.signed, refuse)? {
+            news = true;
+            lines.push(line);
+        }
     }
     for signed in &answer.commands {
         news = true;
-        if let Some(line) = obey(state, name, &roster, signed) {
+        if let Some(line) = obey(state, name, &roster, &own, signed) {
             lines.push(line);
         }
     }
     Ok(news)
 }
 
-/// Checks one decision as a real box does and applies it.
-pub(super) fn apply(
+/// Checks one decision as a real box does, and applies it or holds it. `None` for one that is held
+/// already.
+fn apply(
     state: &mut BoxState,
     name: &str,
     roster: &Verified<Roster>,
     own: &PublicKey,
     signed: &Signed,
     refuse: bool,
-) -> DevResult<String> {
+) -> DevResult<Option<String>> {
     let at = now();
     // Only to find the stored request; the check below reads the verified body.
     let named: Value = signed
@@ -917,23 +985,44 @@ pub(super) fn apply(
         .unwrap_or_default();
     let id = named["request"].as_str().unwrap_or_default().to_owned();
     let Some(asked) = state.requests.get_mut(&id) else {
-        return Ok(format!("{name}: a decision for an unknown request"));
+        return Ok(Some(format!("{name}: a decision for an unknown request")));
     };
+    if asked.answer.as_ref() == Some(signed) {
+        return Ok(None);
+    }
+    if asked.taken_back.contains(&body_digest(signed)) {
+        asked.resolution_sent = false;
+        return Ok(Some(format!("{name}: that answer to {id} was taken back")));
+    }
     let request = asked.open(own)?;
+    let held = asked.held();
+    let new: Option<Decision> = signed
+        .body_bytes()
+        .ok()
+        .and_then(|b| Decision::parse(&b).ok());
+    let follows = held
+        .as_ref()
+        .zip(new)
+        .is_some_and(|(held, new)| new.follows(held));
     let checked = check_decision(
         signed,
         &DecisionContext {
             box_name: name,
             roster,
             request: &request,
-            pending: asked.pending(),
-            now: at,
+            pending: asked.pending() && (held.is_none() || follows),
+            // Answered in time: the deadline does not cut a note off.
+            now: if follows {
+                at.min(request.expires_at - 1)
+            } else {
+                at
+            },
         },
     );
     let accepted = match checked {
         Err(Refusal::Decided) => {
             asked.resolution_sent = false;
-            return Ok(format!("{name}: {id} was decided before"));
+            return Ok(Some(format!("{name}: {id} was decided before")));
         }
         Ok(accepted) if !refuse => accepted,
         other => {
@@ -946,9 +1035,86 @@ pub(super) fn apply(
             };
             let device = named["device"].as_str().map(str::to_owned);
             state.refuse(&id, code, &message, device, at);
-            return Ok(format!("{name}: refused a decision for {id}: {message}"));
+            return Ok(Some(format!(
+                "{name}: refused a decision for {id}: {message}"
+            )));
         }
     };
+    let (SignedBy::Device { id: device, .. }, Some(ms)) = (&accepted.by, request.hold_ms) else {
+        return Ok(Some(count(state, name, &id, signed, &accepted, at)));
+    };
+    let decision = &accepted.decision;
+    let held = HeldAnswer {
+        decision: decision.digest(),
+        verb: decision.decision,
+        device: device.clone(),
+        at,
+        until: at + ms,
+        note: decision.note.clone(),
+    };
+    asked.answer = Some(signed.clone());
+    asked.waits(&id, at, Some(held), None);
+    let grant = asked.grant.clone();
+    let more = json!({ "request": id, "grant": grant, "device": device, "decision": signed });
+    state.record(at, "approval.held", &grant, &more);
+    let what = json!(decision.decision);
+    let what = what.as_str().unwrap_or_default();
+    Ok(Some(format!("{name}: {id}: holding `{what}` for {ms} ms")))
+}
+
+fn body_digest(signed: &Signed) -> String {
+    digest(&signed.body_bytes().unwrap_or_default())
+}
+
+/// Applies the held answers whose time is over, after checking them once more against the roster
+/// of now.
+fn settle(
+    state: &mut BoxState,
+    name: &str,
+    roster: &Verified<Roster>,
+    own: &PublicKey,
+    lines: &mut Lines,
+) -> DevResult<()> {
+    let at = now();
+    let over: Vec<(String, Signed)> = state
+        .requests
+        .iter()
+        .filter(|(_, asked)| asked.held_until().is_some_and(|until| until <= at))
+        .filter_map(|(id, asked)| Some((id.clone(), asked.answer.clone()?)))
+        .collect();
+    for (id, signed) in over {
+        let request = state.requests[&id].open(own)?;
+        let context = DecisionContext {
+            box_name: name,
+            roster,
+            request: &request,
+            pending: true,
+            now: at.min(request.expires_at - 1),
+        };
+        match check_decision(&signed, &context) {
+            Ok(accepted) => lines.push(count(state, name, &id, &signed, &accepted, at)),
+            Err(e) => {
+                state.refuse(&id, e.code().to_owned(), &e.to_string(), None, at);
+                lines.push(format!("{name}: refused a decision for {id}: {e}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Applies a decision for the request `id`.
+fn count(
+    state: &mut BoxState,
+    name: &str,
+    id: &str,
+    signed: &Signed,
+    accepted: &AcceptedDecision,
+    at: i64,
+) -> String {
+    let Some(asked) = state.requests.get_mut(id) else {
+        return String::new();
+    };
+    asked.answer = None;
     let decision = &accepted.decision;
     let (by, device) = match &accepted.by {
         SignedBy::Device { id, .. } => (DecidedBy::Device, Some(id.clone())),
@@ -957,7 +1123,7 @@ pub(super) fn apply(
     let grant = asked.grant.clone();
     let approved = decision.decision == Verb::Approve;
     asked.resolve(Resolution {
-        request: id.clone(),
+        request: id.to_owned(),
         state: if approved {
             ResolutionState::Approved
         } else {
@@ -1002,7 +1168,7 @@ pub(super) fn apply(
         .as_ref()
         .map(|n| format!("; owner says: {n}"))
         .unwrap_or_default();
-    Ok(format!("{name}: {id} {what} by {who}{note}"))
+    format!("{name}: {id} {what} by {who}{note}")
 }
 
 /// Checks and applies one command. `None` when it was handled before.
@@ -1010,6 +1176,7 @@ pub(super) fn obey(
     state: &mut BoxState,
     name: &str,
     roster: &Verified<Roster>,
+    own: &PublicKey,
     signed: &Signed,
 ) -> Option<String> {
     let at = now();
@@ -1022,6 +1189,9 @@ pub(super) fn obey(
     let id = named["id"].as_str()?.to_owned();
     let (result, message) =
         match check_command(signed, &context, |id| state.commands.contains_key(id)) {
+            Ok(accepted) if accepted.command.command.is_about_a_decision() => {
+                about_a_decision(state, roster, own, &accepted, at)
+            }
             Ok(accepted) => {
                 let more = json!({ "decided_by": "device", "device": accepted.device, "command": id,
                                "reason": "ended from a device" });
@@ -1053,8 +1223,59 @@ pub(super) fn obey(
             sent: false,
         },
     );
-    let grant = named["grant"].as_str().unwrap_or_default();
+    let text = |key: &str| named[key].as_str().unwrap_or_default();
     let result = json!(result);
     let result = result.as_str().unwrap_or_default();
-    Some(format!("{name}: end {grant}: {result}"))
+    let what = match text("command") {
+        "grant.end" => format!("end {}", text("grant")),
+        other => format!("{other} for {}", text("request")),
+    };
+    Some(format!("{name}: {what}: {result}"))
+}
+
+/// Takes a held answer back, or holds it longer.
+fn about_a_decision(
+    state: &mut BoxState,
+    roster: &Verified<Roster>,
+    own: &PublicKey,
+    accepted: &AcceptedCommand,
+    at: i64,
+) -> (CommandState, Option<String>) {
+    let refused = |why: String| (CommandState::Refused, Some(why));
+    let command = &accepted.command;
+    let (id, digest) = command.about_decision().unwrap_or_default();
+    let Some(asked) = state.requests.get_mut(id) else {
+        return refused("no such request".to_owned());
+    };
+    let held = asked.held();
+    let checked = asked.open(own).and_then(|request| {
+        check_decision_command(accepted, roster, &request, held.as_ref()).map_err(text)
+    });
+    if let Err(why) = checked {
+        return refused(why);
+    }
+    if !asked.pending() {
+        return (CommandState::Expired, None);
+    }
+    let Some(mut kept) = asked.resolution.as_ref().and_then(|r| r.held.clone()) else {
+        return refused("this box holds no such answer".to_owned());
+    };
+    if command.command == CommandKind::DecisionHold {
+        kept.until = kept.until.max(kept.at + command.hold_ms.unwrap_or(0));
+        asked.waits(id, at, Some(kept), None);
+        return (CommandState::Applied, None);
+    }
+    asked.answer = None;
+    asked.taken_back.push(digest.to_owned());
+    let device = accepted.device.clone();
+    let undone = Undone {
+        decision: digest.to_owned(),
+        device: device.clone(),
+        at,
+    };
+    asked.waits(id, at, None, Some(undone));
+    let grant = asked.grant.clone();
+    let more = json!({ "request": id, "grant": grant, "device": device, "decided_by": "device" });
+    state.record(at, "approval.undone", &grant, &more);
+    (CommandState::Applied, None)
 }

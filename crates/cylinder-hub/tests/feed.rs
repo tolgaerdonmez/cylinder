@@ -249,3 +249,42 @@ async fn old_activity_is_dropped() {
     let feed = world.get("/v1/activity?box=devbox").await;
     assert_eq!(items(&feed).len(), 0);
 }
+
+#[tokio::test]
+async fn a_take_back_is_notable_and_names_the_device() {
+    let world = World::new().await;
+    let request = world.asked_holding("devbox", "strong").await;
+    let mut log = Log::default();
+    let (at, phone) = (world.now(), world.phone.id());
+    let grant = request.subject.grant.as_str();
+    let data = json!({ "request": request.id, "grant": grant, "device": phone });
+    let mut undone = data.clone();
+    undone["decided_by"] = json!("device");
+    let records = vec![
+        log.add(at, "approval.held", grant, &data),
+        log.add(at, "approval.undone", grant, &undone),
+    ];
+    world.sync("devbox", |b| b.audit.records = records).await;
+    let feed = world.get("/v1/activity?box=devbox").await;
+    let [undone, rollup] = items(&feed).as_slice() else {
+        panic!("{feed}");
+    };
+    assert_eq!(undone["level"], "notable");
+    assert_eq!(undone["action"], "approval.undone");
+    assert_eq!(
+        undone["title"],
+        "github-worker on acme/lib: answer taken back"
+    );
+    assert_eq!(undone["detail"], "by phone");
+    assert_eq!(undone["decided_by"], "device");
+    assert_eq!(undone["request"], request.id.as_str());
+    assert_eq!(rollup["type"], "rollup");
+    assert!(!feed.to_string().contains("grant.approved"));
+    let all = world.get("/v1/activity?level=routine&box=devbox").await;
+    let held = &items(&all)[1];
+    assert_eq!(
+        (&held["action"], &held["level"]),
+        (&json!("approval.held"), &json!("routine"))
+    );
+    assert_eq!(held["title"], "github-worker on acme/lib: answer held");
+}

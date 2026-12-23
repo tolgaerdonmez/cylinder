@@ -31,6 +31,9 @@ use crate::support::{Env, Setup};
 /// Now, for boxes on a test clock.
 pub const T: i64 = 1_797_175_000_000;
 
+/// How long a box holds a device's answer.
+pub const HOLD: i64 = 6000;
+
 pub const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n";
 
 /// The owner key in memory, behind a fixed presence answer.
@@ -183,6 +186,41 @@ impl Phone {
         Signed::seal(&body, &self.auth).unwrap().signed().clone()
     }
 
+    /// A command about the decision `held` of this or another device.
+    pub fn about(
+        &self,
+        id: &str,
+        command: CommandKind,
+        request: &Verified<Request>,
+        held: &Signed,
+        now: i64,
+    ) -> Signed {
+        let body = Command {
+            v: 1,
+            id: id.to_owned(),
+            command,
+            box_name: request.box_name.clone(),
+            grant: None,
+            request: Some(request.id.clone()),
+            decision: Some(cylinder_approval::digest(&held.body_bytes().unwrap())),
+            hold_ms: (command == CommandKind::DecisionHold).then_some(120_000),
+            device: self.id(),
+            issued_at: now,
+            expires_at: now + 86_400_000,
+        };
+        Signed::seal(&body, &self.auth).unwrap().signed().clone()
+    }
+
+    /// Takes the decision `held` back.
+    pub fn undo(&self, id: &str, request: &Verified<Request>, held: &Signed, now: i64) -> Signed {
+        self.about(id, CommandKind::DecisionUndo, request, held, now)
+    }
+
+    /// Keeps the denial `held` for two minutes.
+    pub fn hold(&self, id: &str, request: &Verified<Request>, held: &Signed, now: i64) -> Signed {
+        self.about(id, CommandKind::DecisionHold, request, held, now)
+    }
+
     pub fn claim(&self, link: &str, name: &str, platform: Platform, presence: Presence) -> Claim {
         let offer = Offer::parse(link).unwrap();
         let device = NewDevice {
@@ -217,6 +255,10 @@ pub struct State {
     pub rejected: Option<RejectReason>,
     /// Makes the claim when the box polls.
     pub on_poll: Option<Box<dyn FnMut() -> Option<Claim> + Send>>,
+    /// A call that waits lets the time pass on this clock.
+    pub passes: Option<Arc<ManualClock>>,
+    /// A call that waits gets these commands a second later instead.
+    pub at_wait: Vec<Signed>,
 }
 
 /// The hub in memory.
@@ -325,6 +367,18 @@ impl MemoryHub {
             resolutions: body.resolutions.iter().map(|r| r.request.clone()).collect(),
             commands: body.commands.iter().map(|c| c.id.clone()).collect(),
         });
+        if let Some(wait) = &body.wait
+            && let Some(clock) = s.passes.clone()
+        {
+            let seconds = if s.at_wait.is_empty() {
+                i64::from(wait.seconds)
+            } else {
+                s.commands = std::mem::take(&mut s.at_wait);
+                1
+            };
+            clock.advance(seconds * 1000);
+            s.now += seconds * 1000;
+        }
         let newer = (roster.version > body.roster_version).then(|| roster.signed().clone());
         let answer = SyncAnswer {
             acked,
@@ -358,8 +412,13 @@ pub struct World {
 
 impl World {
     pub fn plain() -> Self {
+        Self::plain_with("")
+    }
+
+    /// With more in `cylinder.toml`.
+    pub fn plain_with(config: &str) -> Self {
         let env = Env::with(&Setup {
-            extra_config: DEPLOYER.to_owned(),
+            extra_config: format!("{DEPLOYER}{config}"),
             ..Setup::default()
         });
         let clock = Arc::new(ManualClock::at(T));
@@ -383,7 +442,12 @@ impl World {
     }
 
     pub fn new() -> Self {
-        let world = Self::plain();
+        Self::with("")
+    }
+
+    /// With more in `cylinder.toml`.
+    pub fn with(config: &str) -> Self {
+        let world = Self::plain_with(config);
         world.init();
         let both = [Tier::Word, Tier::Strong];
         let phone = world.phone.entry("phone", Presence::Biometry, &both);
@@ -480,10 +544,33 @@ impl World {
         grant::get(&self.app.journal().unwrap(), id).unwrap()
     }
 
+    /// One sync that does not stay until an answer it took counts: the test moves the clock.
     pub async fn sync(&self) -> cylinder::approval::SyncReport {
-        cylinder::approval::sync::sync_with(&self.app, &self.hub, None)
+        cylinder::approval::sync::exchange(&self.app, &self.hub, None)
             .await
             .unwrap()
+    }
+
+    /// Hands `signed` over and syncs.
+    pub async fn answer(
+        &self,
+        request: &Verified<Request>,
+        signed: &Signed,
+    ) -> cylinder::approval::SyncReport {
+        self.hub.deliver(&request.id, signed);
+        self.sync().await
+    }
+
+    /// Hands commands over beside what the hub hands out already, and syncs.
+    pub async fn command(&self, commands: &[Signed]) -> cylinder::approval::SyncReport {
+        self.hub.with(|s| s.commands = commands.to_vec());
+        self.sync().await
+    }
+
+    /// Lets the time pass in which an answer can be taken back, and syncs.
+    pub async fn settle(&self) -> cylinder::approval::SyncReport {
+        self.advance(HOLD);
+        self.sync().await
     }
 
     /// The audit records with this action.

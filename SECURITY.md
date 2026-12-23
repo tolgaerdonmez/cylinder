@@ -156,6 +156,15 @@ Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices ap
 
 **On a box with `cy-priv` a device approves only what it showed you.** The box signs the request with a key only the `cylinder` user can read, the device signs the digest of those bytes, and the box compares.
 
+**What taking an answer back is worth.** A box holds a device's answer for six seconds before it counts, and `Undo` in that time leaves the request as it was.
+
+- The time is the box's own. No app, hub or agent can shorten it, and nothing is handed out before it ends. Nobody else can decide while an answer is held.
+- "Taken back" is shown only when the box said so. An answer that was taken back never counts again, however often somebody sends it.
+- **An Undo is carried, not guaranteed.** When the hub is away or drops it, the answer counts after its time, and the app says that it was too late. End the grant then.
+- On a box with `cy-priv` a waiting job carries the hub's answers about its own requests. It could leave your Undo out and so keep an approval you gave. It cannot approve anything itself, and it cannot make the app say that the answer was taken back.
+- Undo needs no Face ID, because it gives no access. Someone with your unlocked phone can undo a denial within its six seconds; the request then waits again, and for `word` your orchestrator may approve it. A `strong` request still needs you.
+- On a Mac this is advisory like the approval itself: agents there run as your user.
+
 **The six words are the one check everything rests on.**
 
 - An agent on your Mac can start `cy device pair` so that a prompt appears, or race your own pairing with its own keys. None of the words the prompts offer then match your device. If you confirm them anyway, the agent can end up with an approver for every box on the roster.
@@ -168,7 +177,7 @@ Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices ap
 
 **`presence` is what a device said when it was paired.** The box cannot check that an approval really needed Face ID, Touch ID or a passcode, nor how long ago it was; you vouch for the device by confirming it.
 
-**A stolen, unlocked phone** can read everything, deny requests and end grants. It cannot approve without your face, finger or passcode, as declared when it was paired, except in the minutes after your last Face ID (next paragraph). Remove it with `cy device remove`; a box refuses it as soon as it has the new roster.
+**A stolen, unlocked phone** can read everything, deny requests, take an answer back in its six seconds and end grants. It cannot approve without your face, finger or passcode, as declared when it was paired, except in the minutes after your last Face ID (next paragraph). Remove it with `cy device remove`; a box refuses it as soon as it has the new roster.
 
 **One Face ID can count for five minutes on an iPhone.** After you approve with Face ID, the app may approve further requests without asking again.
 

@@ -12,7 +12,7 @@ async fn dev_box_and_dev_device_loop() {
     let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
     let boxes = DevBox::new(&dir.path().join("box"));
     let names = ["mac:macos".to_owned(), "devbox".to_owned()];
-    boxes.init(&hub.url(), None, &names).await.unwrap();
+    boxes.init(&hub.url(), None, &names, 1000).await.unwrap();
 
     let offer = boxes.offer(60).await.unwrap();
     let (mut device, offer, words) = DevDevice::claim(
@@ -43,8 +43,12 @@ async fn dev_box_and_dev_device_loop() {
     );
     let (state, lines) = state.unwrap();
     assert_eq!(state, "approved");
-    assert!(lines[0].contains("ok for today"), "{lines:?}");
-    assert_eq!(decided.unwrap().body["state"], "approved");
+    assert!(lines[0].contains("holding"), "{lines:?}");
+    assert!(lines[1].contains("ok for today"), "{lines:?}");
+    // The hub answered when the box had it, not when it counted.
+    let decided = decided.unwrap().body;
+    assert_eq!(decided["state"], "submitted");
+    assert!(decided["resolution"]["held"]["left_ms"].is_i64());
 
     let request = device.request(&id).await.unwrap();
     // A decision is about a request; the id of its grant is a mix-up.
@@ -96,7 +100,7 @@ async fn dev_device_decides_with_a_scope() {
     let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
     let boxes = DevBox::new(&dir.path().join("box"));
     let names = ["devbox".to_owned()];
-    boxes.init(&hub.url(), None, &names).await.unwrap();
+    boxes.init(&hub.url(), None, &names, 0).await.unwrap();
     let offer = boxes.offer(60).await.unwrap();
     let home = dir.path().join("device");
     let (mut device, offer, _) = DevDevice::claim(
@@ -192,7 +196,7 @@ async fn dev_device_approves_in_part() {
     let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
     let boxes = DevBox::new(&dir.path().join("box"));
     let names = ["devbox".to_owned()];
-    boxes.init(&hub.url(), None, &names).await.unwrap();
+    boxes.init(&hub.url(), None, &names, 0).await.unwrap();
     let offer = boxes.offer(60).await.unwrap();
     let (mut device, offer, _) = DevDevice::claim(
         &dir.path().join("device"),
@@ -266,4 +270,115 @@ async fn dev_device_approves_in_part() {
         .unwrap();
     let answer = device.post_decision(&id, &signed).await.unwrap();
     assert!(answer.status >= 400, "{}", answer.body);
+}
+
+/// A box called `devbox` that holds answers for `hold_ms`, and a paired device.
+async fn paired(dir: &std::path::Path, hub: &str, hold_ms: i64) -> (DevBox, DevDevice) {
+    let boxes = DevBox::new(&dir.join("box"));
+    let names = ["devbox".to_owned()];
+    boxes.init(hub, None, &names, hold_ms).await.unwrap();
+    let offer = boxes.offer(60).await.unwrap();
+    let (mut device, offer, _) = DevDevice::claim(
+        &dir.join("device"),
+        &offer.link(),
+        "phone",
+        Platform::Ios,
+        Presence::Biometry,
+    )
+    .await
+    .unwrap();
+    let claim = boxes.claimed(&offer).await.unwrap().unwrap();
+    boxes.confirm(&claim).await.unwrap();
+    device.confirmed(&offer).await.unwrap();
+    (boxes, device)
+}
+
+/// Syncs the box a moment after `call` was made, as `dev box run` does.
+async fn synced<T>(boxes: &DevBox, call: impl Future<Output = T>) -> T {
+    let (out, ()) = tokio::join!(call, async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        boxes.sync_all(false).await.unwrap();
+    });
+    out
+}
+
+#[tokio::test]
+async fn an_answer_is_held_and_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
+    let (boxes, device) = paired(dir.path(), &hub.url(), 2000).await;
+    let refused = DevBox::new(&dir.path().join("x"))
+        .init(&hub.url(), None, &["x".to_owned()], 500)
+        .await;
+    assert!(refused.unwrap_err().contains("--hold-ms"));
+    let ask = Ask {
+        scenario: "parser-fix".to_owned(),
+        seconds: 600,
+        ..Ask::default()
+    };
+    let id = boxes.request(&ask).await.unwrap();
+    let path = format!("/v1/requests/{id}");
+    assert_eq!(device.request(&id).await.unwrap().hold_ms, Some(2000));
+    assert!(device.about(&id, None).await.is_err(), "nothing to undo");
+
+    let answer = synced(&boxes, device.decide(&id, Verb::Approve, None)).await;
+    let answer = answer.unwrap().body;
+    assert!(answer["resolution"]["held"]["left_ms"].as_i64().unwrap() <= 2000);
+    let longer = device.about(&id, Some(60_000)).await.unwrap();
+    assert_eq!(longer.status, 400, "an approval is not held longer");
+    assert!(boxes.decide(None, "denied", "orchestrator").await.is_err());
+    let undone = synced(&boxes, device.about(&id, None)).await.unwrap();
+    assert_eq!(undone.body["state"], "applied", "{}", undone.body);
+    let row = device.get(&path).await.unwrap();
+    assert_eq!(row["state"], "pending");
+    assert!(row["resolution"].is_null());
+    tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+    boxes.sync_all(false).await.unwrap();
+    assert_eq!(device.get(&path).await.unwrap()["state"], "pending");
+    let feed = device.get("/v1/activity").await.unwrap().to_string();
+    assert!(feed.contains("answer taken back"), "{feed}");
+    assert!(!feed.contains("box.audit_gap"));
+
+    // A denial can be held longer, and a note follows it.
+    synced(&boxes, device.decide(&id, Verb::Deny, None))
+        .await
+        .unwrap();
+    let longer = synced(&boxes, device.about(&id, Some(60_000)))
+        .await
+        .unwrap();
+    assert_eq!(longer.body["state"], "applied", "{}", longer.body);
+    let left = device.get(&path).await.unwrap()["resolution"]["held"]["left_ms"].clone();
+    assert!(left.as_i64().unwrap() > 30_000, "{left}");
+    let noted = device.decide(&id, Verb::Deny, Some("use the reader"));
+    let noted = synced(&boxes, noted).await.unwrap().body;
+    assert!(noted["resolution"]["held"]["left_ms"].as_i64().unwrap() <= 2000);
+    let (state, _) = boxes.wait(&id).await.unwrap();
+    assert_eq!(state, "denied");
+    let row = device.get(&path).await.unwrap();
+    assert_eq!(row["state"], "denied");
+    assert_eq!(row["resolution"]["note"], "use the reader");
+    let late = device.about(&id, None).await.unwrap();
+    assert_eq!(late.status, 409);
+    assert_eq!(late.body["error"]["code"], "not_held");
+}
+
+#[tokio::test]
+async fn an_older_box_has_no_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
+    let (boxes, device) = paired(dir.path(), &hub.url(), 0).await;
+    let ask = Ask {
+        scenario: "issues".to_owned(),
+        seconds: 600,
+        ..Ask::default()
+    };
+    let id = boxes.request(&ask).await.unwrap();
+    assert!(device.request(&id).await.unwrap().hold_ms.is_none());
+    let answer = device.decide(&id, Verb::Approve, None).await.unwrap();
+    assert_eq!(answer.body["state"], "submitted");
+    let refused = device.about(&id, None).await.unwrap();
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    boxes.sync_all(false).await.unwrap();
+    let row = device.get(&format!("/v1/requests/{id}")).await.unwrap();
+    assert_eq!(row["state"], "approved");
 }

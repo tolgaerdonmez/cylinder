@@ -79,7 +79,7 @@ fn check(object: &str, file: &Value, case: &Value) -> Result<(), Refusal> {
             let held = signed(context("decision"));
             let key = PublicKey::parse(&held.key).unwrap();
             let held: Verified<Decision> = held.open(&key).unwrap();
-            check_decision_command(&accepted, &roster, &request, &held)
+            check_decision_command(&accepted, &roster, &request, Some(&held))
         }
         "box_pairing" => {
             let path_id = text(context("pairing"));

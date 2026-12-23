@@ -108,6 +108,7 @@ Two rows more in the table:
 |---|---|
 | accepted, the box holds it | `200`, `state` `submitted` with `resolution.held`; `approved` or `denied` follows as a `request` event when the hold ended |
 | a second denial of the same device over its held denial | `200`, as the row above; the hold starts anew |
+| a second denial that came too late | `409 already_decided`: the first one counted, without the note. Behind a box that has not answered within the 3 seconds, `200` with `submitted`, and then `denied` with the first `note` |
 
 The hub waits up to 3 seconds for the box to take the decision, not for the end of the hold. Any other decision for a `submitted` request gets `409 already_decided`, as before. A decision that was taken back and is posted again gets the request as it stands, and is not taken again.
 
@@ -150,7 +151,7 @@ One line more: **No Undo from another device or from a terminal in the apps and 
 
 ## Appendix: the box side
 
-- A sync body's `wait` may carry `holding`, the digest of the decision the box holds for that request. The hub then answers the call as soon as another decision or a command for the request waits, or the request is closed.
+- A sync body's `wait` may carry `holding`, the digest of the decision the box holds for that request. The hub then answers the call as soon as another decision or a command for the request waits, or the request is closed. A body without `scope` is also answered as soon as anything else waits for the box that it does not hold yet, because the run that waits is the one that would fetch it: answers given in a row are each held at once.
 - A resolution may carry `held`: `{ "decision": "sha256:…", "verb": "approve", "device": "dv_…", "at": 1797175400000, "until": 1797175406000, "note": null }`, with `state: "pending"`. The times are the box's clock, like `time` of the same body. After a take-back it carries `undone`: `{ "decision": "sha256:…", "device": "dv_…", "at": 1797175403000 }`. Both fields are left out when they do not apply. A hub older than 1.14 ignores a `pending` resolution without a refusal, so it ignores these.
 - `commands` in the answer may hold `decision.undo` and `decision.hold`. An answer to a body with `scope: "requests"` holds those for the requests the body names, and still no `grant.end`. Such a body carries their results in `commands`.
 - A box takes an answer in the order roster, decisions, commands about decisions, other commands. So a decision and its take-back in one answer leave the request waiting.
