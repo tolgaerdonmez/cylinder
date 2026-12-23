@@ -64,6 +64,20 @@ import Testing
         #expect(dropped?.lines.last == "Your answer came later and did not count.")
     }
 
+    /// Before it counts nobody says "Approved" or "Denied" without that, and "taken back" only the box says.
+    @Test func whatDoesNotCountYet() {
+        for (receipt, title) in [(fixtures.approvedReceipt, "Approved, not final yet"), (fixtures.deniedReceipt, "Denied, not final yet")] {
+            #expect(Wording.outcome(.held(receipt), box: "devbox", now: now)?.title == title)
+            for phase in [DecisionPhase.held(receipt), .waitingForBox(receipt, boxLastSeen: now)] {
+                #expect(Wording.takingBack(phase, box: "devbox", now: now)?.title == "Taking back, waiting for devbox")
+            }
+            #expect(Wording.takingBack(.decidedHere(receipt), box: "devbox", now: now) == Wording.outcome(.decidedHere(receipt), box: "devbox", now: now))
+        }
+        #expect(Wording.takingBack(.open, box: "devbox", now: now) == nil)
+        let late = DecisionReceipt(decision: .deny, at: now, digest: "", grant: nil, noteIsLost: true)
+        #expect(Wording.outcome(.decidedHere(late), box: "devbox", now: now)?.lines.last == "Your note came too late. The agent did not get it.")
+    }
+
     @Test func aNameInACommandIsOneWord() {
         #expect(Wording.shellWord("phone") == "phone")
         #expect(Wording.shellWord("old phone") == "'old phone'")

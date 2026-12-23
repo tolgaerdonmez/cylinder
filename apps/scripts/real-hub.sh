@@ -2,8 +2,8 @@
 # Runs ApproverCore against the real `cy` and `cy-hub`: pairs through `cy device pair --json`,
 # approves, denies, ends a grant and removes the device. When this cy knows scopes, a running job also
 # asks for more, for one run and until it ends, and once behind a hub without scopes. Not part of
-# test.sh or CI, because it needs the two programs. An orchestrator decides too, and a request is
-# approved in part, when this cy lets them.
+# test.sh or CI, because it needs the two programs. An orchestrator decides too, a request is approved
+# in part, and answers are held and taken back, when this cy lets them.
 #
 #   apps/scripts/real-hub.sh                 build them from this checkout (cargo build)
 #   apps/scripts/real-hub.sh --bin <folder>  use the `cy` and `cy-hub` in this folder
@@ -110,8 +110,16 @@ owner = "ada"
 acme = 1001
 
 [profiles.deployer]
-capabilities = ["deploy:web#run"]
+capabilities = ["k8s:web#deploy"]
 TOML
+# Long enough to take an answer back on a busy Mac, short enough to wait for its end.
+HOLD=0
+if "$BIN/cy-hub" dev device --help 2>/dev/null | grep -q undo; then
+  HOLD=1
+  printf '\n[grants]\nhold = "3s"\n' >>"$T/config/cylinder.toml"
+else
+  say "with this cy an answer counts at once: that part is left out"
+fi
 
 # The `cy` that the app and the hub start: this box and nothing of the caller's environment. The
 # owner's passphrase goes in where a person would answer the prompt.
@@ -180,6 +188,7 @@ if "$T/cy" approve --help | grep -q -- --reason; then ORCHESTRATOR=1; else say "
 
 say "ApproverCore against the real hub"
 APPROVER_REAL_HUB="$T" APPROVER_REAL_SCOPES="$SCOPES" APPROVER_REAL_PARTIAL="$PARTIAL" APPROVER_REAL_ORCHESTRATOR="$ORCHESTRATOR" \
+  APPROVER_REAL_HOLD="$HOLD" \
   swift test --package-path "$PACKAGE" --filter RealHubTests || {
   cat "$T/hub.log" >&2
   die "the run failed"

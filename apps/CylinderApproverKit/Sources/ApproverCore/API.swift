@@ -322,9 +322,11 @@ public struct DecisionReceipt: Hashable, Sendable {
     public let allowed: [RequestedCapability]
     /// What an approval left out. Empty when it allows everything, and for a denial.
     public let refused: [RequestedCapability]
+    /// The denial counted before the note that was sent after it reached the box, so the agent has no note.
+    public let noteIsLost: Bool
     public init(
         decision: DecisionVerdict, at: Date, digest: String, grant: GrantRef?, scope: GrantScope? = nil,
-        allowed: [RequestedCapability] = [], refused: [RequestedCapability] = []
+        allowed: [RequestedCapability] = [], refused: [RequestedCapability] = [], noteIsLost: Bool = false
     ) {
         self.decision = decision
         self.at = at
@@ -333,6 +335,7 @@ public struct DecisionReceipt: Hashable, Sendable {
         self.scope = scope
         self.allowed = allowed
         self.refused = refused
+        self.noteIsLost = noteIsLost
     }
 }
 

@@ -259,6 +259,28 @@ import Testing
         }
     }
 
+    /// The box was away when he sent it, and says a while later that the first no had counted.
+    @Test func theNoteWasLostLongAfterTheBar() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        let decision = decision(session, fixtures.wordRequest)
+        decision.box = .isAway
+        await swipe(deck, -200)
+        let outcome = try #require(deck.outcome)
+        #expect(deck.startNote(outcome))
+        outcome.card.note = "ask for less"
+        deck.endNote(outcome)
+        await until("it is sent") { !outcome.isHeld }
+        decision.undoEnds = .now
+        await until("the bar goes") { deck.outcomes.isEmpty }
+        decision.phase = .decidedHere(
+            DecisionReceipt(decision: .deny, at: fixtures.now, digest: fixtures.deniedReceipt.digest, grant: nil, noteIsLost: true))
+        await until("he hears of it") { text(deck) == "Denied. The note came too late." }
+        deck.outcome?.until = .now
+        await until("the bar goes again") { deck.outcomes.isEmpty }
+        deck.update()
+        #expect(deck.outcomes.isEmpty, "once is enough")
+    }
+
     /// Closed without a word: the no stands, and the box need not wait two minutes.
     @Test func noNoteAfterAll() async throws {
         let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))

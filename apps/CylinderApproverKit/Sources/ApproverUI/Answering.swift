@@ -220,8 +220,14 @@ public class Answering {
                 startRing(outcome, until: ends)
                 rest(outcome)
             }
-        case .decidedHere:
-            if card.isTakingBack { tookBack(card, .tooLate) } else if let outcome, outcome.stage == .undo { timeIsOver(outcome) }
+        case .decidedHere(let receipt):
+            if card.isTakingBack {
+                tookBack(card, .tooLate)
+            } else if receipt.noteIsLost, !card.knowsOfItsNote {
+                noteIsLost(card)
+            } else if let outcome, outcome.stage == .undo {
+                timeIsOver(outcome)
+            }
             isOver(card)
         default:
             card.isTakingBack = false
@@ -271,6 +277,15 @@ public class Answering {
         let known = outcomes.first { $0.card === card }
         let outcome = known ?? Outcome(card.receipt?.decision ?? .deny, card, .sent, lasting: pace.told)
         (outcome.stage, outcome.end, outcome.until) = (.sent, end, .now + pace.told / .seconds(1))
+        if known == nil { add(outcome) } else { rest(outcome) }
+    }
+
+    /// The box was away when he sent it, and the denial before it counted. The bar may have gone meanwhile.
+    private func noteIsLost(_ card: Card) {
+        card.knowsOfItsNote = true
+        let known = outcomes.first { $0.card === card }
+        let outcome = known ?? Outcome(.deny, card, .sent, lasting: pace.told)
+        (outcome.stage, outcome.note, outcome.until) = (.sent, .tooLate, .now + pace.told / .seconds(1))
         if known == nil { add(outcome) } else { rest(outcome) }
     }
 
@@ -407,7 +422,7 @@ public class Answering {
     /// From the waiting ones to the answered ones, with what can still be done about it.
     func settle(_ card: Card, _ verdict: DecisionVerdict) {
         card.said = nil
-        card.isAnswered = true
+        (card.isAnswered, card.knowsOfItsNote) = (true, false)
         card.before = (card.request?.lastRefusal, card.note)
         cards.removeAll { $0 === card }
         answered.append(card)
@@ -502,6 +517,7 @@ public class Answering {
     private func noteEnded(_ outcome: Outcome, _ note: String?, _ answer: SecondDenial) {
         guard outcome.stage != .takingBack else { return }
         let card = outcome.card, ends = card.decision?.undoEnds
+        card.knowsOfItsNote = answer == .tooLate
         if answer == .taken {
             outcome.note = note == nil ? nil : .arrived
             guard let ends else { return timeIsOver(outcome) }

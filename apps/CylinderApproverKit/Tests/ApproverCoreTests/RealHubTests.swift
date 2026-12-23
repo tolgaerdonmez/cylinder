@@ -17,6 +17,9 @@ private let knowsParts = ProcessInfo.processInfo.environment["APPROVER_REAL_PART
 /// Whether an orchestrator approves `word` in its own name there.
 private let knowsOrchestrators = ProcessInfo.processInfo.environment["APPROVER_REAL_ORCHESTRATOR"] == "1"
 
+/// Whether a box holds an answer there before it counts (contract 1.14). The script lets it hold for three seconds.
+private let holdsAnswers = ProcessInfo.processInfo.environment["APPROVER_REAL_HOLD"] == "1"
+
 /// The whole way with the real `cy` and `cy-hub`. Only the keys and the owner's answers are made up.
 @MainActor
 @Suite(.serialized, .enabled(if: realBox != nil, "run apps/scripts/real-hub.sh"))
@@ -196,6 +199,83 @@ struct RealHubTests {
         }
         await admin.removeDevice(named: "word mac")
         #expect(admin.phase == .removed(name: "word mac"))
+    }
+
+    // MARK: An answer that does not count yet
+
+    private func opened(_ job: String, _ session: Session) async throws -> (Asked, DecisionFlow) {
+        let asked = try await ask(job)
+        let flow = try #require(session.decision(for: asked.request) as? DecisionFlow)
+        flow.setOnScreen(true)
+        await until("it is loaded and the first second is over") { flow.isSettled && flow.phase == .open }
+        #expect(flow.request?.undoTime == .seconds(3))
+        return (asked, flow)
+    }
+
+    /// He approves and leaves. Nothing of the app is needed after that.
+    @Test(.enabled(if: holdsAnswers, "with this cy an answer counts at once")) func anApprovalCountsWithoutTheApp() async throws {
+        let box = try #require(realBox)
+        let (session, admin) = try await pair("gone mac", KeyStores.inMemory { (_) async throws(KeyError) in }, box)
+        let (asked, flow) = try await opened("gone-1", session)
+        try await flow.tickAndApprove()
+        guard case .held = flow.phase else { return #expect(Bool(false), "\(flow.phase)") }
+        flow.setOnScreen(false)
+        session.setForeground(false)
+        #expect(try await field("state", of: asked.grant) == "pending", "it does not count yet")
+        for _ in 0..<60 {
+            if try await field("state", of: asked.grant) != "pending" { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        let state = try await field("state", of: asked.grant)
+        #expect(state == "approved" || state == "active", "\(state ?? "")")
+        _ = try await cy("grant", "end", asked.grant)
+        await admin.removeDevice(named: "gone mac")
+        #expect(admin.phase == .removed(name: "gone mac"))
+    }
+
+    @Test(.enabled(if: holdsAnswers, "with this cy an answer counts at once")) func takenBackAndDecidedAnew() async throws {
+        let box = try #require(realBox)
+        let prompts = Prompts()
+        let store = KeyStores.inMemory { (prompt) async throws(KeyError) in try await prompts.show(prompt) }
+        let (session, admin) = try await pair("undo mac", store, box)
+        let (asked, flow) = try await opened("undo-1", session)
+        prompts.forget()
+        for verdict in [DecisionVerdict.approve, .deny] {
+            await until("the first second is over") { flow.isSettled }
+            if verdict == .approve { try await flow.tickAndApprove() } else { await flow.deny(try #require(flow.request), note: nil) }
+            guard case .held = flow.phase else { return #expect(Bool(false), "\(flow.phase)") }
+            await flow.takeBack()
+            await until("it waits again", within: .seconds(30)) { flow.phase == .open }
+            #expect(flow.takingBack == nil && prompts.reasons.count == 1)
+            // Longer than the box would have held it.
+            try await Task.sleep(for: .seconds(4))
+            #expect(try await field("state", of: asked.grant) == "pending", "the answer never counts")
+        }
+
+        // A no, held while he writes, and then with its note.
+        await flow.deny(try #require(flow.request), note: nil)
+        await flow.hold(for: .seconds(120))
+        try await Task.sleep(for: .seconds(4))
+        #expect(try await field("state", of: asked.grant) == "pending", "it waits for the note")
+        #expect(await flow.denyAgain(note: "use the reader profile") == .taken)
+        await until("it counts", within: .seconds(60)) { if case .decidedHere = flow.phase { true } else { false } }
+        #expect(try await field("state", of: asked.grant) == "denied")
+        let waited = String(decoding: try await cy("grant", "wait", asked.grant, "--timeout", "5s"), as: UTF8.self)
+        #expect(waited.contains("use the reader profile"), "\(waited)")
+
+        // Too late: the box counted it, and says so.
+        let (second, other) = try await opened("undo-2", session)
+        try await other.tickAndApprove()
+        for _ in 0..<60 {
+            if try await field("state", of: second.grant) != "pending" { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        await other.takeBack()
+        await until("it is final", within: .seconds(60)) { if case .decidedHere = other.phase { true } else { false } }
+        #expect(other.takingBack == .tooLate || other.takingBack == nil)
+        _ = try await cy("grant", "end", second.grant)
+        await admin.removeDevice(named: "undo mac")
+        #expect(admin.phase == .removed(name: "undo mac"))
     }
 
     // MARK: A part of a request
