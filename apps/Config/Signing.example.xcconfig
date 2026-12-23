@@ -19,5 +19,6 @@ APPROVER_DEVICE_ID =
 // release mode on the Mac: the name given to `xcrun notarytool store-credentials`.
 APPROVER_NOTARY_PROFILE =
 
-// YES builds the notification service extension and the push entitlement. Needs a paid team.
+// YES builds the notification service extension and the push entitlement. Needs a paid team, the push
+// capability on the App ID, and a hub with a key for push: docs/signing.md, "Push".
 APPROVER_PUSH = NO

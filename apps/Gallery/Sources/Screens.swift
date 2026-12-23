@@ -22,7 +22,7 @@ struct Shot {
         "requests", "quiet", "normal", "strong", "strong-ready", "strong-one-missing", "long", "forged", "unknown-kind",
         "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
         "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "grant-long", "activity", "machines",
-        "settings", "offline", "removed", "new-device", "pairing", "paste", "offered", "words", "pairing-failed", "locked",
+        "settings", "settings-push", "settings-off", "offline", "removed", "new-device", "pairing", "paste", "offered", "words", "pairing-failed", "locked",
         "empty", "phone-cut-off", "earlier", "automatic", "in-part", "in-part-one", "in-part-read", "remembered", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
     ]
 
@@ -111,6 +111,10 @@ struct Shot {
             session = two
             grant = Content.grantWithLongNames.id
         case "activity", "machines", "settings", "earlier", "automatic": session = two
+        case "settings-push", "settings-off":
+            two.fixturePush.reach = .on
+            two.fixtureNotifications.isAllowed = name == "settings-push"
+            session = two
         case "offline": session = FixtureSession.offline(.hubMachineSilent, fixtures)
         case "removed": session = FixtureSession.offline(.deviceRevoked, fixtures)
         case "new-device":
@@ -142,7 +146,7 @@ struct Shot {
         case "earlier": pages = [.earlier]
         case "activity": pages = [.activity]
         case "machines": pages = [.machines]
-        case "settings": pages = [.settings]
+        case "settings", "settings-push", "settings-off": pages = [.settings]
         default: break
         }
     }

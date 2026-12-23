@@ -26,9 +26,11 @@ xcrun simctl ui "$SIMULATOR" content_size large
 
 T=$(mktemp -d)
 HUB=
+PUSHER=
 cleanup() {
   xcrun simctl ui "$SIMULATOR" content_size "$TEXT" || true
-  exec 9>&- || true
+  exec 8>&- 9>&- || true
+  [ -z "$PUSHER" ] || kill "$PUSHER" 2>/dev/null || true
   [ -z "$HUB" ] || { pkill -P "$HUB" 2>/dev/null || true; kill "$HUB" 2>/dev/null || true; }
   rm -rf "${T:?}"
 }
@@ -37,11 +39,12 @@ trap cleanup EXIT
 run() {
   xcodebuild "$1" -quiet -jobs 4 -project "$PROJECT" -scheme ApproverIOS -configuration Debug \
     -destination "platform=iOS Simulator,id=$SIMULATOR" -derivedDataPath "$DATA" \
-    ARCHS="$(uname -m)" APPROVER_SIGN_MODE=adhoc CODE_SIGN_IDENTITY=- "${@:2}" >"$LOG" 2>&1
+    ARCHS="$(uname -m)" APPROVER_SIGN_MODE=adhoc CODE_SIGN_IDENTITY=- APPROVER_PUSH=YES "${@:2}" >"$LOG" 2>&1
 }
 
 if [ -z "${APPROVER_TOUCH_BUILT:-}" ]; then
-  "$APPS/scripts/gen.sh"
+  # With the notification extension. The fake hub offers no push, so the app asks Apple for nothing.
+  APPROVER_PUSH=YES "$APPS/scripts/gen.sh"
   say "build the app and its touch tests"
   run build-for-testing || {
     grep -E 'error:' "$LOG" >&2 || tail -40 "$LOG" >&2
@@ -61,11 +64,19 @@ for _ in $(seq 600); do
   sleep 0.1
 done
 
+# A test cannot push by itself: each line here is the id of a request to push about.
+mkfifo "$T/push"
+while read -r id; do
+  APPROVER_SIMULATOR=$SIMULATOR "$APPS/scripts/ios-simulator.sh" push "$id" >/dev/null || true
+done <"$T/push" &
+PUSHER=$!
+exec 8>"$T/push"
+
 only=()
 for test in "$@"; do only+=("-only-testing:ApproverIOSTouch/TouchTests/$test"); done
 say "touch"
 # TEST_RUNNER_ is how xcodebuild hands a variable to the tests.
-TEST_RUNNER_HUB_IN=$T/in TEST_RUNNER_HUB_OUT=$T/out TEST_RUNNER_PICTURES=$PICTURES \
+TEST_RUNNER_HUB_IN=$T/in TEST_RUNNER_HUB_OUT=$T/out TEST_RUNNER_PUSH_IN=$T/push TEST_RUNNER_PICTURES=$PICTURES \
   run test-without-building ${only[@]+"${only[@]}"} || {
   grep -E "error:|failed" "$LOG" | sort -u | head -40 >&2
   die "touch tests failed; full log: $LOG"

@@ -1265,6 +1265,12 @@ public struct NotificationChanges: Hashable, Sendable {
 /// The app's side: `UNUserNotificationCenter`.
 public protocol NotificationDelivery: Sendable {
     func deliver(_ changes: NotificationChanges) async
+    /// Whether the owner lets this app post any. `nil`: not known, or the app says so itself.
+    func isAllowed() async -> Bool?
+}
+
+extension NotificationDelivery {
+    public func isAllowed() async -> Bool? { nil }
 }
 
 @MainActor
@@ -1272,8 +1278,10 @@ public protocol NotificationsProviding: AnyObject, Observable {
     /// Off: a notification has the tier and the box, nothing else. On: also cylinder's title of
     /// the request. Never the agent's words.
     var showsDetails: Bool { get set }
-    /// Say in the settings that notifications can arrive late: this device has no push.
-    var canArriveLate: Bool { get }
+    /// `false`: the owner turned them off for this app, so nothing reaches him outside of it. `nil`: not known.
+    var isAllowed: Bool? { get }
+    /// Looks again. Call it when the settings come up, and when the app is back from the system's.
+    func refreshPermission() async
 }
 
 /// The iPhone's background refresh (`BGAppRefreshTask`). The app registers the task; in it, it asks
@@ -1297,14 +1305,37 @@ public struct PushConfiguration: Hashable, Sendable {
     }
 }
 
+/// How this device hears of a request while its app is closed. Say in the settings which one it is.
+public enum PushReach: Hashable, Sendable {
+    /// A Mac, whose app follows the hub for as long as it runs.
+    case notNeeded
+    /// The hub did not say yet.
+    case unknown
+    /// The hub has this device's token and sends to it.
+    case on
+    /// Only the background refresh, which can be late.
+    case off(PushGap)
+}
+
+/// What push lacks.
+public enum PushGap: Hashable, Sendable {
+    /// This app was built without it.
+    case build
+    /// The hub has no key for this app, or Apple does not take the key or this registration.
+    case hub
+    /// iOS gave the app no token.
+    case system
+}
+
 @MainActor
 public protocol PushProviding: AnyObject, Observable {
-    /// The build has the entitlement and the hub offers push. Only then ask the system for a token.
-    var isOffered: Bool { get }
-    /// The hub took this device's token.
-    var isRegistered: Bool { get }
-    /// The token from the system. Sent to the hub when `isOffered`, and again when it changes.
+    var reach: PushReach { get }
+    /// The build has the entitlement, the hub offers push and there is no token yet. Only then ask the
+    /// system for one, each time this turns true, and answer with `setToken` or `tokenFailed`.
+    var needsToken: Bool { get }
+    /// Also when the system gives another one later.
     func setToken(_ token: Data) async
+    func tokenFailed()
 }
 
 /// The `cy` part of a push. It carries no content and proves nothing.
@@ -1322,6 +1353,19 @@ public struct PushMessage: Hashable, Sendable {
         requestID = id
         state = (cy["state"] as? String).map(RequestState.init(rawValue:))
     }
+
+    /// What a tap opens, also when the extension could not change the push.
+    public var link: URL? { URL(string: "cylinder-approver://request/\(requestID)") }
+}
+
+/// What a push shows once its request was fetched and checked.
+public struct PushArrival: Hashable, Sendable {
+    public let title: String
+    public let body: String
+    /// What waits for this device. `nil`: the hub did not say, so the badge stays.
+    public let badge: Int?
+    /// No sound and no banner: the owner was told already, or the request ended before he was.
+    public let isQuiet: Bool
 }
 
 /// For the notification service extension.
@@ -1330,7 +1374,7 @@ public enum PushText {
     /// fetched or did not verify.
     public static func rewrite(
         _ message: PushMessage, _ configuration: SessionConfiguration
-    ) async -> OwnerNotification? {
+    ) async -> PushArrival? {
         await PushTextImplementation.rewrite(message, configuration)
     }
 }

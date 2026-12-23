@@ -366,15 +366,17 @@ public final class FixtureRoster: RosterProviding {
 @Observable
 public final class FixtureNotifications: NotificationsProviding {
     public var showsDetails = false
-    public var canArriveLate = true
+    public var isAllowed: Bool? = true
+    public func refreshPermission() async {}
 }
 
 @MainActor
 @Observable
 public final class FixturePush: PushProviding {
-    public var isOffered = false
-    public var isRegistered = false
+    public var reach = PushReach.off(.hub)
+    public var needsToken = false
     public func setToken(_ token: Data) async {}
+    public func tokenFailed() {}
 }
 
 @MainActor

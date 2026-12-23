@@ -14,6 +14,7 @@
 - [x] 2.3 Connect the iPhone target: token, silent push, tap, permission in the settings; verify `apps/scripts/test.sh apps` builds it with the extension
 - [x] 2.4 Check a built app for the parts of push and for the environment in its signature; verify `check-bundle.sh --self-test` passes
 - [x] 2.5 Run `real-hub.sh` with push on; verify `aClosedAppHearsOfARequest` passes
+- [x] 2.6 Keep the card of a tapped push on top when the app comes to the front; verify `whatWasOpenedOnTheWayBackStaysOnTop` and, in a simulator, `apps/scripts/ios-touch.sh testAPushOpensItsCard` pass
 
 ## 3. Contract and docs
 

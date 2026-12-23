@@ -286,6 +286,48 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
 
+    // MARK: Push
+
+    /// As the hub sends it, and without Apple. The extension has no keys in a simulator, so the text of the push
+    /// stays, and the tap still finds the request. A simulator takes no silent push.
+    func testAPushOpensItsCard() throws {
+        try start("quiet")
+        isEmpty()
+        let hub = try Hub()
+        _ = try hub.request("docs-typo")
+        waits(1)
+        let id = try hub.request("read-pulls")
+        waits(2)
+        isOnTop("Change code in acme/docs")
+        XCUIDevice.shared.press(.home)
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let banner = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'A request is waiting'")).firstMatch
+        /// A finger that is there before the banner has come to rest opens nothing.
+        func tapBanner(_ why: String) {
+            XCTAssert(banner.waitForExistence(timeout: 15), why)
+            Thread.sleep(forTimeInterval: 1)
+            picture("push")
+            banner.tap()
+        }
+        try hub.push(id)
+        tapBanner("a banner with the text of the push")
+        isOnTop("Read pull requests in acme/site")
+        waits(2)
+
+        // On the deck the same push says nothing new.
+        try hub.push(id)
+        XCTAssertFalse(banner.waitForExistence(timeout: 4), "no banner over the deck")
+
+        // On another page it does.
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'access now'")).firstMatch.tap()
+        XCTAssert(app.navigationBars["Access now"].waitForExistence(timeout: 5))
+        try hub.push(id)
+        tapBanner("a banner over another page")
+        isOnTop("Read pull requests in acme/site")
+    }
+
     // MARK: Pages
 
     func testEndingAccessTakesTwoTaps() throws {
@@ -355,6 +397,13 @@ private struct Hub {
         }
         XCTFail("the fake hub did not answer '\(command)'")
         return ""
+    }
+
+    /// The hub's push about a request.
+    func push(_ id: String) throws {
+        let pipe = try XCTUnwrap(ProcessInfo.processInfo.environment["PUSH_IN"].flatMap(FileHandle.init(forWritingAtPath:)))
+        try pipe.write(contentsOf: Data("\(id)\n".utf8))
+        try pipe.close()
     }
 
     /// A new request arrives. Its id.

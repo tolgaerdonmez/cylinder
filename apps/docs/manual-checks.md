@@ -78,3 +78,33 @@ What the simulator cannot do. With a build of `ios-install.sh`, paired with the 
 | Cover the camera so that Face ID fails, then cancel | Nothing is approved and nothing is remembered |
 | The same app on a Mac ("iPhone apps on Mac"), if it installs there | Every approval asks |
 | Widget on the Home Screen and the Lock Screen | Count, nearest end and "as of" are right after leaving the app, and it asks the hub itself about every 30 minutes |
+
+## Push
+
+Only a real iPhone, Apple and the owner's hub show these. Set push up first: [signing.md](signing.md#push). `cy approvals status` has to say `push is on`.
+
+To make a request on the Mac, use the throwaway profile of the guide, "Try it":
+
+```sh
+cy grant push-1 --profile try-strong --what "Try push" --why "First run"
+```
+
+| Check | Expected |
+|---|---|
+| Open the app, then its settings | "A new request reaches this iPhone within seconds". If it says "late", the sentence names what is missing |
+| Lock the phone, wait a minute, make a request. Note the seconds | One notification with a sound: "A strong request is waiting", "On <box>". No title, no agent's words. The badge counts it |
+| The same after ending the app in the app switcher, and after a night | The same. This is what push is for |
+| The same with a `word` request | "A request is waiting", "On <box>" |
+| "Show details" on in the app's settings, then another request | Also cylinder's title. Never the agent's words |
+| Tap it on the lock screen, with the app closed and with it open on another page | The card of that request is on top. Nothing is approved |
+| Tailscale off on the phone, then a request | "cylinder", "A request is waiting": the text of the push itself. A tap opens the app, which says that Tailscale is off |
+| Restart the phone and do not unlock it; make a request | The same generic text, because the keys are locked |
+| With the app in the background, not ended: make a request, then `cy grant end <grant>` on the Mac | The notification and the badge go within seconds. iOS may hold this back when it happened often in the last hour; they are then gone after opening the app |
+| The same with the app ended in the app switcher | The notification stays. A tap says how the request ended |
+| Airplane mode on, make a request, end it on the Mac, airplane mode off | Nothing, or "A request is over" without a sound |
+| Make a request while the deck is on screen, and while another page of the app is | On the deck no banner, only the card. Elsewhere one banner, not two |
+| Turn notifications off for the app in the iPhone's settings, go back to the app's settings | It says that they are off, and "Turn them on…" leads there |
+| Three requests in a row | Three notifications, grouped |
+| The Mac's network off for a minute, a request, network on again | The notification comes when the Mac is back, within about half a minute |
+| The hub's log after all of this | No device token, no request id, no title |
+| Remove the phone on the Mac (`cy device remove`), make a request | No notification |

@@ -43,9 +43,27 @@ apps/scripts/ios-install.sh [mode]    # builds, installs and starts the iPhone a
 
 The `release` mode has not been run yet: it waits for the certificates.
 
+## Push
+
+A request reaches a closed iPhone app within seconds when all of this is there. Needs a paid team. In an example, `com.example` is your `APPROVER_BUNDLE_PREFIX`.
+
+| # | Step | Where | Role in the team |
+|---|---|---|---|
+| 1 | Turn on **Push Notifications** for the App ID `com.example.approver`. Automatic signing does it by itself at the build of step 4; do it by hand when that build says that the profile does not support push. The Mac app, the widget and the extension do not need it | Certificates, Identifiers & Profiles > Identifiers | Account Holder, Admin or App Manager |
+| 2 | Make the key: topic-specific, for `com.example.approver`, environment Sandbox for `team` mode, Production for `release` mode. Download it, once | Keys | Account Holder or Admin |
+| 3 | Give the key to the hub and restart it: [the guide](../../docs/guide.md#push-to-your-iphone) | the Mac with the hub | |
+| 4 | Set `APPROVER_PUSH = YES` in `apps/Signing.local.xcconfig` and run `ios-install.sh`. Xcode makes the App ID `com.example.approver.notifications` for the extension, with the app group, and both profiles | this Mac | as for the first build |
+| 5 | Open the app once, and look into its settings: "A new request reaches this iPhone within seconds" | the iPhone | |
+
+- The iPhone keeps its pairing and its answer about notifications.
+- **The environment has to fit.** An app with development signing gets only `sandbox` pushes, one with distribution signing only `production` ones. The app reads from its profile which it is and tells the hub; a hub without a key for it says no, and the app's settings say that the hub cannot push to it. `check-bundle.sh` refuses a build whose signature does not fit its mode.
+- `release` mode needs profiles for distribution for all three App IDs: the app, `.widget` and `.notifications`. Xcode makes them at the export.
+- To go back, set `APPROVER_PUSH = NO` and install again.
+
 ## Moving to another team
 
 Change `APPROVER_TEAM_ID` and `APPROVER_BUNDLE_PREFIX` in the local file, build, install, and pair each device again under its old name; that replaces the old device. No source changes.
+A new team needs a new push key too, and the hub its `--push-team`.
 Keys do not move: the access group contains the team, and an App ID that is registered in one team cannot be registered in another.
 
 ## The device's keys

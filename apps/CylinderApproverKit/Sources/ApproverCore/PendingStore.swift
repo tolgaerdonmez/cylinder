@@ -155,7 +155,15 @@ final class PendingStore: PendingProviding {
 
     /// What waits and this device may decide.
     var decidableCount: Int {
-        guard let me = link.me, let counts = summary?.pendingByTier else { return 0 }
+        summary.map(link.decidable) ?? 0
+    }
+}
+
+extension HubLink {
+    /// What waits and this device may decide, by the owner's roster. The badge.
+    func decidable(_ summary: HubSummary) -> Int {
+        guard let me else { return 0 }
+        let counts = summary.pendingByTier
         return (me.mayDecide(.word) ? counts.word : 0) + (me.mayDecide(.strong) ? counts.strong : 0)
     }
 }
