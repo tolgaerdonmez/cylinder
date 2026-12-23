@@ -71,7 +71,7 @@ final class Session: SessionProviding {
         rosterStore = RosterStore(link)
         pairingFlow = PairingFlow(link)
         pushRegistrar = PushRegistrar(link)
-        notificationModel = NotificationCenterModel(configuration, cache: cache, push: pushRegistrar)
+        notificationModel = NotificationCenterModel(configuration, cache: cache)
         connectStores()
     }
 

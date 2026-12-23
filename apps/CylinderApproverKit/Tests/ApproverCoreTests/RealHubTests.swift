@@ -4,6 +4,7 @@ import ApprovalProtocol
 import Foundation
 import HubClient
 import Testing
+import UserNotifications
 
 @testable import ApproverCore
 
@@ -14,6 +15,8 @@ private let realBox = ProcessInfo.processInfo.environment["APPROVER_REAL_HUB"]
 private let knowsScopes = ProcessInfo.processInfo.environment["APPROVER_REAL_SCOPES"] == "1"
 /// Whether they take a part of a request (contract 1.11).
 private let knowsParts = ProcessInfo.processInfo.environment["APPROVER_REAL_PARTIAL"] == "1"
+/// Whether that hub pushes, to a stand-in for Apple that writes what it takes into the file `pushes`.
+private let pushes = (ProcessInfo.processInfo.environment["APPROVER_REAL_PUSH"].flatMap(Int.init) ?? 0) > 0
 /// Whether an orchestrator approves `word` in its own name there.
 private let knowsOrchestrators = ProcessInfo.processInfo.environment["APPROVER_REAL_ORCHESTRATOR"] == "1"
 
@@ -50,13 +53,14 @@ struct RealHubTests {
     /// Pairs a new app through `cy device pair --json`. It is the device, and also the Mac that shows
     /// the code.
     private func pair(
-        _ name: String, _ store: any KeyStore, _ box: String,
+        _ name: String, _ store: any KeyStore, _ box: String, notifier: Notifier? = nil, push: PushConfiguration? = nil,
         transport: (@Sendable (HubEndpoint) -> any HubTransport)? = nil
     ) async throws -> (Session, CyDeviceCommand) {
         let folder = URL(filePath: box).appending(path: "app \(name)")
         let session = Session(
             SessionConfiguration(
-                platform: .macos, deviceModel: "test", cacheDirectory: folder, keyStore: store, transport: transport),
+                platform: .macos, deviceModel: "test", cacheDirectory: folder, keyStore: store, notifier: notifier,
+                push: push, transport: transport),
             pace: Pace())
         await session.start()
 
@@ -162,6 +166,74 @@ struct RealHubTests {
         await session.forgetPairing()
         #expect(session.phase == .unpaired(.removedByOwner))
         #expect(try await store.load() == nil)
+    }
+
+    // MARK: Push
+
+    private struct Pushed: Decodable {
+        let token: String
+        let topic: String
+        let kind: String
+        let collapseId: String
+    }
+
+    /// The pushes that the stand-in for Apple took for this token, each with its payload.
+    private func pushed(to token: String) throws -> [(Pushed, [String: Any])] {
+        let lines = try String(contentsOfFile: try #require(realBox) + "/pushes", encoding: .utf8)
+        // The last line may still be on its way.
+        return lines.split(separator: "\n").dropFirst().compactMap { line in
+            guard let push = try? ContractJSON.decoder().decode(Pushed.self, from: Data(line.utf8)), push.token == token,
+                let all = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                let payload = all["payload"] as? [String: Any]
+            else { return nil }
+            return (push, payload)
+        }
+    }
+
+    /// From a request with the app closed to its text on the lock screen, and away again. The app here is a
+    /// Mac's, because only that one reaches the hub's socket; what it does with push is the iPhone's.
+    @Test(.enabled(if: pushes, "this hub cannot push")) func aClosedAppHearsOfARequest() async throws {
+        let box = try #require(realBox)
+        let store = KeyStores.inMemory { (_) async throws(KeyError) in }
+        let notifier = Notifier()
+        let push = PushConfiguration(topic: "dev.example.approver", environment: "sandbox")
+        let (session, admin) = try await pair("push phone", store, box, notifier: notifier, push: push)
+        await until("a token is wanted") { session.push.needsToken }
+        await session.push.setToken(Data([0xCA, 0xFE]))
+        #expect(session.push.reach == .on)
+        session.setForeground(false)
+
+        let asked = try await ask("p1")
+        await until("Apple has the alert") { (try? pushed(to: "cafe").count) == 1 }
+        let (alert, payload) = try #require(try pushed(to: "cafe").first)
+        #expect(alert.kind == "alert" && alert.topic == push.topic && alert.collapseId == asked.request)
+        for word in ["deploy", "shop", "mac", "strong"] { #expect(!"\(payload)".contains(word), "\(word)") }
+
+        // The extension, as iOS starts it: with the same keys and folder, and nothing else.
+        let content = UNMutableNotificationContent()
+        content.body = "A request is waiting"
+        content.userInfo = payload
+        var shown: [UNNotificationContent] = []
+        await PushAnswer(content) { shown.append($0) }.work(session.link.configuration)
+        #expect(shown.map(\.title) == ["A strong request is waiting"] && shown.map(\.body) == ["On mac"])
+        #expect(shown.first?.badge == 1)
+
+        // The agent gives up.
+        _ = try await cy("grant", "end", asked.grant)
+        await until("Apple has the word that it is over") { (try? pushed(to: "cafe").count) == 2 }
+        let (over, end) = try #require(try pushed(to: "cafe").last)
+        #expect(over.kind == "background" && over.collapseId == asked.request)
+        #expect(PushMessage(end)?.state == .withdrawn)
+        #expect(await session.refreshInBackground())
+        #expect(notifier.removed.contains(asked.request) && notifier.posts.isEmpty && notifier.badge == 0)
+
+        // A removed device gets nothing.
+        await admin.removeDevice(named: "push phone")
+        #expect(admin.phase == .removed(name: "push phone"))
+        let last = try await ask("p2")
+        try await Task.sleep(for: .seconds(1))
+        #expect(try pushed(to: "cafe").count == 2)
+        _ = try await cy("grant", "end", last.grant)
     }
 
     // MARK: An orchestrator decides

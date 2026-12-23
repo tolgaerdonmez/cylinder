@@ -19,10 +19,15 @@ package() {
 }
 
 apps() {
-  "$APPS/scripts/gen.sh"
+  # With push, which only adds a target: whatever compiles with it compiles without.
+  APPROVER_PUSH=YES "$APPS/scripts/gen.sh"
   # Release, because the tests above build Debug: code behind #if DEBUG must not be needed.
   build_unsigned ApproverMac 'generic/platform=macOS' Release
-  build_unsigned ApproverIOS 'generic/platform=iOS' Release
+  build_unsigned ApproverIOS 'generic/platform=iOS' Release APPROVER_PUSH=YES
+  "$APPS/scripts/check-bundle.sh" --plist-only \
+    "$BUILD/DerivedData/Build/Products/Release-iphoneos/ApproverIOS.app"
+  # As the local file says, for the simulator and for whoever opens the project next.
+  "$APPS/scripts/gen.sh"
   if [ -n "${APPROVER_SKIP_SIMULATOR:-}" ]; then
     say "simulator: left out (APPROVER_SKIP_SIMULATOR)"
   elif has_ios_simulator; then

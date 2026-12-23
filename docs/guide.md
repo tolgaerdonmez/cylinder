@@ -339,6 +339,51 @@ Whoever holds a paired device can approve for every box on the roster, so declin
 A Mac device that approves without Touch ID or a password is refused unless you pass `--allow-no-presence`, and then it decides `word` only.
 Pairing a device under the name of an old one replaces it.
 
+### Push to your iPhone
+
+Without push, your iPhone hears of a request while the app is open, and otherwise when iOS lets the app look, which can take hours. With push the hub tells it within seconds, also when the app is closed. The app's settings say which of the two applies.
+
+You need a paid Apple team, because Apple gives push to nobody else. The Mac app needs none of this.
+
+**1. Make a key.** In your [Apple developer account](https://developer.apple.com/account/resources/authkeys/list), as Account Holder or Admin: Keys, "+", "Apple Push Notifications service (APNs)", "Configure".
+
+| Choose | Because |
+|---|---|
+| Key restriction: **Topic Specific**, with the bundle id of the iPhone app | A key for the whole team can push to every app of the team |
+| Environment: **Sandbox** for an app you installed with development signing, **Production** for one with distribution signing | Such a key works in one of them only. Make a second one when you need both |
+
+Apple lets you download the file once. Keep its name, `AuthKey_<key id>.p8`: the hub reads the key id from it.
+
+**2. Put it where only you can read it.** The hub refuses a file that others can read. Never put it into a repository, the Nix store or a command line.
+
+```sh
+mv ~/Downloads/AuthKey_*.p8 ~/.local/state/cylinder-hub/
+chmod 600 ~/.local/state/cylinder-hub/AuthKey_*.p8
+```
+
+**3. Tell the hub.** Add these to what starts it (`ProgramArguments` above), with whole paths, and start it again. The team id and the key id are no secrets.
+
+```text
+--push-team          <the ten characters of your team>
+--push-sandbox-key   /Users/ada/.local/state/cylinder-hub/AuthKey_<key id>.p8
+```
+
+For a build with distribution signing it is `--push-production-key`; both can be there. With nix-darwin:
+
+```nix
+ProgramArguments = [ "${cylinder}/bin/cy-hub" "serve" "--local-box" "laptop" "--owner-key" "ed25519:…"
+  "--push-team" "<team id>"
+  "--push-sandbox-key" "/Users/ada/.local/state/cylinder-hub/AuthKey_<key id>.p8" ];
+```
+
+Write the path as text in quotes. A Nix path without quotes would copy the key into the store, where everybody can read it.
+
+**4. Build the app with push** and install it: [apps/docs/signing.md](../apps/docs/signing.md#push). Open it once, so that it registers.
+
+**5. Check it.** `cy approvals status` says `answers, push is on`. If it says `off`, the hub's log has the reason. The app's settings say that a new request arrives within seconds.
+
+A push carries a fixed sentence and the request's id, nothing about the request. The iPhone fetches the rest from your hub over the tailnet and checks it before it says more. When it cannot, "A request is waiting" stays, and a tap opens the app.
+
 ### What happens to a request
 
 A decision reaches this Mac within moments, because the hub starts the sync.
@@ -383,7 +428,7 @@ tailscale serve --https=<port> off                  # only the hub's own port
 
 It removes this box's roster and approval key. Paired devices lose access, so it stops and names them unless you add `--remove-devices`.
 Grants that wait stay pending and you decide them here; issued grants and the audit log stay as they are.
-Then stop the hub's service and delete its folder, `~/.local/state/cylinder-hub`, which holds copies only.
+Then stop the hub's service and delete its folder, `~/.local/state/cylinder-hub`. It holds copies only, except for your push key if you put it there: move that out, or revoke it in your Apple account.
 
 Other boxes on the roster hold one of their own. `cy approvals off` hands the hub a last roster without devices, and each box takes it at its next sync; keep the hub running for a few minutes, then remove `/var/lib/cylinder/roster.json` there as root.
 When the hub does not answer, the command removes the devices here but leaves approvals on, because those boxes would still take their approvals. Start the hub and run it again, or use `--without-hub` and go to each box at once.

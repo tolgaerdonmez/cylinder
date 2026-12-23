@@ -59,9 +59,28 @@ check_plist() {
   done
   modes=$(value "$plist" UIBackgroundModes)
   grep -qw fetch <<<"$modes" || fault "Info.plist: no background fetch"
+  [ "$(value "$plist" ApproverPush)" != YES ] || check_push_parts
   for key in audio location voip; do
     ! grep -qw "$key" <<<"$modes" || fault "Info.plist: background mode $key"
   done
+}
+
+# A build with push needs the extension that gives a push its text, and may be woken by one.
+check_push_parts() {
+  local extension=$app/PlugIns/ApproverNotificationService.appex/Info.plist
+  grep -qw remote-notification <<<"$modes" || fault "Info.plist: push, but no background mode for it"
+  [ -s "$extension" ] || { fault "push, but no notification service extension (run gen.sh)"; return; }
+  [ "$(value "$extension" NSExtension:NSExtensionPointIdentifier)" = com.apple.usernotifications.service ] ||
+    fault "the notification service extension is not one"
+}
+
+# The app itself, signed. Apple's sandbox takes only pushes for apps that can be debugged, and the
+# other way round, so the hub would have the wrong one of its two keys.
+check_push_signature() {
+  local wanted=production
+  [ -z "$allow_debugging" ] || wanted=development
+  [ "$(value "$1" aps-environment)" = "$wanted" ] ||
+    fault "push, but the signature does not say aps-environment $wanted"
 }
 
 # One program or library inside the app.
@@ -82,6 +101,9 @@ check_code() {
   if [ -z "$ios" ]; then
     grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\(([a-z-]+,)*runtime(,[a-z-]+)*\)' <<<"$info" ||
       fault "$name: signed without the hardened runtime"
+  fi
+  if [ -n "$ios" ] && [ "$code" = "$app" ] && [ "$(value "$plist" ApproverPush)" = YES ]; then
+    check_push_signature "$entitlements"
   fi
   group=$(value "$entitlements" keychain-access-groups)
   if [ -n "$group" ]; then
@@ -230,7 +252,34 @@ self_test() {
   expect_pass
   plutil -replace UIBackgroundModes -json '["fetch", "audio"]' "$test_app/Info.plist"
   expect_fault "background mode audio"
+
+  # Push: its parts, then its signature.
+  plutil -replace UIBackgroundModes -json '["fetch"]' "$test_app/Info.plist"
+  plutil -insert ApproverPush -string NO "$test_app/Info.plist"
+  expect_pass
+  plutil -replace ApproverPush -string YES "$test_app/Info.plist"
+  expect_fault "no background mode for it"
+  plutil -replace UIBackgroundModes -json '["fetch", "remote-notification"]' "$test_app/Info.plist"
+  expect_fault "no notification service extension"
+  mkdir -p "$test_app/PlugIns/ApproverNotificationService.appex"
+  plutil -create xml1 "$test_app/PlugIns/ApproverNotificationService.appex/Info.plist"
+  expect_fault "is not one"
+  plutil -insert NSExtension -json '{"NSExtensionPointIdentifier": "com.apple.usernotifications.service"}' \
+    "$test_app/PlugIns/ApproverNotificationService.appex/Info.plist"
+  expect_pass
   plist_only=
+  ios=1 app=$test_app
+  for key in development production; do
+    printf '<plist version="1.0"><dict><key>aps-environment</key><string>%s</string></dict></plist>' "$key" >"$tmp/push.plist"
+    bad=0 allow_debugging=
+    [ "$key" = production ] || allow_debugging=1
+    check_push_signature "$tmp/push.plist"
+    [ "$bad" = 0 ] || die "self-test: aps-environment $key was refused"
+    if [ -n "$allow_debugging" ]; then allow_debugging=; else allow_debugging=1; fi
+    check_push_signature "$tmp/push.plist" 2>/dev/null
+    [ "$bad" = 1 ] || die "self-test: aps-environment $key was taken for the other one"
+  done
+  bad=0 allow_debugging=
 }
 
 tmp=$(mktemp -d)

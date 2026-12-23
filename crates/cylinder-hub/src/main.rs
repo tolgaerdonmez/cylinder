@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use cylinder_approval::PublicKey;
 use cylinder_hub::serve::{DEFAULT_LISTEN, Local, Options, start};
-use cylinder_hub::{dev, local};
+use cylinder_hub::{apns, dev, local};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -54,6 +54,18 @@ struct Serve {
     /// Run this with `sh -c` for each new pending request, with a JSON object on its input
     #[arg(long)]
     on_pending: Option<String>,
+    /// The ten characters of the Apple team, to push to iPhones; needs one of the two keys
+    #[arg(long, value_name = "TEAM")]
+    push_team: Option<String>,
+    /// Apple's `AuthKey_<key id>.p8` for an app with development signing; readable only by you
+    #[arg(long, value_name = "FILE", requires = "push_team")]
+    push_sandbox_key: Option<PathBuf>,
+    /// The same for an app with distribution signing; may be the same file if Apple made it for both
+    #[arg(long, value_name = "FILE", requires = "push_team")]
+    push_production_key: Option<PathBuf>,
+    /// Tests: send pushes to `cy-hub dev apns` at this loopback address and never to Apple
+    #[arg(long, value_name = "URL", requires = "push_team")]
+    push_server: Option<String>,
     /// Development: needs its own --dir and never runs `cy`
     #[arg(long, requires = "dir", conflicts_with = "local_box")]
     dev: bool,
@@ -77,6 +89,12 @@ enum Dev {
         #[command(subcommand)]
         command: dev::device::Command,
     },
+    /// Play Apple's push service: makes a key, checks each push as Apple does and prints it
+    Apns {
+        /// A throwaway folder for the made-up key
+        #[arg(long)]
+        dir: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -91,6 +109,9 @@ async fn main() -> ExitCode {
         Command::Dev {
             what: Dev::Device { dir, command },
         } => dev::device::run(&dir, command).await,
+        Command::Dev {
+            what: Dev::Apns { dir },
+        } => dev::apns::run(&dir).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -126,6 +147,12 @@ async fn serve(args: Serve) -> Result<(), String> {
         program: args.cy.unwrap_or_else(local::default_program),
     });
     options.on_pending = args.on_pending;
+    options.push = args.push_team.map(|team| apns::Config {
+        team,
+        sandbox: args.push_sandbox_key,
+        production: args.push_production_key,
+        server: args.push_server,
+    });
     let mut running = start(options).await?;
     println!("cy-hub serves {}", running.url());
     if let Some(path) = &running.hub.options.socket {

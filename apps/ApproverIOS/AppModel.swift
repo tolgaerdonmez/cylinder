@@ -14,8 +14,13 @@ final class AppModel {
     private let notifications = Notifications()
     private var isInFront = false
 
+    /// One for the process: the views have it, and the app delegate, which iOS makes by itself. Made
+    /// before the first view, because iOS also starts the app in the background.
+    ///
     /// `nil`: the Info.plist was not filled in, or this build may hold no keys.
-    static func make() -> AppModel? {
+    static let shared = make()
+
+    private static func make() -> AppModel? {
         guard let identity = AppIdentity(info: Bundle.main.infoDictionary),
             let ownKeys = try? KeyStores.forThisBuild(identity.keyStore)
         else { return nil }
@@ -30,12 +35,16 @@ final class AppModel {
         session = Sessions.live(
             SessionConfiguration(
                 deviceModel: Self.deviceModel, cacheDirectory: identity.cacheDirectory(), keyStore: keyStore,
-                notifier: notifications,
+                notifier: notifications, push: Self.push,
                 // One Face ID counts for five minutes. In that time the deck asks for more than a tap.
                 lockWatch: PhoneLock()))
         deck = Deck(session: session)
         notifications.opened = { [weak self] in await self?.open($0) }
-        notifications.showsDeck = { [weak self] in self?.navigation.showsDeck ?? false }
+        // iOS asks for a moment longer, after the app was left. The deck is not seen then.
+        notifications.showsDeck = { [weak self] in
+            guard let self else { return false }
+            return isInFront && navigation.showsDeck
+        }
         Task {
             await session.start()
             #if DEBUG
@@ -43,6 +52,7 @@ final class AppModel {
             #endif
         }
         followOutsideFacts()
+        getTokens()
     }
 
     var isPaired: Bool { if case .paired = session.phase { true } else { false } }
@@ -55,7 +65,44 @@ final class AppModel {
     /// Only once there is something to notify about. iOS asks the owner a single time.
     func askForNotifications() {
         guard isPaired, isInFront else { return }
-        Task { await notifications.ask() }
+        Task {
+            await notifications.ask()
+            await session.notifications.refreshPermission()
+        }
+    }
+
+    // MARK: Push
+
+    /// `nil` in a build without push.
+    private static var push: PushConfiguration? {
+        let info = Bundle.main.infoDictionary
+        #if targetEnvironment(simulator)
+        guard let push = PushConfiguration(info: info, profile: nil) else { return nil }
+        return PushConfiguration(topic: push.topic, environment: "sandbox")
+        #else
+        let profile = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        return PushConfiguration(info: info, profile: profile.flatMap { try? Data(contentsOf: $0) })
+        #endif
+    }
+
+    /// The answer comes to `AppDelegate`. No permission is needed for a token, only for showing something.
+    private func getTokens() {
+        Task { [weak self] in
+            for await isNeeded in Observations({ [weak self] in self?.session.push.needsToken ?? false }) where isNeeded {
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
+    }
+
+    /// iOS gives half a minute for this.
+    func requestEnded() async {
+        let work = Task { await refreshInBackground() }
+        let limit = Task {
+            try? await Task.sleep(for: .seconds(25))
+            work.cancel()
+        }
+        await work.value
+        limit.cancel()
     }
 
     func sceneIs(_ phase: ScenePhase) {
@@ -151,7 +198,11 @@ final class AppModel {
                 if let facts, facts != last {
                     reloadWidget()
                     // Also when the pairing was already lost at launch.
-                    if !facts.isPaired { await notifications.clear() }
+                    if !facts.isPaired {
+                        await notifications.clear()
+                        // Apple then tells the hub that the token is gone, also when this phone could not.
+                        if Self.push != nil { UIApplication.shared.unregisterForRemoteNotifications() }
+                    }
                 }
                 last = facts ?? last
             }
