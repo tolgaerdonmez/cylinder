@@ -6,7 +6,7 @@
 //! [[rule]]
 //! capability = "github:*#contents=write"   # `*` matches any run of characters
 //! verdict = "auto"
-//! locked = false                            # owner rules only: projects may not loosen it
+//! locked = false                            # built-in rules: a broad owner rule does not loosen it
 //! labels = ["env=prod"]                     # optional: the capability must carry every label
 //! requester = "job"                         # optional: only for this requester role
 //! ```

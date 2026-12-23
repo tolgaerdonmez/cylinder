@@ -246,6 +246,10 @@ pub trait ProjectSource: Send + Sync {
         offline: bool,
     ) -> BoxFuture<'static, Result<ProjectInputs, String>>;
 
+    /// Whether a commit of `project` was read before, so that its policy can be known without the
+    /// network.
+    fn known(&self, project: &ProjectId) -> bool;
+
     /// The text of `path` (under `.cylinder/`) at `commit`, a commit this source resolved
     /// earlier; `Ok(None)` when the file is absent. The default refuses, so a source that
     /// cannot read files makes secret reads fail.

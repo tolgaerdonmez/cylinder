@@ -2,7 +2,7 @@
 
 <h3 align="center">Give your agents access, not your keys.</h3>
 
-<p align="center">Agent access management (AAM) for coding agents: short-lived, approved access to GitHub, secrets and Kubernetes, extended with plugins.</p>
+<p align="center">Agent access management (AAM) for coding agents: short-lived, approved access to GitHub, secrets and Kubernetes.</p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
@@ -39,7 +39,7 @@ Today there are two common answers, and both are bad:
 - **Secrets bound to one program (macOS).** `cy bind` ties secret keys to a program's code hash (cdhash). `cy exec` starts the program, checks the running process's code and hands it the secrets over a pipe; a rebuilt or different program gets nothing.
 - **An audit log.** Grants, approvals, token mints, pushes and secret deliveries go into a hash-chained log, never with their values.
 
-- **Modular.** Each kind of access comes from a provider: GitHub access is itself a built-in plugin, and Kubernetes kubeconfigs (view-only or owner-declared roles) and per-box SSH keys sit beside it. Plugins add providers and commands, in any language that speaks the `cylinder-plugin/1` protocol (SDKs for Rust, TypeScript and Python); each is pinned by content hash and installed only with your approval.
+- **Modular.** Each kind of access comes from a provider: GitHub access is itself a built-in plugin, and Kubernetes kubeconfigs (view-only or owner-declared roles) and per-box SSH keys sit beside it. Installed plugins add commands, services and output filters, in any language that speaks the `cylinder-plugin/1` protocol (SDKs for Rust, TypeScript and Python); each is pinned by content hash and installed only with your approval. They take no part in grants yet: `cy` refuses a plugin that counts on it.
 
 - **Approve from your phone or Mac.** Pair a device, and requests that need you show up there; the box checks the device's signature itself, and the hub that carries it cannot approve anything. The apps are still in development ([guide](docs/guide.md#remote-approvals), [protocol](docs/approval-contract.md)).
 

@@ -660,7 +660,6 @@ version = "0.1.0"
 dependencies = [
  "cylinder-core-macros",
  "futures",
- "hmac 0.13.0",
  "rusqlite",
  "schemars",
  "serde",

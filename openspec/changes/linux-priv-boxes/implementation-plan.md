@@ -44,7 +44,6 @@
 | `run` {grant, lease?, end_on_exit} | orchestrator or own lease | `grant::slide`, `mark_end_on_exit`, `commands::run::child_env`; returns env and the lock path |
 | `mint` {grant, lease, owner} | job | `commands::live_grant`, `cache::token`; returns token, username, expiry and the grant's public request |
 | `pushed` {grant, lease, refs} | job | `grant::record_pushes` |
-| `decrypt` {grant, lease, project} | job | the `secrets` service with the grant's capabilities |
 | `approve` {grant, quote?} | orchestrator with quote, owner factor without | `approve::approve` |
 | `accept` {project} | owner factor | `commands::policy::accept` |
 | `gc`, `doctor` {} | any | `grant::maintain`, the doctor report with `separation: cylinder-user` |

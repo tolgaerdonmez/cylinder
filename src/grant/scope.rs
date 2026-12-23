@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use super::{Grant, KERNEL, State, child, live};
 use crate::app::App;
 use crate::fsutil;
+use crate::github::Mode;
+use crate::kernel::Capability;
 use crate::output::{CyError, CyResult, EXIT_USAGE};
 use crate::workspace::sh_quote;
 
@@ -231,6 +233,55 @@ pub fn covering(
         }
     }
     Ok(grant.clone())
+}
+
+/// What a token minted under a grant is made of.
+#[derive(Debug, Clone, Default)]
+pub struct Source {
+    /// The capabilities; for a repository of the grant, those on it count.
+    pub capabilities: Vec<Capability>,
+    /// The other live extensions among them, `(grant, fiber)`: the token ends with each of them.
+    pub others: Vec<(String, String)>,
+}
+
+/// The [`Source`] for tokens of `grant`. An extension serves its repositories instead of the job's
+/// own grant, so its tokens carry what the job has there anyway: by its own grant and by its other
+/// live extensions. Every other grant has its own capabilities only.
+///
+/// # Errors
+///
+/// A database error.
+pub fn source(journal: &Journal, grant: &Grant, now: i64) -> CyResult<Source> {
+    let mut out = Source {
+        capabilities: grant.request.parsed(),
+        others: Vec::new(),
+    };
+    let (Some(parent), Some(Scope::Job)) = (&grant.request.parent, grant.scope) else {
+        return Ok(out);
+    };
+    // What a `user` grant asks for may be more than the App has, and GitHub then refuses the whole
+    // token. After a partial approval the App was checked to have it.
+    let own = super::get(journal, parent)?;
+    if own.request.mode == Mode::AppBot || super::partial::per_repository(grant) {
+        out.capabilities.extend(own.request.parsed());
+    }
+    for other in child::extensions(journal, parent)? {
+        if other.id == grant.id
+            || other.request.mode != Mode::AppBot
+            || live(journal, &other, now).is_err()
+        {
+            continue;
+        }
+        let shared = |r: &String| other.request.covers(r);
+        if !grant.request.repos.iter().any(shared) {
+            continue;
+        }
+        out.capabilities.extend(other.request.parsed());
+        out.others
+            .push((other.id, other.fiber_id.unwrap_or_default()));
+    }
+    out.others.sort();
+    Ok(out)
 }
 
 /// How to use an issued grant that has a scope; `None` for others.

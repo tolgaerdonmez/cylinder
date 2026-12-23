@@ -79,6 +79,7 @@ impl Box {
         let dir = self.path().join("src/conformance-py");
         if !dir.exists() {
             copy_tree(&repo().join("plugins/samples/conformance-py"), &dir);
+            plugin_support::only_called_parts(&dir);
         }
         dir
     }
@@ -134,10 +135,7 @@ fn install_is_pending_without_an_owner_factor() {
     assert_eq!(out.status.code(), Some(3));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("provides: greeter-py"), "{stdout}");
-    assert!(
-        stdout.contains("listen: sample/decide (waterfall)"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("provides: greeter-py"), "{stdout}");
     assert!(stdout.contains("intents: reads and writes"), "{stdout}");
     assert!(text(&out.stderr).contains("needs the owner's `strong` approval"));
     assert!(!b.owner().contains("hash"));
@@ -323,7 +321,7 @@ fn plugin_commands_run_and_a_tampered_plugin_never_does() {
 }
 
 const PASS: &str =
-    "@plugin.on('policy/decide', 'waterfall')\ndef d(ctx, args, next):\n    return next(args)\n";
+    "@plugin.on('render/output', 'waterfall')\ndef d(ctx, args, next):\n    return next(args)\n";
 
 #[test]
 fn upgrade_shows_the_manifest_diff() {
@@ -335,7 +333,7 @@ fn upgrade_shows_the_manifest_diff() {
     let v2 = python_fixture(
         &src.join("v2"),
         "greeter-up",
-        "intents = [\"greets\"]\n[[listen]]\nevent = \"policy/decide\"\nmode = \"waterfall\"",
+        "intents = [\"greets\"]\n[[listen]]\nevent = \"render/output\"\nmode = \"waterfall\"",
         PASS,
     );
     let manifest = std::fs::read_to_string(v2.join("cylinder-plugin.toml")).unwrap();
@@ -360,7 +358,7 @@ fn upgrade_shows_the_manifest_diff() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("added listen: policy/decide (waterfall)"),
+        stdout.contains("added listen: render/output (waterfall)"),
         "{stdout}"
     );
     assert_eq!(b.owner(), before);
@@ -534,4 +532,79 @@ fn gc_and_doctor_use_plugin_compensators() {
     assert_eq!(cleaned.map(|e| e.value), Some(json!(true)));
     b.run(&["plugin", "list", "--json"]);
     b.run(&["doctor", "--json"]);
+}
+
+/// A plugin that would guard or issue grants does neither in this version, so it is not installed,
+/// not upgraded to and not switched on.
+#[test]
+fn a_plugin_nothing_would_call_is_refused() {
+    let b = Box::new();
+    b.policy(ALLOW_INSTALL);
+    let src = b.path().join("src");
+    let listens = |event: &str| format!("[[listen]]\nevent = \"{event}\"\nmode = \"waterfall\"");
+    for (name, manifest, what) in [
+        (
+            "p1",
+            listens("policy/decide"),
+            "listener on `policy/decide`",
+        ),
+        ("p2", listens("lease/minted"), "listener on `lease/minted`"),
+        (
+            "p3",
+            "[providers.deploy]\ndescription = \"x\"".to_owned(),
+            "provider `deploy`",
+        ),
+    ] {
+        let dir = python_fixture(&src, name, &manifest, "");
+        let out = b.run(&["plugin", "add", dir.to_str().unwrap(), "--unsigned"]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        let err = text(&out.stderr);
+        assert!(err.contains(what), "{err}");
+        assert!(err.contains("take no part in grants"), "{err}");
+    }
+    assert!(!b.owner().contains("p1"));
+    assert_eq!(b.stored(), Vec::<PathBuf>::new());
+
+    let v1 = python_fixture(&src.join("v1"), "guard", "", "");
+    b.install(&v1);
+    let v2 = python_fixture(&src.join("v2"), "guard", &listens("grant/approve"), "");
+    let before = b.owner();
+    let up = [
+        "plugin",
+        "upgrade",
+        "guard",
+        v2.to_str().unwrap(),
+        "--unsigned",
+    ];
+    assert_eq!(b.run(&up).status.code(), Some(1));
+    assert_eq!(b.owner(), before);
+}
+
+/// TOML has two ways to write a table, and both can be changed.
+#[test]
+fn a_plugin_entry_may_be_an_inline_table() {
+    use cylinder::plugins::trust::OwnerConfig;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cylinder.toml");
+    let entry = "{ hash = \"sha256:00\", manifest = \"sha256:00\", version = \"1\", source = \"x\", \
+                 enabled = true }";
+    for text in [
+        format!("[plugins]\ngreeter = {entry}\n"),
+        format!("plugins = {{ greeter = {entry} }}\n"),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let mut config = OwnerConfig::load(dir.path()).unwrap();
+        assert!(config.pin("greeter").unwrap().enabled);
+        config.set_enabled("greeter", false);
+        let mut pin = config.pin("greeter").unwrap();
+        assert!(!pin.enabled);
+        "other".clone_into(&mut pin.name);
+        config.set_pin(&pin);
+        config.remove("greeter");
+        assert_eq!(config.pins().into_keys().collect::<Vec<_>>(), ["other"]);
+    }
+    for text in ["plugins = 5\n", "[plugins]\ngreeter = 5\n"] {
+        std::fs::write(&file, text).unwrap();
+        assert!(OwnerConfig::load(dir.path()).is_err(), "{text}");
+    }
 }

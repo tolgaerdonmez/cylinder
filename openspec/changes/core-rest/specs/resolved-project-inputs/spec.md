@@ -42,6 +42,13 @@ When the canonical URL cannot be reached, resolution SHALL fall back to the last
 - **WHEN** the canonical URL is unreachable and nothing was fetched before
 - **THEN** decisions for that project are `deny` and the reason names the fetch failure
 
+### Requirement: Time limits for fetching
+A remote that does not say within 5 seconds where its default branch is SHALL count as unreachable, and so SHALL a changed branch that is not downloaded within 20 seconds after that; git and its helpers SHALL then be stopped. An unchanged branch SHALL NOT be downloaded again. A command that needs several projects SHALL resolve them at the same time.
+
+#### Scenario: Remote hangs
+- **WHEN** the remotes of four projects accept the connection and never answer
+- **THEN** the command goes on after about 5 seconds, with the last fetched commit of each project that has one
+
 ### Requirement: Replaceable source
 The project source SHALL be a service named `project-source`, so a plugin can provide another source (for example the GitHub API) without changing the kernel.
 

@@ -324,8 +324,8 @@ fn auto_view_writes_a_private_kubeconfig_without_printing_the_token() {
 }
 
 #[test]
-fn view_is_pending_without_an_auto_rule() {
-    let home = home("");
+fn view_is_pending_when_the_owner_wants_to_be_asked() {
+    let home = home("[[rule]]\ncapability = \"k8s:*#view\"\nverdict = \"strong\"\n");
     assert_eq!(import(&home, "prod-data", MINTER_TOKEN).0, 0);
     let out_file = home.dir.path().join("view");
     let (code, out, _) = run(home.cy().args([
@@ -743,9 +743,67 @@ fn view_is_unchanged_with_roles_declared() {
         assert_eq!(config["contexts"][0]["context"]["namespace"], "cylinder");
         assert_no_tokens(&[&out, &err]);
     }
-    assert!(
-        !audit_actions(&home)
-            .iter()
-            .any(|(a, _)| a == "k8s.role.mint")
+    let minted: Vec<_> = audit_actions(&home)
+        .into_iter()
+        .filter(|(a, _)| ["k8s.view.mint", "k8s.role.mint"].contains(&a.as_str()))
+        .collect();
+    let view = ("k8s.view.mint".to_owned(), "acme-data".to_owned());
+    assert_eq!(minted, [view.clone(), view]);
+}
+
+/// Rules without a requester, as an owner writes them: whoever is not in a grant gets every
+/// kubeconfig they name, a job gets none and is told why.
+#[test]
+fn rules_for_everyone_serve_calls_outside_a_grant() {
+    let second = "agent-pod-runner";
+    let token = "podtokPLANTED0123456789";
+    let roles = format!(
+        "{ROLES}\n[plugins.k8s.config.roles.pod-runner]\nnamespace = \"work\"\nrules = [\n  \
+         {{ api_groups = [\"\"], resources = [\"pods\"], verbs = [\"create\"] }},\n]\n"
     );
+    let names = ["view", "dagster-operator", "pod-runner"];
+    let policy = names
+        .map(|n| format!("[[rule]]\ncapability = \"k8s:acme-data#{n}\"\nverdict = \"auto\"\n"))
+        .concat();
+    let home = role_home(&policy, &roles, &operator_rules());
+    let fix = home.fix();
+    let may_mint = rule(
+        &[""],
+        &["serviceaccounts/token"],
+        &["agent-viewer", OPERATOR, second],
+        &["create"],
+    );
+    std::fs::write(
+        fix.join(format!("rules.{MINTER_TOKEN}.cylinder")),
+        review(&[may_mint]),
+    )
+    .unwrap();
+    std::fs::write(fix.join(format!("token.{second}")), token).unwrap();
+    std::fs::write(
+        fix.join(format!("rules.{token}.work")),
+        review(&[rule(&[""], &["pods"], &[], &["create"])]),
+    )
+    .unwrap();
+    std::fs::write(fix.join(format!("rules.{token}")), review(&[])).unwrap();
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    for name in names {
+        let file = home.dir.path().join(name);
+        let call = |job: bool| {
+            let mut cmd = home.cy();
+            if job {
+                cmd.env("CYLINDER_GRANT", "g_0123456789abcdef");
+            }
+            cmd.args(["k8s", "kubeconfig", "acme-data", "--role", name, "--out"])
+                .arg(&file);
+            run(&mut cmd)
+        };
+        let (code, out, err) = call(true);
+        assert_eq!(code, 3, "{name}: {out}{err}");
+        assert!(out.contains("comes from inside a grant"), "{out}");
+        assert!(out.contains("outside `cy run`"), "{out}");
+        assert!(!file.exists());
+        let (code, out, err) = call(false);
+        assert_eq!(code, 0, "{name}: {out}{err}");
+        assert!(file.exists());
+    }
 }

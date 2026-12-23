@@ -5,7 +5,6 @@ mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cylinder_core::journal::HmacSha256;
 use cylinder_core::store::now_ms;
 use cylinder_core::{Cause, Compensation, Journal, Name, PluginSpec, Runtime, Store};
 
@@ -224,43 +223,6 @@ fn forged_fiber_record_is_refused_on_write() {
 }
 
 #[tokio::test]
-async fn forged_row_under_row_authentication() {
-    let dir = tempfile::tempdir().unwrap();
-    let roots = common::roots(dir.path());
-    let store = Arc::new(Store::open(&dir.path().join("state.db")).unwrap());
-    let journal = Journal::new(store, roots.clone())
-        .with_authenticator(Arc::new(HmacSha256::new(b"cylinder-only key")));
-    let calls = Arc::new(AtomicUsize::new(0));
-    register(&journal, calls.clone(), Handles::default());
-    let fiber = grant(&journal, "g");
-    let path = issue_file(&journal, &fiber, &roots, "real");
-    // Valid-looking payload, but no tag.
-    raw_effect(&journal, &fiber, 2, r#"{"item":"real"}"#);
-    let report = journal.report().unwrap();
-    assert_eq!(report.refused.len(), 1);
-    assert!(report.refused[0].detail.as_deref().unwrap().contains("tag"));
-    let r = journal.dispose_fiber(&cause(), &fiber).await.unwrap();
-    assert_eq!((r.refused, r.disposed), (1, 1));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert!(!path.exists());
-    // A forged fiber row is refused as a whole.
-    journal
-        .store()
-        .raw()
-        .execute(
-            "INSERT INTO fibers (id, kind, record, state, created_at) VALUES ('f_forged', 'grant', '{\"name\":\"x\"}', 'active', 0)",
-            [],
-        )
-        .unwrap();
-    assert!(journal.fiber("f_forged").is_err());
-    let report = journal.report().unwrap();
-    assert!(
-        report.refused.iter().any(|r| r.fiber == "f_forged"),
-        "{report:?}"
-    );
-}
-
-#[tokio::test]
 async fn old_payload_version_upgraded() {
     let (dir, journal, calls, _) = setup();
     let roots = common::roots(dir.path());
@@ -391,4 +353,33 @@ async fn live_intent_of_another_process_is_not_compensated() {
     let gc = j2.gc(&cause()).await.unwrap();
     assert_eq!(gc.recovered, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// Older versions name the `tag` columns, so they stay in new and existing databases; what is in
+/// them is neither read nor changed.
+#[tokio::test]
+async fn unused_columns_stay_for_older_versions() {
+    let (dir, journal, _, _) = setup();
+    let roots = common::roots(dir.path());
+    let fiber = grant(&journal, "g");
+    let path = issue_file(&journal, &fiber, &roots, "one");
+    journal
+        .store()
+        .raw()
+        .execute_batch("UPDATE fibers SET tag = x'00ff'; UPDATE effects SET tag = x'00ff';")
+        .unwrap();
+    let report = journal.dispose_fiber(&cause(), &fiber).await.unwrap();
+    assert!(report.complete, "{report:?}");
+    assert!(!path.exists());
+    let tags: i64 = journal
+        .store()
+        .raw()
+        .query_row(
+            "SELECT (SELECT count(*) FROM fibers WHERE tag = x'00ff')
+                  + (SELECT count(*) FROM effects WHERE tag = x'00ff')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tags, 2);
 }

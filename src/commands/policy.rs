@@ -12,13 +12,13 @@ use crate::diff;
 use crate::grant::{KERNEL, approve};
 use crate::host::Host;
 use crate::kernel::prompt::Prompt;
-use crate::kernel::{Approval, Decision, ProjectState, Verdict};
+use crate::kernel::{Approval, Decision, ProjectState, Requester, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
 use crate::plugins::native::catalog;
 use crate::policy::{Owner, ProjectView};
 use crate::project::acceptance;
 use crate::project::{MANIFEST_FILE, POLICY_FILE, ProjectId, ProjectInputs};
-use crate::scope::ProjectScope;
+use crate::scope::Decider;
 use crate::secret_cli::{self, DoctorSecrets};
 
 fn policy_error(message: impl Into<String>) -> CyError {
@@ -263,13 +263,11 @@ pub async fn status(app: &App, projects: &[String], offline: bool) -> CyResult<R
                 .map(|p| ProjectId::parse(p).map_err(policy_error))
                 .collect::<CyResult<Vec<_>>>()?
         };
-        let mut outs = Vec::new();
-        for id in ids {
-            outs.push(ProjectOut::of(
-                &view(&host, journal.as_deref(), &id, offline).await?,
-            ));
-        }
-        Ok::<_, CyError>(outs)
+        let views = ids
+            .iter()
+            .map(|id| view(&host, journal.as_deref(), id, offline));
+        let views = futures::future::try_join_all(views).await?;
+        Ok::<_, CyError>(views.iter().map(ProjectOut::of).collect::<Vec<_>>())
     }
     .await;
     host.stop().await;
@@ -313,7 +311,8 @@ struct CheckOut {
     prompt: Option<Prompt>,
 }
 
-/// `cy policy check`: decides capabilities without granting anything.
+/// `cy policy check`: decides capabilities as `cy grant` would, for `role` (default: whoever runs
+/// it), without granting anything.
 ///
 /// # Errors
 ///
@@ -323,25 +322,21 @@ pub async fn check(
     capabilities: &[String],
     project: Option<&str>,
     reason: Option<&str>,
+    role: Option<Requester>,
 ) -> CyResult<Report> {
-    let (host, journal) = boot(app).await?;
+    let (host, _) = boot(app).await?;
     let decided = async {
+        let role = role.unwrap_or_else(|| crate::grant::requester_from_env().0);
+        let named = project
+            .map(|name| ProjectId::parse(name).map_err(policy_error))
+            .transpose()?;
+        let owner = &app.config.owner;
+        let decider = Decider::new(&host, owner, role, &[], capabilities, named.as_ref()).await?;
+        let view = named.as_ref().and_then(|id| decider.view(id)).cloned();
         let mut decisions: Vec<Decision> = Vec::new();
-        let view = if let Some(name) = project {
-            let id = ProjectId::parse(name).map_err(policy_error)?;
-            let view = view(&host, journal.as_deref(), &id, false).await?;
-            let scope =
-                ProjectScope::open(&host.ctx(), &host.kernel, &view).map_err(CyError::internal)?;
-            for c in capabilities {
-                decisions.push(scope.decide(c).await);
-            }
-            Some(view)
-        } else {
-            for c in capabilities {
-                decisions.push(host.kernel.decide(&host.ctx(), c).await);
-            }
-            None
-        };
+        for c in capabilities {
+            decisions.push(decider.decide(c).await);
+        }
         Ok::<_, CyError>((decisions, view))
     }
     .await;
@@ -513,7 +508,10 @@ pub async fn accept(app: &App, project: &str) -> CyResult<Report> {
     }
     match out.status {
         "already-accepted" => text.push_str("already accepted\n"),
-        "accepted" => text.push_str("accepted\n"),
+        "accepted" => text.push_str(
+            "accepted: this content is what the project's policy is measured against from now on; \
+             it can only make verdicts stricter\n",
+        ),
         _ => {
             let _ = writeln!(text, "pending: {}", out.hint.as_deref().unwrap_or_default());
         }

@@ -32,6 +32,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -41,7 +42,7 @@ use cylinder_plugin_host::{Installed, Interpreter};
 use cylinder_plugin_sdk::manifest::{MANIFEST_FILE, Manifest, SIGNATURE_FILE};
 use serde::Serialize;
 use serde_json::{Value, json};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, value};
 
 use super::approvals::{self, Approval};
 use crate::kernel::{KernelConfig, RuleSet};
@@ -104,6 +105,33 @@ pub enum TrustError {
         /// Which kinds.
         kinds: String,
     },
+    /// The plugin counts on something this version of `cy` never calls.
+    #[error(
+        "plugin `{name}` would do less than it says: this version of cy never calls its {}",
+        what.join(", ")
+    )]
+    NeverCalled {
+        /// The plugin.
+        name: String,
+        /// Its providers and listeners that are never called.
+        what: Vec<String>,
+    },
+}
+
+/// Refuses a plugin with a part this version never calls (see [`super::never_called`]).
+///
+/// # Errors
+///
+/// [`TrustError::NeverCalled`].
+pub fn check_called(manifest: &Manifest) -> Result<(), TrustError> {
+    let what = super::never_called(manifest);
+    if what.is_empty() {
+        return Ok(());
+    }
+    Err(TrustError::NeverCalled {
+        name: manifest.name.clone(),
+        what,
+    })
 }
 
 impl TrustError {
@@ -120,6 +148,7 @@ impl TrustError {
             Self::Source(_) => "plugin-source",
             Self::HashMismatch { .. } => "plugin-hash-mismatch",
             Self::OpenEffects { .. } => "plugin-open-effects",
+            Self::NeverCalled { .. } => "plugin-never-called",
         }
     }
 
@@ -137,6 +166,11 @@ impl TrustError {
             Self::AlreadyInstalled(name) => {
                 Some(format!("use `cy plugin upgrade {name} [<source>]`"))
             }
+            Self::NeverCalled { .. } => Some(
+                "installed plugins add commands, services and output filters; they take no part \
+                 in grants. Policy goes into policy.toml"
+                    .to_owned(),
+            ),
             Self::OpenEffects { .. } => Some(
                 "end the grants that own them first, or pass `--abandon` (a `strong` decision)"
                     .to_owned(),
@@ -201,6 +235,16 @@ impl OwnerConfig {
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| TrustError::Invalid(format!("{}: {e}", path.display())))?;
+        let entries = |item: &Item| {
+            item.as_table_like()
+                .is_some_and(|t| t.iter().all(|(_, entry)| entry.is_table_like()))
+        };
+        if !doc.get("plugins").is_none_or(entries) {
+            return Err(TrustError::Invalid(format!(
+                "{}: `plugins` and each entry in it must be tables",
+                path.display()
+            )));
+        }
         Ok(Self { path, doc })
     }
 
@@ -262,51 +306,62 @@ impl OwnerConfig {
         self.pins().remove(name)
     }
 
-    fn entry(&mut self, name: &str) -> &mut Table {
+    /// The entry of `name`, which may be written as a table or inline.
+    fn entry(&mut self, name: &str) -> &mut dyn TableLike {
         let plugins = self.doc.entry("plugins").or_insert_with(|| {
             let mut t = Table::new();
             t.set_implicit(true);
             Item::Table(t)
         });
-        let plugins = plugins.as_table_mut().expect("[plugins] is a table");
+        let inline = plugins.is_inline_table();
         plugins
+            .as_table_like_mut()
+            .expect("checked when the file was read")
             .entry(name)
-            .or_insert_with(|| Item::Table(Table::new()))
-            .as_table_mut()
-            .expect("[plugins.<name>] is a table")
+            .or_insert_with(|| {
+                if inline {
+                    value(InlineTable::new())
+                } else {
+                    Item::Table(Table::new())
+                }
+            })
+            .as_table_like_mut()
+            .expect("checked when the file was read")
     }
 
     /// Writes `pin`, keeping the entry's other keys (such as its `config`).
     pub fn set_pin(&mut self, pin: &Pin) {
         let t = self.entry(&pin.name);
-        t["source"] = value(pin.source.clone());
-        match &pin.resolved {
-            Some(r) => t["resolved"] = value(r.clone()),
-            None => {
-                t.remove("resolved");
+        let mut set = |key: &str, item: Option<Item>| match item {
+            Some(item) => {
+                t.insert(key, item);
             }
-        }
-        t["version"] = value(pin.version.clone());
-        t["hash"] = value(pin.hash.clone());
-        t["manifest"] = value(pin.manifest.clone());
-        t["signed"] = value(pin.signed);
-        match &pin.publisher {
-            Some(p) => t["publisher"] = value(p.clone()),
             None => {
-                t.remove("publisher");
+                t.remove(key);
             }
-        }
-        t["enabled"] = value(pin.enabled);
+        };
+        set("source", Some(value(pin.source.clone())));
+        set("resolved", pin.resolved.clone().map(value));
+        set("version", Some(value(pin.version.clone())));
+        set("hash", Some(value(pin.hash.clone())));
+        set("manifest", Some(value(pin.manifest.clone())));
+        set("signed", Some(value(pin.signed)));
+        set("publisher", pin.publisher.clone().map(value));
+        set("enabled", Some(value(pin.enabled)));
     }
 
     /// Enables or disables `name`.
     pub fn set_enabled(&mut self, name: &str, enabled: bool) {
-        self.entry(name)["enabled"] = value(enabled);
+        self.entry(name).insert("enabled", value(enabled));
     }
 
     /// Removes `name`'s entry, config included.
     pub fn remove(&mut self, name: &str) {
-        if let Some(plugins) = self.doc.get_mut("plugins").and_then(Item::as_table_mut) {
+        if let Some(plugins) = self
+            .doc
+            .get_mut("plugins")
+            .and_then(Item::as_table_like_mut)
+        {
             plugins.remove(name);
         }
     }
@@ -569,16 +624,23 @@ pub fn verify_signature(
             "the owner config lists no trusted publishers".to_owned()
         ));
     }
-    let scratch = std::env::temp_dir().join(format!(
-        "cylinder-signers-{}-{}",
-        std::process::id(),
-        hash.get(7..19).unwrap_or("x")
-    ));
     let lines = publishers.iter().fold(String::new(), |mut s, (p, key)| {
         let _ = writeln!(s, "{p} namespaces=\"{NAMESPACE}\" {key}");
         s
     });
-    std::fs::write(&scratch, lines).map_err(|e| io(&scratch, &e))?;
+    // A new file of this user with a name nobody can guess: in a shared folder another user could
+    // otherwise prepare it and name the keys that count.
+    let scratch = std::env::temp_dir().join(format!(
+        "cylinder-signers-{}",
+        crate::fsutil::random_hex(16)
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&scratch)
+        .and_then(|mut f| f.write_all(lines.as_bytes()))
+        .map_err(|e| io(&scratch, &e))?;
     let mut found = None;
     for publisher in publishers.keys() {
         let mut cmd = Command::new("ssh-keygen");

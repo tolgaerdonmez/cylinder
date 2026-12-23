@@ -10,7 +10,6 @@ publish = false
 [dependencies]
 cylinder-core-macros = { path = "../cylinder-core-macros" }
 futures = "0.3"
-hmac = "0.13"
 rusqlite = { version = "0.40", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

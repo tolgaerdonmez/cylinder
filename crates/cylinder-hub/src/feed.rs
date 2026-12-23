@@ -97,7 +97,8 @@ fn level(entry: &Entry) -> Level {
         | "k8s.role.mint"
         | "ssh-keys.register"
         | "priv.signed"
-        | "approval.passphrase.set" => Level::Attention,
+        | "approval.passphrase.set"
+        | "approval.passphrase.wrong" => Level::Attention,
         a if ["device.", "box.", "roster."]
             .iter()
             .any(|p| a.starts_with(p)) =>
@@ -111,7 +112,7 @@ fn level(entry: &Entry) -> Level {
         "grant.denied" if matches!(decided_by, Some("policy" | "orchestrator")) => Level::Notable,
         "grant.denied" => Level::Attention,
         "grant.ended" if by_owner(decided_by) => Level::Attention,
-        "grant.failed" => Level::Notable,
+        "grant.failed" | "grant.issue_failed" => Level::Notable,
         _ => Level::Routine,
     }
 }
