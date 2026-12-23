@@ -64,31 +64,12 @@ import Testing
         #expect(dropped?.lines.last == "Your answer came later and did not count.")
     }
 
-    @Test func theRequesterIsSeenOrNot() throws {
-        let strong = try #require(fixtures.strongRequest.content)
-        #expect(
-            Wording.observed(strong.requester, on: "devbox")
-                == "devbox saw: user worker, known by its lease · already holds g_7c1e")
-        let advisory = try #require(fixtures.advisoryRequest.content)
-        #expect(Wording.observed(advisory.requester, on: "mac") == "mac could not see who asks")
-        // Known only by what the caller says about itself.
-        let claimed = try #require(fixtures.hostileTextRequest.content)
-        #expect(Wording.observed(claimed.requester, on: "devbox").hasSuffix("by its own word only"))
-    }
-
     @Test func aNameInACommandIsOneWord() {
         #expect(Wording.shellWord("phone") == "phone")
         #expect(Wording.shellWord("old phone") == "'old phone'")
         #expect(Wording.shellWord("x; rm -rf ~") == "'x; rm -rf ~'")
         #expect(Wording.shellWord("it's $(id)") == "'it'\\''s $(id)'")
         #expect(Wording.shellWord("--all") == "'--all'" && Wording.shellWord("") == "''")
-    }
-
-    @Test func boxesUnderTheTitle() {
-        let boxes = fixtures.boxes
-        #expect(Wording.boxes([boxes[0], boxes[2]], now: now).text == "devbox and mac connected · just now")
-        let silent = Wording.boxes(boxes, now: now)
-        #expect(silent.text == "harbor is silent, last seen 3 days ago" && !silent.isGood)
     }
 }
 
@@ -109,7 +90,7 @@ import Testing
         let background = Tone.RGB(dark ? 0x1E1E1E : 0xFFFFFF)
         let text = moreContrast ? 7.0 : 4.5
         #expect(contrast(rgb(.dangerFill), Tone.RGB(0xFFFFFF)) >= text)
-        for (tone, tint) in [(Tone.danger, Tone.dangerTint), (.word, .wordTint), (.caution, .cautionTint)] {
+        for (tone, tint) in [(Tone.danger, Tone.dangerTint), (.caution, .cautionTint)] {
             #expect(contrast(rgb(tone), background) >= text, "\(tone)")
             #expect(contrast(rgb(tone), rgb(tint)) >= text, "\(tone) on its tint")
         }

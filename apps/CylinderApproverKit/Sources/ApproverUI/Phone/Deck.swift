@@ -1,6 +1,5 @@
-// What happens to the cards: their order, swiping, answering, the undo of a denial. The views only draw it.
-// What an answer says, and whether it may go out, is decided by the core (`DecisionProviding`); a card
-// hands back exactly what it draws.
+// What happens to the cards of the iPhone: their order, swiping, and how a card leaves. What becomes of an
+// answer is in `Answering`; the views only draw it.
 //
 // SwiftUI: a change without animation right before an animated one can keep that one from ever starting,
 // and the card then stays where it was. So everything that belongs together changes in one animated step.
@@ -12,21 +11,7 @@ import SwiftUI
 /// The iPhone app's first page. One per app, held by the app itself, which tells it when it leaves the
 /// screen: a denial that can still be undone is sent then.
 @MainActor @Observable
-public final class Deck {
-    /// The waits. Tests set shorter ones.
-    struct Pace {
-        /// How long a denial can be taken back. Nothing is sent in that time.
-        var undo: Duration = .seconds(6)
-        /// How long an approval can be ended from the deck.
-        var told: Duration = .seconds(9)
-        /// How long a card has to be held at the far end when no Face ID follows.
-        var hold: Duration = .milliseconds(400)
-        /// Long enough to read what was allowed before the card goes.
-        var done: Duration = .milliseconds(480)
-        var short: Duration = .milliseconds(120)
-        var look: Duration = .milliseconds(200)
-    }
-
+public final class Deck: Answering {
     /// A yes takes a longer way than a no. Where no Face ID follows, it also has to be held there for a
     /// moment: a flick, a brush of the hand or a phone in the pocket never holds still at the far end.
     static let yesAt: CGFloat = 156
@@ -34,23 +19,9 @@ public final class Deck {
     /// How far a card goes that leaves the screen.
     private static let away: CGFloat = 760
 
-    let session: any SessionProviding
-    @ObservationIgnored let pace: Pace
-    @ObservationIgnored var reduceMotion = false
-
-    /// All that wait, the top one first. A new request never takes the place of the top one.
-    private(set) var cards: [Card] = []
     /// On their way off the screen.
     private(set) var leaving: [Card] = []
-    /// Answered here. Kept until the hub's list has them no more, or until they have to come back.
-    private(set) var answered: [Card] = []
-    private(set) var outcomes: [Outcome] = []
-    /// Nothing lies over the deck. Only then a request counts as seen.
-    var isShown = false { didSet { if isShown != oldValue { watch() } } }
 
-    /// Put away while the hub still listed them, by the digest of what was put away.
-    @ObservationIgnored private var gone: [String: String] = [:]
-    @ObservationIgnored private var sending: Set<String> = []
     /// A link asked for it while the top card could not give way.
     @ObservationIgnored private var wanted: String?
     /// The card under the thumb. `nil` with `isDragged`: it was taken from it, and the finger does nothing
@@ -58,150 +29,48 @@ public final class Deck {
     @ObservationIgnored private var dragged: Card?
     @ObservationIgnored private var isDragged = false
     @ObservationIgnored private var holding: Task<Void, Never>?
-    @ObservationIgnored private var following: Task<Void, Never>?
 
     public convenience init(session: any SessionProviding) { self.init(session: session, pace: Pace()) }
 
-    init(session: any SessionProviding, pace: Pace) {
-        self.session = session
-        self.pace = pace
-        update()
-        follow()
-    }
+    override init(session: any SessionProviding, pace: Pace) { super.init(session: session, pace: pace) }
 
-    isolated deinit { following?.cancel() }
-
+    /// The first of `cards`. A new request never takes its place.
     var top: Card? { cards.first }
-    var outcome: Outcome? { outcomes.last }
-    /// How many can still be decided.
-    var count: Int { cards.count { $0.stand != .over && $0.stand != .waitingForBox } }
     var canPutOff: Bool { cards.count > 1 && top?.isListed == true }
     /// While this is `false` a yes takes more than a tap or a flick.
     var willAsk: Bool { session.presence.willAsk }
-    /// Sent, and the box has not picked it up.
-    var underWay: [Card] { (answered + cards).filter { $0.stand == .waitingForBox } }
 
     // MARK: What the core says
 
-    private struct Facts: Equatable {
-        struct Held: Equatable {
-            let id: String
-            let request: RequestModel?
-            let phase: DecisionPhase
-            let revision: Int
-            let ticks: Set<Int>?
-            let scope: GrantScope?
-        }
-        let isPaired: Bool
-        let requests: [RequestModel]
-        let held: [Held]
-    }
+    override var current: Card? { top }
+    /// The first three are followed live.
+    override var followed: [Card] { Array(cards.prefix(3)) }
+    override var all: [Card] { cards + leaving + answered }
+    override var change: Animation? { .snappy(duration: 0.3) }
 
-    private var isPaired: Bool { if case .paired = session.phase { true } else { false } }
-
-    private var facts: Facts {
-        Facts(
-            isPaired: isPaired, requests: session.pending.requests,
-            held: (cards + answered).compactMap { card in
-                card.decision.map {
-                    Facts.Held(
-                        id: card.id, request: $0.request, phase: $0.phase, revision: $0.revision, ticks: $0.confirmed,
-                        scope: $0.scope)
-                }
-            })
-    }
-
-    private func follow() {
-        following = Task { [weak self] in
-            var last: Facts?
-            for await facts in Observations({ [weak self] in self?.facts }) {
-                guard let self, let facts else { return }
-                if facts != last { update() }
-                last = facts
-            }
-        }
-    }
-
-    /// Takes over what the core holds now.
-    func update() {
-        guard isPaired else { return clear() }
-        let listed = session.pending.requests
-        let byID = Dictionary(listed.map { ($0.id, $0) }) { first, _ in first }
-        gone = gone.filter { byID[$0.key]?.digest == $0.value }
-        let isFirst = cards.isEmpty && leaving.isEmpty && answered.isEmpty
-        withAnimation(isFirst ? nil : .snappy(duration: 0.3)) {
-            for card in answered { followAnswered(card, byID[card.id]) }
-            for card in cards { followWaiting(card, byID[card.id]) }
-            let top = top
-            cards.removeAll { $0 !== top && isMoot($0) }
-            arrange(listed)
-        }
+    override func update() {
+        super.update()
         if let wanted, top?.motion != .asking {
             self.wanted = nil
             show(wanted)
         }
-        watch()
     }
 
-    private func followWaiting(_ card: Card, _ listed: RequestModel?) {
-        let wasListed = card.isListed
-        card.isListed = listed != nil
-        let isOther = card.take(listed)
-        guard card === top else { return }
-        // Not what the thumb took hold of, or nothing to decide any more.
-        if isOther || card.stand != .open, card.motion == .resting, card.x != 0 || card.armed != nil { takeFromThumb(card) }
-        if wasListed, listed == nil, card.phase == .open, let decision = card.decision { Task { await decision.reload() } }
+    /// Not what the thumb took hold of, or nothing to decide any more.
+    override func currentChanged(_ card: Card, isOther: Bool) {
+        if card.motion == .resting, card.x != 0 || card.armed != nil { takeFromThumb(card) }
     }
 
-    /// Behind the top one nobody has to hear that a request is over.
-    private func isMoot(_ card: Card) -> Bool {
-        guard !card.isAnswered else { return false }
-        switch card.stand {
-        case .over:
-            if card.isListed { gone[card.id] = card.request?.digest }
-            return true
-        case .open: return !card.isListed
-        case .loading, .notDelivered, .waitingForBox: return false
-        }
-    }
-
-    private func followAnswered(_ card: Card, _ listed: RequestModel?) {
-        card.isListed = listed != nil
-        let isOther = card.take(listed)
-        if let outcome = outcomes.first(where: { $0.card === card && $0.stage == .undo }) {
-            // The denial was for other bytes: nothing is sent.
-            if isOther { return comeBack(card) }
-            if card.stand == .over {
-                // Somebody was faster. The bar says who.
-                outcome.stage = .sent
-                outcome.until = .now + pace.told / .seconds(1)
-            }
-            return
-        }
-        guard !sending.contains(card.id) else { return }
-        switch card.phase {
-        case .open, .notDelivered, .refusedByBox: comeBack(card)
-        case .loading, .working, .waitingForBox: break
-        default: if listed == nil { answered.removeAll { $0 === card } }
-        }
-    }
-
-    /// An answer came to nothing: its card lies behind the top one again, and the bar says so.
-    private func comeBack(_ card: Card) {
-        answered.removeAll { $0 === card }
+    override func comeBack(_ card: Card) {
         leaving.removeAll { $0 === card }
-        outcomes.removeAll { $0.card === card }
-        (card.x, card.opacity, card.armed, card.hold, card.motion) = (0, 1, nil, 0, .resting)
-        cards.insert(card, at: min(1, cards.count))
-        guard card !== top else { return }
-        add(Outcome(.deny, card, .sent, lasting: pace.told))
+        super.comeBack(card)
     }
 
     /// The top one stays. Then what he opened or answered himself, what this device may decide in the order
     /// of the hub's list, what only another device may, and last what he put off.
-    private func arrange(_ listed: [RequestModel], keepsTop: Bool = true) {
-        let known = Set((cards + answered).map(\.id))
-        let new = listed.filter { !known.contains($0.id) && gone[$0.id] == nil }.map { Card($0.id, $0) }
+    override func arrange(_ listed: [RequestModel]) { arrange(listed, keepsTop: true) }
+
+    private func arrange(_ listed: [RequestModel], keepsTop: Bool) {
         let places = Dictionary(listed.enumerated().map { ($1.id, $0) }) { first, _ in first }
         let later = Dictionary(session.pending.postponed.enumerated().map { ($1, $0) }) { first, _ in first }
         func rank(_ card: Card, _ place: Int) -> (Int, Int) {
@@ -209,7 +78,7 @@ public final class Deck {
             if let put = later[card.id] { return (3, put) }
             return (card.request?.canDeny == false ? 2 : 1, listedAt)
         }
-        let all = cards + new
+        let all = cards + newCards(listed)
         let fixed = keepsTop ? Array(cards.prefix(1)) : []
         let rest = all.dropFirst(fixed.count).enumerated().map { (card: $1, rank: rank($1, $0)) }
             .sorted { $0.rank < $1.rank }.map(\.card)
@@ -217,33 +86,17 @@ public final class Deck {
         if next.map(\.id) != cards.map(\.id) { cards = next }
     }
 
-    /// The first three are followed live, the top one counts as seen.
-    private func watch() {
-        for card in cards.prefix(3) { card.open(session) }
-        let seen = isShown ? top : nil
-        for card in cards + leaving + answered where card !== seen { card.decision?.setOnScreen(false) }
-        seen?.decision?.setOnScreen(true)
-    }
-
-    private func clear() {
+    override func clear() {
         holding?.cancel()
-        for card in cards + leaving + answered { card.decision?.setOnScreen(false) }
-        (cards, leaving, answered, outcomes) = ([], [], [], [])
-        (gone, sending, wanted, dragged) = ([:], [], nil, nil)
+        super.clear()
+        (leaving, wanted, dragged) = ([], nil, nil)
     }
 
     // MARK: Where the app is
 
-    /// The app leaves the screen. Every denial that could still be taken back goes out now: nothing waits
-    /// for him to come back. Call it while the session still counts as in front. The task ends when they
-    /// are sent; `nil`: there were none.
-    public func appLeaves() -> Task<Void, Never>? {
+    public override func appLeaves() -> Task<Void, Never>? {
         if let top, top.motion == .resting { takeFromThumb(top) }
-        let open = outcomes.filter { $0.stage == .undo }
-        guard !open.isEmpty else { return nil }
-        // At once, up to the first wait: a moment later the session is in the background and signs nothing.
-        let sent = open.map { outcome in Task.immediate { await self.send(outcome) } }
-        return Task { for one in sent { await one.value } }
+        return super.appLeaves()
     }
 
     /// Back after it was away: a new look, so the order is that of the list again.
@@ -268,33 +121,11 @@ public final class Deck {
             answered.removeAll { $0 === card }
             leaving.removeAll { $0 === card }
             cards.removeAll { $0 === card }
-            (card.x, card.opacity, card.armed, card.motion) = (0, 1, nil, .resting)
+            card.layBack()
             cards.insert(card, at: 0)
             outcomes.removeAll { $0.card === card }
         }
         watch()
-    }
-
-    // MARK: What is set on a card
-
-    func tick(_ position: Int, of card: Card) {
-        guard card.motion == .resting, let drawn = card.drawn else { return }
-        withAnimation(.snappy(duration: 0.22)) {
-            card.decision?.confirm(position, !drawn.ticks.contains(position), of: drawn.request)
-            _ = card.take(nil)
-        }
-        Feel.now(.tick)
-    }
-
-    func pick(_ scope: GrantScope, of card: Card) {
-        guard card.motion == .resting, let request = card.request else { return }
-        withAnimation(.snappy) {
-            card.decision?.pick(scope, of: request)
-            // One run has its own end: a time picked before must not go along unseen.
-            card.lifetime = nil
-            _ = card.take(nil)
-        }
-        Feel.now(.tick)
     }
 
     // MARK: Swiping
@@ -367,11 +198,11 @@ public final class Deck {
             return abs(card.x) > 90 || abs(velocity) > 900 && abs(card.x) > 24 ? putAway() : putBack(card)
         }
         switch card.armed {
-        case .approve? where willAsk || card.isHeld: approve(card)
-        case .deny?: deny(card)
+        case .approve? where willAsk || card.isHeld: ask(card)
+        case .deny?: refuse(card)
         // A quick flick is enough for a no, which can be taken back, and never for a yes: Face ID looks at
         // once, or not at all, so the way of the thumb is the decision.
-        case nil where card.x < -36 && velocity < -900 && card.strain == 0: deny(card)
+        case nil where card.x < -36 && velocity < -900 && card.strain == 0: refuse(card)
         default: putBack(card)
         }
     }
@@ -383,7 +214,7 @@ public final class Deck {
         if card.x != 0 || card.armed != nil || card.strain != 0 { putBack(card) }
     }
 
-    private func putBack(_ card: Card, saying text: String? = nil, along: () -> Void = {}) {
+    private func putBack(_ card: Card, saying text: String? = nil, along: () -> Void) {
         withAnimation(.spring(duration: 0.42, bounce: reduceMotion ? 0 : 0.28)) {
             along()
             card.motion = .resting
@@ -391,6 +222,8 @@ public final class Deck {
             if let text { card.said = text }
         }
     }
+
+    override func putBack(_ card: Card, saying text: String? = nil) { putBack(card, saying: text) {} }
 
     /// The card says what is missing. `along` changes in the same step.
     private func bump(_ card: Card, _ block: Block?, along: () -> Void = {}) {
@@ -423,7 +256,7 @@ public final class Deck {
             }
             return
         }
-        approve(card)
+        ask(card)
     }
 
     func deny() {
@@ -432,63 +265,26 @@ public final class Deck {
         withAnimation(.snappy(duration: 0.12)) { card.armed = .deny }
         Task {
             try? await Task.sleep(for: pace.short)
-            if card === top, card.armed == .deny { deny(card) }
+            if card === top, card.armed == .deny { refuse(card) }
         }
     }
 
     /// Face ID as a part of the motion: the card waits on its way out until the answer has arrived.
-    private func approve(_ card: Card) {
-        guard card.motion == .resting, card.blockOfYes(session.connection) == nil, let decision = card.decision,
-            let request = card.request
-        else { return putBack(card) }
-        let options = card.options
+    override func asks(_ card: Card, _ change: () -> Void) {
         withAnimation(.spring(duration: 0.4, bounce: 0.15)) {
-            card.motion = .asking
+            change()
             card.armed = .approve
             card.hold = 0
             card.x = reduceMotion ? 0 : 72
-            card.said = nil
-        }
-        Task {
-            await decision.approve(request, options)
-            await approved(card)
         }
     }
 
-    private func approved(_ card: Card) async {
-        // It may have gone with the pairing.
-        guard cards.contains(where: { $0 === card }) else { return }
-        guard card.wasApprovedHere else {
-            Feel.now(.blocked)
-            let text = card.decision?.notice.flatMap(Words.notApproved)
-            if text != nil { card.decision?.dismissNotice() }
-            putBack(card, saying: text)
-            return update()
-        }
-        Feel.now(.done)
-        try? await Task.sleep(for: pace.done)
-        guard card === top else { return }
-        leave(card, .approve)
-    }
-
-    /// Nobody hears of it before the time to undo it is over.
-    private func deny(_ card: Card) {
-        guard card.motion == .resting, card.blockOfNo(session.connection) == nil else { return putBack(card) }
-        leave(card, .deny)
-    }
-
-    private func leave(_ card: Card, _ verdict: DecisionVerdict) {
-        let isDenied = verdict == .deny
-        let outcome = Outcome(verdict, card, isDenied ? .undo : .sent, lasting: isDenied ? pace.undo : pace.told)
+    override func leave(_ card: Card, _ verdict: DecisionVerdict) {
         withAnimation(.spring(duration: 0.42, bounce: 0)) {
             card.motion = .leaving
             card.armed = verdict
-            card.said = nil
-            card.isAnswered = true
-            cards.removeAll { $0 === card }
-            answered.append(card)
-            fly(card, isDenied ? -1 : 1)
-            add(outcome)
+            fly(card, verdict == .deny ? -1 : 1)
+            settle(card, verdict)
         } completion: {
             self.landed(card)
         }
@@ -502,49 +298,6 @@ public final class Deck {
 
     private func landed(_ card: Card) { leaving.removeAll { $0 === card && $0.motion == .leaving } }
 
-    private func add(_ outcome: Outcome) {
-        outcomes.append(outcome)
-        Task {
-            while outcomes.contains(where: { $0 === outcome }), outcome.isHeld || outcome.until > .now {
-                try? await Task.sleep(for: min(pace.look, max(.milliseconds(5), .seconds(outcome.until.timeIntervalSinceNow))))
-            }
-            // Taken back, or sent when the app left.
-            guard outcomes.contains(where: { $0 === outcome }) else { return }
-            if outcome.stage == .undo { await send(outcome) } else { remove(outcome) }
-        }
-    }
-
-    private func remove(_ outcome: Outcome) { withAnimation(.snappy) { outcomes.removeAll { $0 === outcome } } }
-
-    /// The denial goes out. When it does not, its card comes back.
-    private func send(_ outcome: Outcome) async {
-        guard outcome.stage == .undo, let request = outcome.card.request else { return }
-        let card = outcome.card
-        outcome.stage = .sent
-        sending.insert(card.id)
-        remove(outcome)
-        await card.decision?.deny(request, note: NoteText.toSend(card.note))
-        sending.remove(card.id)
-        if card.phase == .open, card.decision?.notice == nil { card.said = Words.notDenied }
-        update()
-    }
-
-    func sendAgain() {
-        guard let card = top, card.motion == .resting, case .notDelivered(let verdict) = card.stand,
-            let decision = card.decision
-        else { return }
-        withAnimation(.snappy) { card.motion = .asking }
-        Task {
-            await decision.sendAgain()
-            guard cards.contains(where: { $0 === card }) else { return }
-            card.motion = .resting
-            if card.wasApprovedHere { return leave(card, .approve) }
-            // A denial that arrived says nothing more.
-            if card.stand == .over || card.stand == .waitingForBox, verdict == .deny, card.isMine { return putAway() }
-            update()
-        }
-    }
-
     /// The next card, without a decision on this one: it goes to the end.
     func later() {
         guard let card = top, card.motion == .resting, canPutOff else { return }
@@ -557,8 +310,7 @@ public final class Deck {
         watch()
     }
 
-    /// Takes a card away that has nothing to decide.
-    func putAway() {
+    override func putAway() {
         guard let card = top, card.motion == .resting, card.stand != .open else { return }
         withAnimation(.spring(duration: 0.42, bounce: 0)) { drop(card) } completion: { self.landed(card) }
         watch()
@@ -572,42 +324,10 @@ public final class Deck {
         fly(card, card.x == 0 ? 0 : card.x > 0 ? 1 : -1)
     }
 
-    // MARK: Afterwards
-
-    /// Writing a note stops the time; closing the note sends the no.
-    func hold(_ outcome: Outcome, _ isHeld: Bool) {
-        outcome.isHeld = isHeld
-        if !isHeld { outcome.until = .now + 1.6 }
-    }
-
-    /// The undo of an approval: ends the access it gave.
-    func end(_ outcome: Outcome) {
-        guard outcome.ended == nil, case .decidedHere(let receipt) = outcome.card.phase, let grant = receipt.grant
-        else { return }
-        Feel.now(.arm)
-        withAnimation(.snappy) {
-            outcome.ended = grant
-            outcome.until = .now + pace.told / .seconds(1)
-        }
-        Task {
-            let grants = session.grants
-            // It is new: the hub's list may not have it yet.
-            if !grants.grants.contains(where: { $0.id == grant }) { await grants.refresh() }
-            outcome.isUnlisted = !grants.grants.contains { $0.id == grant }
-            await grants.end(grant)
-        }
-    }
-
     func undo(_ outcome: Outcome) {
-        guard outcome.stage == .undo, outcomes.contains(where: { $0 === outcome }) else { return }
-        let card = outcome.card
-        // From here on nobody sends it.
-        outcome.stage = .sent
-        Feel.now(.tick)
+        guard let card = recall(outcome) else { return }
         // First it lies beside the deck again, then it comes back in.
         leaving.removeAll { $0 === card }
-        answered.removeAll { $0 === card }
-        (card.isAnswered, card.opacity, card.motion) = (false, 1, .resting)
         card.x = reduceMotion ? 0 : -Self.away
         // One that asks for Face ID keeps its place.
         cards.insert(card, at: top?.motion == .asking ? 1 : 0)
@@ -617,23 +337,4 @@ public final class Deck {
             putBack(card) { outcomes.removeAll { $0 === outcome } }
         }
     }
-}
-
-extension Card {
-    /// The box took this device's answer, or it is on its way there.
-    var isMine: Bool {
-        switch phase {
-        case .decidedHere, .waitingForBox: true
-        default: false
-        }
-    }
-
-    var receipt: DecisionReceipt? {
-        switch phase {
-        case .decidedHere(let receipt), .waitingForBox(let receipt, _): receipt
-        default: nil
-        }
-    }
-
-    var wasApprovedHere: Bool { receipt?.decision == .approve }
 }

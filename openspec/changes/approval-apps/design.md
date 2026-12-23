@@ -51,13 +51,13 @@ Facts checked on 2026-12-22 that shape the design:
  │                    transports, reachability diagnosis                 │
  │ ApproverCore       pairing, session, pending, decision flow, grants,  │  observable state, no UI
  │                    activity, roster, cache, notification policy       │
- │ ApproverUI         the deck (iPhone), panel and window (Mac), words   │  SwiftUI
+ │ ApproverUI         the deck (iPhone), the panel (Mac), words         │  SwiftUI
  │ FakeHub            the hub in process and as a loopback server        │  tests, previews, development
  └───────────────────────────────────────────────────────────────────────┘
         ▲                         ▲                          ▲
  apps/ApproverMac          apps/ApproverIOS           apps/ApproverWidget
  menu bar panel,           the deck, QR scanner,      count + age,
- windows, runs             background refresh,        opens the app
+ settings, runs            background refresh,        opens the app
  `cy device pair`          badge, links
 ```
 
@@ -78,14 +78,23 @@ Data flow for one approval: the event stream says a request changed → `Approve
 
 A `cylinder-approver://request/<id>` link brings that card to the top; one that is over says how it ended.
 
-**Mac**: one menu bar item. Until the owner has chosen one of three new lists, it keeps the layout "Inbox" he chose on 2026-12-22, where a request is read like a short letter. Its panel is the Requests list, 370 points wide. An opened request widens the panel to 720 points and two columns: the agent's words left, cylinder's facts right, both in view at once. Requests, Access, Activity and Boxes and devices are also in a normal window with a sidebar, because lists of this length do not belong in a menu bar panel, and a link needs a place to open. The Boxes pane pairs a phone and removes devices by running `cy device pair --json` and `cy device remove`.
+**Mac: one request at a time, in one panel.** The owner chose it on 2026-12-23 and turned down three denser lists, because everything spoke at once. One menu bar item opens one panel, 440 points wide, and every page has the whole of it.
+
+| Place | Content |
+|---|---|
+| **The list** | "8 waiting", and one line for each: what a yes would give, in cylinder's words, "and 2 more". A small warning symbol only where he should look closely, the time only below ten minutes. No colour otherwise, no text of an agent, no answer. |
+| **An open request** | The whole panel, always 600 points high, so that the two answers are always in the same place. After an answer the next one is there. What can still be done about the last answer (Undo, Say why, End it) stands in the top corner. |
+| **Below the list** | "3 with access", "Earlier", "Machines" and a menu with the settings. Each opens in the panel, with one way back. "Machines" adds a phone and removes devices by running `cy device pair --json` and `cy device remove`. |
+| **Settings** | A window of its own. |
+
+Where the menu bar hides the item, a link opens the same panel in a small window. What the closed line leaves out (who asks, the machine, the risk lines) is on the open request before a yes is possible; that is safe because a line has no answer.
 
 ### Two voices
 
 A reader can tell who speaks without reading a label.
 
-- **What an agent wrote** stands on the iPhone in a speech bubble, and nothing else ever does; under its tail stands who says it, and "Not checked." In the Mac app it is in the serif face and in quotation marks, signed "Written by the agent. cylinder has not checked it." The names it gives itself are in quotation marks on both and never stand unquoted inside a sentence of cylinder or of the app.
-- **What cylinder or the app says** is in the system face and outside every bubble; in the Mac app it stands under "cylinder checked".
+- **What an agent wrote** stands in a speech bubble, and nothing else ever does; under its tail stands who says it, and "Not checked." The names it gives itself are in quotation marks and never stand unquoted inside a sentence of cylinder or of the app.
+- **What cylinder or the app says** stands outside every bubble.
 - **Agent text on a request, in its row and in the earlier requests comes only from signed bytes that verify.** A request that does not verify shows the check that failed, and none of its content. Grants and activity have no signature. The page of a grant still shows why the access exists: from the signed request when that is among the earlier ones and verifies, otherwise from the hub's list with "Nobody has checked it."
 
 ### A card
@@ -114,20 +123,18 @@ A swipe to the right approves without a look at the button, so it is made hard t
 
 **A denial can be undone for six seconds**, and in that time nothing is signed or sent. When the app is left, it goes out at once: nothing waits for him to come back. When it cannot go out, or when the request changed, its card comes back and says so. A crash in these seconds sends nothing, and the request still waits. An approval has no undo; the same bar offers to end the access.
 
-### Request screen of the Mac app
+### An open request on the Mac
 
-Built only from the verified signed body, in this order (contract 1.8 allows the explanation to stand first):
+The same content as a card, from the same verified signed body and mostly the same views, in another order: on a Mac nothing has to be found by swiping, so what a yes gives comes first and is the largest text.
 
-1. Dangerous only: the danger band with the word "Strong", or "High-risk" when an orchestrator may decide it too, the widest access, the owner's labels and the time left.
-2. Who asks. What the agent claims (job, harness) is quoted, with "names given by the agent"; what the box observed (`requester.observed`) is a line of its own. The advisory label when the box is not enforced. The time left.
-3. Not dangerous: cylinder's one line, with tier, widest access, target and longest lifetime. So a fact stands above the agent's words in both cases.
-4. The agent's explanation, what it wants to do and why, as a letter, in full.
-5. "cylinder checked", with one line on who may answer: only the owner, or his orchestrator too, and then the first answer counts. Each capability with cylinder's plain words, verdict, access and the owner's labels, then the canonical string in a monospaced face, never truncated. On a dangerous request with a tick.
-6. Cylinder's risk lines, without a tick. On a dangerous request they stand above the capabilities, under the same heading, so that nobody gets to the ticks and to approve past them.
-7. The terms: lifetime and mode, and a shorter lifetime (presets up to the request's maximum; none for one run). For a job's request first how far the approval reaches, and the command.
-8. A one-line note for the agent, sent with an approval or a denial. On the Mac it is next to the buttons.
+1. "Strong request" or "High-risk request" with the symbol; the time left when it is short. For most requests nothing.
+2. What a yes gives, one line per capability, with a tick where the owner may choose. The whole line is the target.
+3. One paragraph: what it can do and how long, where it runs and as whom, and in orange what speaks against it (an advisory box, nobody seen by the box). "Shorten", "Exact permissions" and "Add a note" below it.
+4. The agent's explanation in its bubble.
 
-The actions are in a bar at the bottom. One action further: raw JSON, digest, box key fingerprint. When the request is over, how it ended stands on top and the request stays readable below.
+**Reading comes before the yes.** When all of this does not fit, the place of the yes says "Read on" and leads to the end. The view reports what was in view together with which request, which bytes and which visit it showed, so an old report never counts for a new request.
+
+**The pointer never has to move, and never hits the wrong thing.** Deny left, yes right, 44 points high, at least 24 apart, in the same place for every request. Touch ID stands where the yes was and is no button, "Cancel" where the no was. A place that has changed takes no click for longer than a double click lasts. In the list nothing moves while the pointer is on it.
 
 When a running job asks for more (contract 1.9, `subject.scopes`), the owner picks "Only this run", picked at first, or "Until the job ends". The pick is signed as `constraints.scope`; changing it restarts the first second. If "Until the job ends" is the only offer, nothing is picked: the wide choice is never the default. The command the job names stands with it as the agent's words, whole, each argument with visible borders; nobody checks what runs. A hub without `features.scope` gets no scope, and only one run is offered. The picker stands above the lifetime. A request somebody else decided names no pick, because nobody here knows it.
 
@@ -142,10 +149,10 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | | Harmless | Dangerous |
 |---|---|---|
 | Card | "Request" | "Strong request" or "High-risk request" with a warning symbol, orange |
-| In the Mac app's lists | normal row, dot | first, opaque tinted row with a red edge, warning symbol, the word "strong" |
-| Header in the Mac app | neutral | red danger header |
+| In the Mac app's list | a line without colour | first, with a small orange warning symbol |
+| An open request on the Mac | begins with what a yes gives | "Strong request" or "High-risk request" with the symbol, orange, above it |
 | Capabilities | plain | those that need a look marked |
-| Default action | Approve (prominent), right | iPhone: none; "Tick first" stands in the place of approve. Mac: Deny (prominent), in the place where approve is otherwise |
+| The place of approve | Approve | says what is missing ("Tick first", "One more tick") and approves nothing |
 | Before approve | nothing; in parts every tick is set | tick each capability that is not automatic; in parts only the automatic ones are ticked, and one more is enough |
 | Presence prompt | names title and box | the same |
 | Both | approve only on the opened request or the top card, inactive for the first second, one request at a time. A Mac asks for Touch ID every time; on an iPhone one Face ID can count for five minutes | |
@@ -157,10 +164,10 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Not paired | Pairing start: scan or paste a link |
 | Pairing: key check | The device's six words, large, the owner key fingerprint, "confirm on your Mac only when they are exactly these"; countdown of the offer |
 | Pairing rejected, expired, fingerprint mismatch | What happened; keys deleted; start again |
-| Approved or denied here | Mac: result, the signed decision's digest and time, link to the grant. iPhone: the card goes, and a bar says it for some seconds, with "End it" or "Undo" |
-| Sent, waiting for a remote box | "Sent, waiting for <box>" and when it last checked in; on the iPhone as a card among the access until the box answers |
-| Signed and not delivered | On the card: "Send again" sends the same signature |
-| Already decided | Who, which way, when; "your answer was not sent". On the iPhone the top card says it and stays until it is put away; behind it a card goes silently |
+| Approved or denied here | The request goes and the next one is there. For some seconds a bar on the iPhone and the top corner on the Mac say it, with "End it" or "Undo" |
+| Sent, waiting for a remote box | "Sent, waiting for <box>" and when it last checked in; as an entry among the access until the box answers |
+| Signed and not delivered | "Send again" sends the same signature |
+| Already decided | Who, which way, when; "your answer was not sent". The top card or the open request says it and stays until it is put away; behind it a request goes silently |
 | Decided by an orchestrator (`word` only) | "Your orchestrator approved this" and its reason as an agent's words |
 | Expired; withdrawn | Nothing was granted; the agent has to ask again |
 | Box refused the decision | The box's reason; whether it can be decided again |
@@ -178,6 +185,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Keychain locked | "Unlock this device"; no pairing offered |
 | Biometry changed | Reading still works; pair again to approve |
 | New approver device | A notice on the first page, and one notification |
+| Touch ID failed or was cancelled | A plain sentence over the answers; nothing was approved |
 
 `apps/scripts/gallery.sh` shows each of them with made-up content.
 
@@ -188,20 +196,20 @@ Apple's guidance ("Adopting Liquid Glass", the Human Interface Guidelines page o
 | Free from system components (use these) | Never glass (content layer) |
 |---|---|
 | The segmented pickers | Capabilities, risk lines, the agent's explanation |
-| Navigation bars and toolbar items, with `ToolbarSpacer` to group them | The danger header: opaque, so its contrast never depends on what is behind |
+| Navigation bars and toolbar items, with `ToolbarSpacer` to group them | What marks a dangerous request: on an opaque ground, so its contrast never depends on what is behind |
 | Sheets, menus, alerts, confirmation dialogs, popovers | List rows and cards, the offline banner |
-| `Button` with `.glass` and `.glassProminent`: the decision bar | The six key-check words |
+| `Button` with `.glass` and `.glassProminent`: the iPhone's answers | The six key-check words |
 | `safeAreaBar` for the actions of the pairing, with the scroll edge effect | Anything inside a sheet or the Mac panel that is content |
-| The window sidebar, the Settings scene | The Mac panel: opaque, see below |
+| The Settings scene | The Mac panel: opaque, see below |
 
 - **Custom `glassEffect`: one place.** The bar that floats on the deck for some seconds after an answer is a control over content, and the system has no component for it. An allowlist file names it, and a check script enforces that there is no other. The answers are the system's glass buttons. The button that has to be held is a plain opaque shape, because it draws its own progress.
 - **The Mac panel is opaque.** On the system's popover material the window behind it decides whether a request can be read. Measured in the dark look over a white window: main text 2.9:1, secondary text and exact strings 2.1:1, links 1.1:1. In the light look over a black window section heads have 2.6:1. The opaque panel has 11.8:1 and 6.5:1 over the same white window. Reduce Transparency and Increase Contrast were not switched, because the material already fails without them.
-- **Tint** only on the prominent action. On the iPhone three colours carry a meaning and nothing else is coloured: green is yes, red is no, orange is "look closely".
+- **Tint** only on the prominent action. Three colours carry a meaning and nothing else is coloured: green is yes, red is no, orange is "look closely".
 - **No custom backgrounds** on bars or sheets; no clear variant.
 - **Widget**: `containerBackground(for: .widget)`, `widgetAccentable` for the count, a layout for the accented rendering mode.
 - **Minimum OS: iOS 26.0 and macOS 26.0.** These are the first versions with the glass components, so the code needs no second, older design. The owner's devices run 27.x; nothing was tested on 26.
 
-Accessibility: semantic text styles only; rows and the action bar stack vertically at accessibility sizes; capability and risk text wraps and is never truncated; colours with a meaning have light, dark and high-contrast values in code, so that a test measures their contrast; Reduce Transparency and Increase Contrast are handled by the system components (and checked for the danger header and the widget); with Reduce Motion states change at once and a card neither leans nor flies; every swipe is also a button and an action of the card; VoiceOver reads the fixed order with one element per capability; danger is also a symbol, a word and a position.
+Accessibility: semantic text styles on the iPhone, and on the Mac, which has no text size for all apps, three sizes in the app's settings; the iPhone's rows and action bar stack vertically at accessibility sizes; capability and risk text wraps and is never truncated; colours with a meaning have light, dark and high-contrast values in code, so that a test measures their contrast; Reduce Transparency and Increase Contrast are handled by the system components (and checked for the widget); with Reduce Motion states change at once and a card neither leans nor flies; every swipe is also a button and an action of the card; VoiceOver reads the fixed order with one element per capability; danger is also a symbol and a word.
 
 ### Before push, and where push plugs in
 

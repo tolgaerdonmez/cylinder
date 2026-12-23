@@ -12,39 +12,11 @@ struct OutcomeBar: View {
     @Environment(\.approverClock) private var clock
 
     private var card: Card { outcome.card }
-    private var box: String { card.request?.box ?? "the box" }
-    /// It lies in the deck again.
-    private var isBack: Bool { deck.cards.contains { $0 === card } }
-
-    private var text: String {
-        if isBack { return backText }
-        if outcome.stage == .undo { return NoteText.toSend(card.note) == nil ? "Denied" : "Denied, with a note" }
-        if let grant = outcome.ended {
-            if outcome.isUnlisted { return "Not ended. Look under the key." }
-            let ending = deck.session.grants.grants.first { $0.id == grant }?.ending
-            return ending.map { Wording.ending($0, box: box, now: clock.now()).title } ?? "Ending…"
-        }
-        guard outcome.verdict == .approve, card.isMine else {
-            return Wording.outcome(card.phase, box: box, now: clock.now())?.title ?? "Denied"
-        }
-        if card.stand == .waitingForBox { return "Sent to \(box)" }
-        let refused = card.drawn.map { $0.things($0.answer.refused).count } ?? 0
-        return refused == 0 ? "Allowed" : "Allowed \(card.drawn?.answer.ticked ?? 0), refused \(refused)"
-    }
-
-    private var backText: String {
-        switch card.phase {
-        case .notDelivered(let verdict, _): "Your \(verdict == .approve ? "yes" : "no") did not arrive"
-        case .refusedByBox: "\(box) refused your answer"
-        default:
-            card.decision?.notice == .changed
-                ? "A request changed" : card.said != nil ? "Not denied" : "\(box) did not take your answer"
-        }
-    }
-
+    private var isBack: Bool { deck.isBack(outcome) }
     private var isGood: Bool { outcome.verdict == .approve && !isBack && outcome.ended == nil }
 
     var body: some View {
+        let text = deck.text(outcome, now: clock.now())
         HStack(spacing: Space.m) {
             Image(systemName: isBack ? "arrow.uturn.backward" : isGood ? "checkmark" : "xmark")
                 .foregroundStyle(isBack ? Ink.care : isGood ? Ink.yes : Ink.no).accessibilityHidden(true)
@@ -63,7 +35,7 @@ struct OutcomeBar: View {
                         Text("Undo")
                     }
                 }
-            } else if isGood, case .decidedHere(let receipt) = card.phase, receipt.grant != nil {
+            } else if deck.canEnd(outcome) {
                 Button("End it") { deck.end(outcome) }.foregroundStyle(Ink.no)
             }
         }

@@ -160,12 +160,12 @@ import Testing
         let pages: [(String, AnyView)] = [
             ("deck", AnyView(DeckView(deck: deck))),
             ("access", AnyView(AccessPage(deck: deck, navigation: navigation))),
-            ("grant", AnyView(GrantPage(session: session, reference: fixtures.partialGrant.id))),
-            ("gone grant", AnyView(GrantPage(session: session, reference: GrantRef(box: "x", id: "g_0")))),
-            ("automatic", AnyView(AutomaticPage(session: session, navigation: navigation))),
+            ("grant", AnyView(GrantDetails(session: session, reference: fixtures.partialGrant.id))),
+            ("gone grant", AnyView(GrantDetails(session: session, reference: GrantRef(box: "x", id: "g_0")))),
+            ("automatic", AnyView(AutomaticList(session: session) { _ in })),
             ("earlier", AnyView(EarlierPage(session: session, navigation: navigation))),
             ("activity", AnyView(ActivityPage(session: session) { _ in })),
-            ("machines", AnyView(MachinesPage(session: session))),
+            ("machines", AnyView(MachineList(session: session))),
         ]
         for (name, page) in pages {
             for size in [DynamicTypeSize.large, .accessibility5] {

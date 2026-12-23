@@ -4,86 +4,6 @@ import ApproverCore
 import HubClient
 import SwiftUI
 
-struct Chip: View {
-    enum Look { case strong, word, caution, plain, filledDanger }
-    let text: String
-    var look: Look = .plain
-
-    init(_ text: String, _ look: Look = .plain) {
-        self.text = text
-        self.look = look
-    }
-
-    /// How a capability, a grant or a request is approved.
-    init(tier: Tier, filled: Bool = false) {
-        self.init(Wording.tier(tier), tier == .strong || tier == .deny ? (filled ? .filledDanger : .strong) : tier == .word ? .word : .plain)
-    }
-
-    var body: some View {
-        Text(verbatim: text)
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .foregroundStyle(foreground)
-            .background(background, in: RoundedRectangle(cornerRadius: 10))
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var foreground: AnyShapeStyle {
-        switch look {
-        case .strong: AnyShapeStyle(Tone.danger)
-        case .word: AnyShapeStyle(Tone.word)
-        case .caution: AnyShapeStyle(Tone.caution)
-        case .plain: AnyShapeStyle(.secondary)
-        case .filledDanger: AnyShapeStyle(.white)
-        }
-    }
-
-    private var background: AnyShapeStyle {
-        switch look {
-        case .strong: AnyShapeStyle(Tone.dangerTint)
-        case .word: AnyShapeStyle(Tone.wordTint)
-        case .caution: AnyShapeStyle(Tone.cautionTint)
-        case .plain: AnyShapeStyle(.fill.tertiary)
-        case .filledDanger: AnyShapeStyle(Tone.dangerFill)
-        }
-    }
-}
-
-/// The title of a section of a list.
-struct SectionHead: View {
-    let title: String
-    var trailing: String?
-
-    init(_ title: String, trailing: String? = nil) {
-        self.title = title
-        self.trailing = trailing
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            if let trailing { Text(trailing).font(.subheadline).foregroundStyle(.secondary) }
-        }
-        .padding(.horizontal, Metrics.pad)
-    }
-}
-
-struct Chevron: View {
-    var body: some View {
-        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-            .accessibilityHidden(true)
-    }
-}
-
-/// cylinder's mark in front of its own line.
-struct CylinderMark: View {
-    var body: some View {
-        Image(systemName: "cylinder.split.1x2.fill").accessibilityLabel("cylinder")
-    }
-}
-
 /// How long a request still runs. Red near the end, and always in words.
 struct TimeLeft: View {
     let end: Date
@@ -179,62 +99,11 @@ struct CommandText: View {
 }
 
 /// Under every list that nobody signed.
-struct ReportNote: View {
+enum ReportNote {
     static let text = "This list is a report from your hub. The boxes did not sign it."
-    var body: some View {
-        Label(Self.text, systemImage: "info.circle")
-            .font(.footnote).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, Metrics.pad).padding(.vertical, 14)
-    }
-}
-
-/// A name and its value, as on a detail page. Below each other when the text is large.
-struct FactRow: View {
-    let name: String
-    let value: String
-    var monospaced = false
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    init(_ name: String, _ value: String, monospaced: Bool = false) {
-        self.name = name
-        self.value = value
-        self.monospaced = monospaced
-    }
-
-    var body: some View {
-        FlexRow(spacing: 12) {
-            Text(name).foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            Text(verbatim: value)
-                .font(monospaced ? .callout.monospaced() : .body).unhyphenated()
-                .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
-                .textSelection(.enabled)
-                // On the text itself too: seen once cut to one line in the app, not reproduced since.
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Metrics.pad).padding(.vertical, 8)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-/// How a list stands: a spinner before the first answer, else nothing. What is wrong with the
-/// connection is said once, by `ConnectionBanner`.
-struct ListStatus: View {
-    let state: ListState
-    let isEmpty: Bool
-    var body: some View {
-        if isEmpty, state == .loading {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(.vertical, 24)
-                .accessibilityLabel("Loading")
-        }
-    }
 }
 
 extension ListState {
-    var isStale: Bool { if case .stale = self { true } else { false } }
     var asOf: Date? {
         switch self {
         case .loading: nil
@@ -245,9 +114,6 @@ extension ListState {
 }
 
 extension View {
-    /// The last known content while the hub does not answer.
-    func dimmed(_ isStale: Bool) -> some View { opacity(isStale ? 0.55 : 1) }
-
     /// The background of the content layer. Never glass.
     func plainContent() -> some View {
         #if os(iOS)

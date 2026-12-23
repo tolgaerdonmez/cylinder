@@ -1,13 +1,41 @@
-// The one look of the iPhone app: type, colour, space and shape. Every page uses exactly this.
+// The one look of both apps: type, colour, space and shape. Every page uses exactly this.
 //
 //   Type    One family, the system's. Four sizes, two weights. Exact strings are monospaced.
+//           On the Mac 22, 17, 14 and 12, grown by the size he picked in the settings.
 //   Colour  Three, each with one meaning: green is yes, red is no, orange is "look closely".
 //           Everything else is black, grey and white.
 //   Space   4 inside a pair of lines, 8 inside a part, 16 between lines of a list and at the bubble's edge,
-//           24 between parts and at the card's edge. Nothing else.
-//   Shape   One card. What an agent wrote stands in a speech bubble, everywhere, and nothing else does.
+//           24 between parts and at the card's edge. Nothing else. On the Mac 4, 8, 12, 16 and 24.
+//   Shape   One card, on the Mac none: the panel is the card. What an agent wrote stands in a speech bubble, everywhere, and nothing else does.
 import SwiftUI
 
+#if os(macOS)
+/// The Mac has no text size that every app follows, so this one has its own, in its settings. Whoever draws
+/// with `Letters` or `Size` follows it.
+@MainActor @Observable
+public final class TextSize {
+    public static let shared = TextSize()
+    /// 1: as designed.
+    public var scale: CGFloat = 1
+    public static let choices: [(name: String, scale: CGFloat)] = [("Normal", 1), ("Larger", 1.2), ("Largest", 1.4)]
+}
+
+@MainActor
+enum Letters {
+    /// One per screen, and few screens have one.
+    static var large: Font { sized(22, .semibold) }
+    static var title: Font { sized(17, .semibold) }
+    static var strong: Font { sized(14, .semibold) }
+    static var plain: Font { sized(14) }
+    static var small: Font { sized(12) }
+    static var smallStrong: Font { sized(12, .semibold) }
+    static var exact: Font { sized(12).monospaced() }
+
+    private static func sized(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        .system(size: size * TextSize.shared.scale, weight: weight)
+    }
+}
+#else
 enum Letters {
     /// One per screen: the sentence it is about.
     static let large = Font.largeTitle.weight(.semibold)
@@ -19,12 +47,18 @@ enum Letters {
     static let smallStrong = Font.subheadline.weight(.semibold)
     static let exact = Font.footnote.monospaced()
 }
+#endif
 
 enum Space {
     static let xs: CGFloat = 4
     static let s: CGFloat = 8
+    #if os(macOS)
+    static let m: CGFloat = 12
+    static let l: CGFloat = 16
+    #else
     static let m: CGFloat = 16
     static let l: CGFloat = 24
+    #endif
     /// The column of the marks in front of a line.
     static let mark: CGFloat = 24
 }
@@ -32,7 +66,7 @@ enum Space {
 enum Corner {
     static let card: CGFloat = 32
     /// Inside a card, so that both curves share a centre.
-    static let inner: CGFloat = card - Space.m
+    static let inner: CGFloat = 16
 }
 
 /// The colours. They are in code and not in an asset catalog, so that a test can measure the contrast.
@@ -74,18 +108,28 @@ enum Ink: ShapeStyle, CaseIterable {
     static let yesButton = Ink.yesFill.rgb(dark: false, moreContrast: false).color
 }
 
-/// The one card.
+/// The one card of the iPhone.
 private struct CardShape: ViewModifier {
     let lifted: CGFloat
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.isFlat) private var isFlat
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Corner.card, style: .continuous)
-        content
-            .background(Ink.card, in: shape)
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(Ink.line, lineWidth: scheme == .dark ? 1 : 0.5) }
-            .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.10 * lifted), radius: 18, y: 8)
+        if isFlat {
+            content
+        } else {
+            let shape = RoundedRectangle(cornerRadius: Corner.card, style: .continuous)
+            content
+                .background(Ink.card, in: shape)
+                .clipShape(shape)
+                .overlay { shape.strokeBorder(Ink.line, lineWidth: scheme == .dark ? 1 : 0.5) }
+                .shadow(color: .black.opacity(scheme == .dark ? 0.5 : 0.10 * lifted), radius: 18, y: 8)
+        }
     }
+}
+
+extension EnvironmentValues {
+    /// Lines on one plain ground instead of cards and tinted boxes: the Mac's panel.
+    @Entry var isFlat = false
 }
 
 extension View {

@@ -157,17 +157,6 @@ enum Wording {
         }
     }
 
-    /// How many grants there are and who gave them. What the orchestrator approved is not the owner's.
-    static func holdings(_ approved: [GrantModel], automatic: Int) -> String {
-        func count(_ giver: GrantModel.Giver) -> Int { approved.filter { $0.giver == giver }.count }
-        let (yours, orchestrators, others) = (count(.owner), count(.orchestrator), count(.other))
-        var parts = yours > 0 || approved.isEmpty ? ["\(yours) you approved"] : []
-        if orchestrators > 0 { parts.append("\(orchestrators) your orchestrator approved") }
-        if others > 0 { parts.append("\(others) approved otherwise") }
-        if automatic > 0 || approved.isEmpty { parts.append("\(automatic) automatic") }
-        return parts.joined(separator: " · ")
-    }
-
     static func earlier(_ resolution: ResolutionModel) -> String {
         let result =
             switch resolution.state {
@@ -214,29 +203,6 @@ enum Wording {
     }
 
     // MARK: Who asks
-
-    /// What the box saw, in the box's name.
-    static func observed(_ requester: RequesterModel, on box: String) -> String {
-        var parts: [String] = []
-        if let seen = requester.observed {
-            let user = seen.user.map { "user \($0)" } ?? seen.uid.map { "user \($0)" } ?? "a user without a name"
-            let how: String =
-                switch seen.via {
-                case "lease"?: ", known by its lease"
-                case "orchestrator"?: ", your orchestrator"
-                case "env"?: ", by its own word only"
-                case let via?: ", \(via)"
-                case nil: ""
-                }
-            parts.append("\(box) saw: \(user)\(how)")
-        } else {
-            parts.append("\(box) could not see who asks")
-        }
-        if let parent = requester.parentGrant { parts.append("already holds \(parent)") }
-        return parts.joined(separator: " · ")
-    }
-
-    static func advisory(_ box: String) -> String { "Agents on \(box) could act without this approval." }
 
     // MARK: Connection
 
@@ -301,23 +267,6 @@ enum Wording {
         asOf.map { "What you see is from \(ago($0, now: now))." } ?? "Nothing was loaded yet."
     }
 
-    /// Under the title: which boxes talk to the hub.
-    static func boxes(_ boxes: [BoxModel], now: Date, isShort: Bool = false) -> (text: String, isGood: Bool) {
-        guard !boxes.isEmpty else { return ("Connected", true) }
-        let silent = boxes.filter { !$0.isFresh }
-        if isShort {
-            return silent.isEmpty
-                ? ("hub running · \(count(boxes.count, "box", "boxes"))", true)
-                : ("\(silent.count == 1 ? silent[0].id : "\(silent.count) boxes") silent", false)
-        }
-        guard silent.isEmpty else {
-            let names = silent.map(\.id)
-            let seen = silent.count == 1 ? silent[0].lastSeenAt.map { ", last seen \(ago($0, now: now))" } ?? "" : ""
-            return ("\(names.count > 2 ? "\(names.count) boxes are" : list(names) + (names.count == 1 ? " is" : " are")) silent\(seen)", false)
-        }
-        return ("\(boxes.count > 3 ? "\(boxes.count) boxes" : list(boxes.map(\.id))) connected · just now", true)
-    }
-
     // MARK: A request
 
     static func failure(_ failure: VerificationFailure?) -> String {
@@ -363,24 +312,6 @@ enum Wording {
     /// What a dangerous request is called. "Strong" only where the owner alone decides; one that is
     /// dangerous for its access may still be one an orchestrator can answer.
     static func dangerName(_ tier: Tier?) -> String { tier == .word ? "High-risk" : "Strong" }
-
-    /// Who may answer.
-    static func whoAnswers(_ tier: Tier) -> String {
-        tier == .word
-            ? "Your orchestrator may answer this too. The first answer counts." : "Only you can answer this."
-    }
-
-    /// The danger band's second line.
-    static func danger(_ content: RequestContent) -> String {
-        ([content.highestAccess.map { "\($0) access" } ?? content.title] + content.labels.map { "labelled \($0)" })
-            .joined(separator: " · ")
-    }
-
-    /// cylinder's one line about a request.
-    static func facts(_ content: RequestContent) -> String {
-        ([content.highestAccess?.rawValue, content.target].compactMap { $0 } + content.labels.map { "labelled \($0)" })
-            .joined(separator: " · ")
-    }
 
     /// How a request ended, or where its answer is. `nil` while it can be decided.
     static func outcome(_ phase: DecisionPhase, box: String, now: Date) -> Message? {
@@ -593,40 +524,15 @@ extension RequestContent {
     var labels: [String] {
         capabilities.flatMap(\.labels).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
-
-    /// The repositories, or cylinder's title when there are none.
-    var target: String {
-        guard let repos = grant?.repos, let first = repos.first else { return title }
-        return repos.count > 2 ? "\(first) and \(repos.count - 1) more" : Wording.list(repos)
-    }
 }
 
 extension GrantModel {
-    enum Giver { case owner, orchestrator, other }
-
-    /// Who approved it. Only what names the owner counts as the owner's; an orchestrator that quotes the
-    /// owner, in older records, is still the orchestrator.
-    var giver: Giver {
-        switch decidedBy {
-        case .device?, .ownerKey?, .localPresence?, .localPassphrase?: .owner
-        case .orchestrator?, .quote?: .orchestrator
-        default: .other
-        }
-    }
-
     /// The capability that matters most first.
     var sortedCapabilities: [RequestedCapability] {
         capabilities.enumerated().sorted {
             ($1.element.verdict == .strong ? 1 : 0, $1.element.access.rank, $0.offset)
                 < ($0.element.verdict == .strong ? 1 : 0, $0.element.access.rank, $1.offset)
         }.map(\.element)
-    }
-
-    /// The weightiest thing it allows, in cylinder's plain words.
-    var headline: String {
-        guard let first = sortedCapabilities.first else { return title }
-        // Without words for it, cylinder repeats the string; its title reads better.
-        return first.text == first.capability ? title : first.text
     }
 
     /// When it ends if nobody uses it, or at the latest.

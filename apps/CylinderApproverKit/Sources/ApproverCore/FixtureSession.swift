@@ -138,6 +138,9 @@ public final class FixtureDecision: DecisionProviding {
     public var isSending = false
     /// Off by default, so a preview can show the button as it is after the first second.
     public var isSettling = false
+    /// Play a prompt that waits: `approve` goes on when this turns false. Off the screen it comes down.
+    public var waitsForPresence = false
+    @ObservationIgnored private var isTakenDown = false
     /// What the screen asked for, in order.
     public private(set) var approvals: [ApprovalOptions] = []
     public private(set) var denials: [String?] = []
@@ -169,7 +172,7 @@ public final class FixtureDecision: DecisionProviding {
         return isSettling ? .settling : .ready
     }
 
-    public func setOnScreen(_ isOnScreen: Bool) {}
+    public func setOnScreen(_ isOnScreen: Bool) { if !isOnScreen { isTakenDown = true } }
 
     public func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) {
         guard phase == .open, shown == request, shown.tickable.contains(capability) else { return }
@@ -189,6 +192,13 @@ public final class FixtureDecision: DecisionProviding {
 
     public func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {
         guard readiness == .ready, shown == request, shown.allows(options, picked: scope, ticks: confirmed) else { return }
+        if waitsForPresence {
+            (phase, isTakenDown) = (.working(.approve), false)
+            while waitsForPresence, !isTakenDown { try? await Task.sleep(for: .milliseconds(5)) }
+            guard phase == .working(.approve) else { return }
+            phase = .open
+            if isTakenDown { return notice = .presenceCancelled }
+        }
         approvals.append(options)
         let receipt = fixtures.approvedReceipt
         phase = .decidedHere(

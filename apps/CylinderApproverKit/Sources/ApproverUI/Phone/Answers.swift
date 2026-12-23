@@ -81,20 +81,9 @@ struct Answers: View {
         }
     }
 
-    /// What keeps him from a yes, where it can be said in two words.
-    private var missing: String? {
-        switch card.decision?.readiness {
-        case .nothingAllowed?: "Tick first"
-        case .unconfirmed(let missing)?: missing.count == 1 ? "One more tick" : "Tick \(missing.count)"
-        case .noScopePicked?: "Pick how long"
-        case .pairAgain?: "Pair again"
-        default: nil
-        }
-    }
-
     @ViewBuilder private var approve: some View {
         let yes = Words.yes(card.drawn)
-        if let missing {
+        if let missing = Words.missing(card.decision?.readiness) {
             Button { deck.approve(isHeld: false) } label: { label(missing, nil) }
                 .buttonStyle(.glass).foregroundStyle(Ink.quiet)
         } else if deck.willAsk || isCutOff {

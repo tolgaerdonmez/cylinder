@@ -3,8 +3,8 @@ import ApproverCore
 import ApproverUI
 import SwiftUI
 
-/// The menu bar app. Its item and panel are in `MenuBarItem`, what it holds is in `MacApp`; here are
-/// the window, the settings and what the system tells the app.
+/// The menu bar app. Its item and panel are in `MenuBarItem`, what it holds is in `MacApp`; here are the small
+/// window for when there is no menu bar, the settings, and what the system tells the app.
 @main
 struct ApproverMacApp: App {
     @NSApplicationDelegateAdaptor private var delegate: AppDelegate
@@ -30,10 +30,10 @@ struct ApproverMacApp: App {
         }
 
         Window("Cylinder Approver", id: "main") {
-            WindowView(session: app.session, navigation: app.navigation, admin: app.admin)
+            WindowContent(app: app)
         }
-        .defaultSize(width: 940, height: 660)
-        // Only from the panel: not at launch, not after a restart, and not for a link.
+        .windowResizability(.contentSize)
+        // Not at launch, not after a restart, and not for a link by itself.
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .handlesExternalEvents(matching: [])
@@ -76,6 +76,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for url in urls { opened(url) }
     }
 
+    /// The denials that could still be taken back go out before the app ends.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let sending = app.inbox.closes() else { return .terminateNow }
+        Task {
+            // Not for ever: the hub may not answer.
+            let limit = Task {
+                try await Task.sleep(for: .seconds(4))
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            await sending.value
+            guard !limit.isCancelled else { return }
+            limit.cancel()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     /// A link, or a click on a notification: `nil` is one that leads nowhere in particular.
     private func opened(_ link: URL?) {
         Task {
@@ -88,21 +105,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let panel else { return }
         // Whoever opened the link does not get to replace what the owner is answering right now.
         guard !app.isAnswering else { return }
-        switch route {
-        case .request(let id): app.navigation.panelRequest = id
-        case .pending: app.navigation.panelRequest = nil
-        case .pairing: break
-        case .alreadyPaired:
-            app.navigation.follow(route)
-            // The window and the panel both say it; once is enough.
-            if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) { return app.openWindow() }
-        }
+        // First on the screen, or opening it would go back to what was left there.
         if panel.isOnScreen {
             panel.open()
         } else {
             // No menu bar to hang the panel on: a full screen, or no room next to the notch.
-            app.navigation.follow(route)
             app.openWindow()
+        }
+        switch route {
+        case .request(let id): app.inbox.open(id)
+        case .pending: app.inbox.openList()
+        case .pairing: break
+        case .alreadyPaired: app.inbox.showsAlreadyPaired = true
         }
     }
 
@@ -112,4 +126,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+/// The panel in a small window of its own. Never both at once: it is one place.
+private struct WindowContent: View {
+    let app: MacApp
+    @Environment(\.dismissWindow) private var dismiss
+
+    var body: some View {
+        PanelContent(app: app) { dismiss(id: "main") }
+            .onAppear {
+                app.closePanel()
+                app.isWindowOpen = true
+            }
+            .onDisappear { app.isWindowOpen = false }
+            .onChange(of: app.isPanelOpen) { if app.isPanelOpen { dismiss(id: "main") } }
+    }
 }

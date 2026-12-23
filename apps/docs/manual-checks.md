@@ -1,29 +1,28 @@
 # Checks by hand
 
 What no test can say. Do them on the iPhone and on the Mac before a release, with the scenes `two-pending` and `hostile` of the fake hub.
-`DeckRenderTests` (iPhone) and `RenderSmokeTests` (Mac) already draw every state and read the request as VoiceOver gets it; here a person looks and listens.
+`DeckRenderTests` (iPhone) and `PanelRenderTests` (Mac) already draw every state and read the request as VoiceOver gets it, and `PanelTests` clicks through the Mac's panel; here a person looks, listens and clicks.
 
 ## Accessibility (`approver-appearance`)
 
 | Scenario | How | Expected |
 |---|---|---|
-| Largest text size | Settings, Accessibility, Larger Text to the end; read a strong request | No capability or risk text is cut. iPhone: the card scrolls to its last line, and the yes has a line of its own above deny and later. Mac: rows, the band and the two buttons stand below each other |
+| Largest text size | iPhone: Settings, Accessibility, Larger Text to the end. Mac: "Largest" in the app's settings. Read a strong request | No capability or risk text is cut. iPhone: the card scrolls to its last line, and the yes has a line of its own above deny and later. Mac: the panel is wider and higher, and the two buttons still stand side by side |
 | VoiceOver order, iPhone | VoiceOver on; swipe through a strong card | "Strong request" with the time left and what is at stake, the explanation as the agent's words, each capability as one element with "ticked" or "not ticked", what else cylinder says, how long, where, the answers. The cards behind are not read |
-| VoiceOver order, Mac | VoiceOver on; go through a strong request | Danger band, who asks, what the box saw, the explanation as the agent's words, risk lines, each capability as one element with "ticked" or "not ticked", time, actions |
+| VoiceOver order, Mac | VoiceOver on; go through the list and a strong request | In the list "Look closely" before a strong one, who asks and the time left after it. Open: "Strong request", each capability as one element with "ticked" or "not ticked", how long and where, the explanation as the agent's words, the two answers. The undo of a no stays for 30 seconds |
 | VoiceOver, no swiping | iPhone; approve, deny and "Later" from the buttons and from the actions of the card; again while a Face ID is remembered | Each works. While it is remembered the button asks "Once more to approve" |
 | Voice Control and Switch Control | iPhone; the same with each | The same |
 | VoiceOver, a decision | Tick, approve, deny | The new state is spoken without touching the screen |
 | Reduce Motion | Switch it on; approve, and let a request arrive | Nothing slides or grows: the state changes at once. A card still follows the finger, without leaning, and fades when it goes |
 | Reduce Transparency | Switch it on; scroll a request under the bars | Bars and buttons are opaque and readable |
-| Increase Contrast | Switch it on, light and dark | Band, chips and red text are stronger; every chip can be read |
-| Differentiate Without Colour | Colour filter greyscale | A strong request still has its symbol, the word "Strong" and its ticks; in the Mac app also its place on top, and deny on the right |
-| Danger header (Mac) | Dark mode, a strong request | White on an opaque red, the same in every place it is scrolled to |
+| Increase Contrast | Switch it on, light and dark | Orange, green and grey text are stronger; everything can be read |
+| Differentiate Without Colour | Colour filter greyscale | A strong request still has its symbol, the word "Strong" and its ticks |
 
 ## Look
 
 | Check | Expected |
 |---|---|
-| The panel of the Mac app with an opened request | It grows to two columns and stays under its menu bar item |
+| Open a request in the Mac's panel, go back, open another | The panel grows and shrinks downwards, its top stays under the menu bar item. The two answers are always in the same place |
 | Touch ID over the open panel | The panel stays, and approve goes through |
 
 ## Mac app
@@ -35,12 +34,17 @@ The key checks are in [signing.md](signing.md), "Checks by hand". With a release
 - [ ] **The panel stays open under the Touch ID prompt**, also after a click on the prompt or a wrong finger. After Cancel the request is still open.
 - [ ] A click on the menu bar item while the prompt is up closes the panel and the prompt. The hub got no decision.
 - [ ] Locking the screen with the panel open closes it.
+- [ ] **Answer five requests without moving the pointer**, one of them strong. Nothing jumps, and a double click never answers two.
+- [ ] Rest the pointer on a line while a new request arrives: no line moves until the pointer leaves the list.
+- [ ] A finger that is not known, three times, then Cancel: the panel says in one sentence that nothing was approved.
+- [ ] "Shorten" and the "…" menu open inside or beside the panel and do not close it.
+- [ ] Deny, and close the panel at once: the agent hears no.
 - [ ] A click on another app closes the panel. Closed with the item or Esc, the app that was in front has the keyboard again.
 - [ ] Settings, "Start at login" is off. Turned on, the app is in System Settings > General > Login Items and starts after a login. Turned off, it is gone from there.
 - [ ] Notifications turned off in System Settings: the app's settings say so and lead back there.
-- [ ] Boxes and devices, "Add an approver device" finds the installed `cy`, and an iPhone reads the QR code. The Mac app shows no words. `cy` asks up to three times: one set is the iPhone's, cancelling the others and confirming that one adds it. Confirming a wrong set adds nothing.
+- [ ] "Machines", "Add a phone" finds the installed `cy`, and an iPhone reads the QR code. The Mac app shows no words. `cy` asks up to three times: one set is the iPhone's, cancelling the others and confirming that one adds it. Confirming a wrong set adds nothing.
 - [ ] With Tailscale off on the Mac, the panel says within about five minutes that phones cannot reach it.
-- [ ] In a full screen app, a request's notification opens the panel or the window with that request.
+- [ ] In a full screen app, a request's notification opens the panel or the small window with that request.
 - [ ] VoiceOver reads the menu bar item with its count, and the panel from top to bottom.
 
 ## iPhone app

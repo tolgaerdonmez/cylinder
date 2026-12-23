@@ -4,29 +4,29 @@ import ApproverCore
 import ApproverUI
 import Observation
 
-/// What the app holds: one session, one place where the owner is, and the parts only a Mac has.
+/// What the app holds: one session, one `Inbox`, and the parts only a Mac has.
 @MainActor
 @Observable
 final class MacApp {
     let session: any SessionProviding
-    let navigation = ApproverNavigation()
-    let admin: (any DeviceAdminProviding)?
+    let inbox: Inbox
     let loginItem: LoginItem
     /// `nil` in a debug build, which only prints what it would post.
     let notifications: MacNotifications?
 
-    /// Whether the panel is on screen. Approve works only while it is.
-    var isPanelOpen = false
-    /// The most height for the scrolling part of the panel, by the screen it opens on.
-    var panelHeight: CGFloat = 600
+    /// Whether the panel, or the small window in its place, is on screen. Approve works only while one is.
+    var isPanelOpen = false { didSet { showsChanged(from: oldValue || isWindowOpen) } }
+    var isWindowOpen = false { didSet { showsChanged(from: isPanelOpen || oldValue) } }
 
     @ObservationIgnored var openWindow: () -> Void = {}
+    @ObservationIgnored var closePanel: () -> Void = {}
     @ObservationIgnored var openSettings: () -> Void = {}
 
     init() {
         let (identity, ownKeys) = Self.keys()
         let keyStore: any KeyStore
         let notifier: any NotificationDelivery
+        let admin: (any DeviceAdminProviding)?
         #if DEBUG
         notifications = nil
         keyStore = DebugOptions.keyStore() ?? ownKeys
@@ -45,20 +45,38 @@ final class MacApp {
             SessionConfiguration(
                 deviceModel: Self.model, cacheDirectory: identity.cacheDirectory(), keyStore: keyStore,
                 notifier: notifier))
+        inbox = Inbox(session: session, admin: admin)
+        TextSize.shared.scale = Self.textSizes.first { $0 == UserDefaults.standard.double(forKey: Self.textSizeKey) } ?? 1
         askForNotificationsOncePaired()
     }
 
-    /// A prompt is up, or the owner is comparing the six words. The panel then stays open: a click on
-    /// the Touch ID prompt or on the window of `cy` is a click outside of it.
+    private func showsChanged(from wasShown: Bool) {
+        let isShown = isPanelOpen || isWindowOpen
+        if isShown != wasShown { if isShown { inbox.opens() } else { inbox.closes() } }
+    }
+
+    // MARK: Text size
+
+    private static let textSizeKey = "textSize"
+    private static let textSizes = TextSize.choices.map(\.scale)
+
+    var textSize: CGFloat {
+        get { TextSize.shared.scale }
+        set {
+            TextSize.shared.scale = newValue
+            UserDefaults.standard.set(Double(newValue), forKey: Self.textSizeKey)
+        }
+    }
+
+    // MARK: What is going on
+
+    /// A prompt is up, an answer is on its way, a phone is being added, or the owner is comparing the six words.
+    /// The panel then stays open: a click on the Touch ID prompt or on a window of `cy` is a click outside of it.
     var isAnswering: Bool {
         switch session.pairing.phase {
-        case .claiming, .keyCheck: return true
-        default: break
+        case .claiming, .keyCheck: true
+        default: inbox.isAnswering
         }
-        // While a request is open its view holds the decision, so this makes no new one.
-        guard case .paired = session.phase, isPanelOpen, let id = navigation.panelRequest else { return false }
-        if case .working = session.decision(for: id).phase { return true }
-        return false
     }
 
     /// The owner is at the Mac then, and knows what the question is about.

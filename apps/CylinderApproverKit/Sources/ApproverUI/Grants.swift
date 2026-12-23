@@ -14,10 +14,6 @@ struct GrantReason: Equatable {
         self.explanation = explanation
         isSigned = request != nil
     }
-
-    var signature: String {
-        isSigned ? "Written by the agent, in the request it made." : "Written by the agent. Nobody has checked it."
-    }
 }
 
 extension GrantModel {
@@ -27,10 +23,6 @@ extension GrantModel {
         earlier.first {
             $0.resolution.state == .approved && $0.box == id.box && $0.content?.grant?.grant == id.id
         }
-    }
-
-    static func strongFirst(_ grants: [GrantModel]) -> [GrantModel] {
-        grants.filter { $0.tier == .strong } + grants.filter { $0.tier != .strong }
     }
 
     /// Each grant right after the one it was made from, where that is in the list too.

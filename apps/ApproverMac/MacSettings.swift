@@ -22,9 +22,14 @@ struct MacSettings: View {
                     }
                 }
             }
+            Section {
+                Picker("Text size", selection: Binding { app.textSize } set: { app.textSize = $0 }) {
+                    ForEach(TextSize.choices, id: \.scale) { Text($0.name).tag($0.scale) }
+                }
+            }
             if let notifications = app.notifications { permission(notifications) }
         }
-        .frame(width: 520, height: 640)
+        .frame(width: 520, height: 700)
         .task { await refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refresh() }

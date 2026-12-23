@@ -1,13 +1,13 @@
 #if os(macOS)
 import AppKit
 import ApproverCore
-import ApproverUI
+@testable import ApproverUI
 import SwiftUI
 
 /// A stand-in desktop: a wallpaper, the menu bar with the app's item, and the panel under it. A real
 /// menu bar panel can only be opened with a click on somebody's screen.
 struct Desk: View {
-    let shot: Shot
+    let inbox: Inbox
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -15,28 +15,50 @@ struct Desk: View {
             HStack(spacing: 14) {
                 Spacer()
                 Text(verbatim: "Tue 9:41").font(.system(size: 13, weight: .medium))
-                MenuBarLabel(shot.session.menuBar)
+                MenuBarLabel(inbox.session.menuBar)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
             }
             .padding(.horizontal, 14).frame(height: 30).background(.white.opacity(scheme == .dark ? 0.1 : 0.35))
-            PanelView(
-                session: shot.session, navigation: shot.navigation, maxHeight: 640, openWindow: { _ in },
-                openSettings: {}, quit: {}
-            )
-            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 18))
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12)) }
-            .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
-            .padding(.horizontal, 24).padding(.bottom, 24)
+            PanelView(inbox: inbox, openSettings: {}, quit: {}, close: {})
+                .clipShape(RoundedRectangle(cornerRadius: 20))
+                .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+                .shadow(color: .black.opacity(0.22), radius: 16, y: 7)
+                .padding(.horizontal, 24).padding(.bottom, 24)
         }
         .fixedSize()
-        .background(
-            LinearGradient(
-                colors: scheme == .dark
-                    ? [Color(red: 0.10, green: 0.13, blue: 0.24), Color(red: 0.33, green: 0.18, blue: 0.20)]
-                    : [Color(red: 0.55, green: 0.70, blue: 0.93), Color(red: 0.95, green: 0.78, blue: 0.68)],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
+        .background(scheme == .dark ? Color(red: 0.16, green: 0.18, blue: 0.22) : Color(red: 0.62, green: 0.69, blue: 0.77))
+    }
+}
+
+/// What a hand does, one after the other: `-do "open 0, tick 0, approve, wait 1, deny, say, undo, page machines"`.
+@MainActor func play(_ steps: String, _ inbox: Inbox) async {
+    func rest(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+    let places: [String: Inbox.Place] = [
+        "access": .access, "automatic": .automatic, "earlier": .earlier, "happened": .happened, "machines": .machines,
+        "add": .addDevice,
+    ]
+    for step in steps.split(separator: ",") {
+        let words = step.split(separator: " ").map(String.init), number = words.count > 1 ? Int(words[1]) : nil
+        // Until a click counts, and the core's first second is over.
+        await rest(1.2)
+        switch words[0] {
+        case "open": if let number, inbox.cards.indices.contains(number) { inbox.show(inbox.cards[number].id) }
+        case "tick": if let card = inbox.current, let drawn = card.drawn, let number { inbox.tick(drawn.own[number], of: card) }
+        case "all": if let card = inbox.current, let drawn = card.drawn { for one in drawn.own where !drawn.ticks.contains(one) { inbox.tick(one, of: card) } }
+        case "pick": if let card = inbox.current { inbox.pick(words[1] == "job" ? .job : .once, of: card) }
+        case "exact": inbox.current?.showsExact = true
+        case "approve": inbox.approve()
+        case "cancel": inbox.cancel()
+        case "deny": inbox.deny()
+        case "end": if let outcome = inbox.outcome { inbox.end(outcome) }
+        case "say": if let outcome = inbox.outcome { inbox.write(outcome) }
+        case "back": inbox.back()
+        case "page": if let place = places[words[1]] { inbox.go(to: place) }
+        case "grant": if let grant = inbox.session.grants.grants.first(where: { $0.tier != .auto }) { inbox.go(to: .grant(grant.id)) }
+        case "wait": await rest(Double(words[1]) ?? 1)
+        default: print("no such step: \(words[0])")
+        }
     }
 }
 
@@ -61,14 +83,11 @@ final class KeyLookWindow: NSWindow {
 
 @main
 struct Gallery {
-    /// `-out <file.png>` takes a picture and ends; `-dark YES`; `-window YES` shows the window instead
-    /// of the panel, `-size 780x480` its size.
+    /// `-out <file.png>` takes a picture and ends; `-dark YES`; `-scale 1.4` for larger text; `-room 420` for a
+    /// small screen; `-do` for steps, see `play`; `-settings YES` shows the settings instead of the panel.
     @MainActor static func main() {
         let options = UserDefaults.standard
         let isDark = options.bool(forKey: "dark")
-        // `780x480` is the smallest window.
-        let sides = (options.string(forKey: "size") ?? "900x640").split(separator: "x").compactMap { Double($0) }
-        let size = sides.count == 2 ? CGSize(width: sides[0], height: sides[1]) : CGSize(width: 900, height: 640)
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         Task {
@@ -76,46 +95,38 @@ struct Gallery {
                 print("no such screen; names: \(Shot.names.joined(separator: ", "))")
                 exit(2)
             }
+            if options.object(forKey: "scale") != nil { TextSize.shared.scale = options.double(forKey: "scale") }
+            let admin = FixtureDeviceAdmin(Content.fixtures)
+            if let name = options.string(forKey: "admin"), let phase = Content.fixtures.allDeviceAdminPhases.first(where: { $0.name == name }) {
+                admin.phase = phase.phase
+            }
+            let inbox = Inbox(session: shot.session, admin: admin)
+            if options.object(forKey: "room") != nil { inbox.room = options.double(forKey: "room") }
+            inbox.opens()
+            if let id = shot.requestID { inbox.open(id) }
             let view = Group {
-                if options.bool(forKey: "window") {
-                    WindowView(session: shot.session, navigation: shot.navigation, admin: FixtureDeviceAdmin(Content.fixtures))
+                if options.bool(forKey: "settings") {
+                    SettingsView(session: shot.session).frame(width: 520, height: 700)
                 } else {
-                    Desk(shot: shot)
+                    Desk(inbox: inbox)
                 }
             }
             .environment(\.approverClock, shot.clock)
             .environment(\.controlActiveState, .key)
             .preferredColorScheme(isDark ? .dark : .light)
 
-            let host = NSHostingController(rootView: view)
-            // As in the app: the pages give the window its title and its toolbar.
-            let isWindow = options.bool(forKey: "window")
-            if isWindow {
-                host.sceneBridgingOptions = .all
-                host.sizingOptions = .minSize
-            }
-            // With its title bar from the start: a page tells the window its title only once.
             let window = KeyLookWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: isWindow ? [.titled, .fullSizeContentView, .closable, .resizable] : [.borderless],
-                backing: .buffered, defer: false)
-            window.contentViewController = host
+                contentRect: NSRect(x: 0, y: 0, width: 500, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentViewController = NSHostingController(rootView: view)
             window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-            if isWindow { window.setContentSize(size) }
             window.isReleasedWhenClosed = false
             // Off every screen for a picture: nothing appears in front of whoever works at the Mac.
             let isPicture = options.string(forKey: "out") != nil
             window.setFrameOrigin(isPicture ? NSPoint(x: -20_000, y: -20_000) : NSPoint(x: 80, y: 80))
-            // A page that is opened later, as with a click on its row.
-            let path = shot.navigation[path: shot.navigation.place]
-            if isWindow { shot.navigation[path: shot.navigation.place] = [] }
             window.orderFrontRegardless()
-            if isWindow {
-                try? await Task.sleep(for: .seconds(0.5))
-                shot.navigation[path: shot.navigation.place] = path
-            }
+            if let steps = options.string(forKey: "do") { await play(steps, inbox) }
             guard let out = options.string(forKey: "out") else { return }
-            try? await Task.sleep(for: .seconds(1.5))
+            try? await Task.sleep(for: .seconds(options.object(forKey: "rest") == nil ? 0.8 : options.double(forKey: "rest")))
             guard !NSScreen.screens.contains(where: { $0.frame.intersects(window.frame) }) else {
                 print("the window is on the screen")
                 exit(1)
@@ -127,7 +138,6 @@ struct Gallery {
                 exit(1)
             }
             try? png.write(to: URL(fileURLWithPath: out))
-            if isWindow { print("“\(window.title)”, \(Int(window.frame.width))x\(Int(window.frame.height)), at least \(window.contentMinSize)") }
             exit(0)
         }
         app.run()

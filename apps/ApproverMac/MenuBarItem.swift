@@ -35,6 +35,7 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
         let content = NSHostingController(rootView: PanelContent(app: app, close: { [weak self] in self?.close() }))
         content.sizingOptions = .preferredContentSize
         popover.contentViewController = content
+        app.closePanel = { [weak self] in self?.close() }
 
         if let button = item.button {
             button.target = self
@@ -58,12 +59,7 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
     var isOnScreen: Bool { item.button?.window?.occlusionState.contains(.visible) ?? false }
 
     @objc private func toggle() {
-        guard !popover.isShown else { return close() }
-        // Back to the request he had left, but not to one that is over.
-        if let id = app.navigation.panelRequest, !app.session.pending.requests.contains(where: { $0.id == id }) {
-            app.navigation.panelRequest = nil
-        }
-        open()
+        if popover.isShown { close() } else { open() }
     }
 
     func open() {
@@ -71,7 +67,7 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
         if !popover.isShown {
             let front = NSWorkspace.shared.frontmostApplication
             previous = front == .current ? nil : front
-            app.panelHeight = (window.screen ?? NSScreen.main).map { $0.visibleFrame.height * 0.7 } ?? 600
+            app.inbox.room = (window.screen ?? NSScreen.main).map { $0.visibleFrame.height - 40 } ?? 600
             // Else it takes the look of the menu bar, which goes by the wallpaper.
             popover.appearance = NSApp.effectiveAppearance
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -84,6 +80,8 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
     @objc func close() { popover.performClose(nil) }
 
     // MARK: Open and closed
+
+    func popoverWillShow(_ notification: Notification) { app.inbox.willOpen() }
 
     func popoverDidShow(_ notification: Notification) {
         app.isPanelOpen = true
@@ -117,19 +115,15 @@ final class MenuBarItem: NSObject, NSPopoverDelegate, Panel {
             }
             return event
         }
-        // Esc closes the list. On a request it goes back to the list, and in a sheet it closes that.
+        // Esc leads out of where he is, and from the list out of the panel. In a sheet it closes that.
         let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.keyCode == 53, let panel = self.popover.contentViewController?.view.window,
-                event.window == panel, panel.attachedSheet == nil, !self.showsRequest, !self.app.isAnswering
+                event.window == panel, panel.attachedSheet == nil
             else { return event }
-            self.close()
+            if !self.app.inbox.escape(), !self.app.isAnswering { self.close() }
             return nil
         }
         monitors = [elsewhere, here, escape].compactMap { $0 }
-    }
-
-    private var showsRequest: Bool {
-        if case .paired = app.session.phase { app.navigation.panelRequest != nil } else { false }
     }
 
     private func clickedOutside() {
@@ -176,18 +170,14 @@ struct PanelContent: View {
 
     var body: some View {
         PanelView(
-            session: app.session, navigation: app.navigation, isOpen: app.isPanelOpen, maxHeight: app.panelHeight,
-            openWindow: { _ in
-                close()
-                app.openWindow()
-            },
+            inbox: app.inbox,
             openSettings: {
                 close()
                 app.openSettings()
-            }, quit: { NSApp.terminate(nil) }
+            }, quit: { NSApp.terminate(nil) }, close: close
         )
         // Opaque: on the system's popover material, what is behind the panel decides whether a request can
         // be read (design.md, "Liquid Glass").
-        .background { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
+        .background { PanelView.ground.ignoresSafeArea() }
     }
 }

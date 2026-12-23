@@ -15,7 +15,7 @@ struct Gallery: App {
         @MainActor init(_ shot: Shot) {
             self.shot = shot
             deck = Deck(session: shot.session)
-            if let id = shot.navigation.panelRequest { deck.show(id) }
+            if let id = shot.requestID { deck.show(id) }
             if let pages = shot.pages { navigation.open(pages) }
         }
 

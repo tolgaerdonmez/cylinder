@@ -4,35 +4,30 @@ import ApproverUI
 import SwiftUI
 
 /// The app for tests on a Mac somebody works at (`-background YES`): no menu bar item, no popover, and
-/// the panel, the window and the settings in windows that go behind all others and never take the
+/// the panel and the settings in windows that go behind all others and never take the
 /// keyboard. The session, the views and the rules are those of the app. Not in a release build.
 @MainActor
 final class QuietPanel: NSObject, Panel {
     private let app: MacApp
     private let panel: QuietWindow
-    private let window: QuietWindow
     private let settings: QuietWindow
 
     init(_ app: MacApp) {
         self.app = app
         panel = QuietWindow("Panel", .borderless)
-        window = QuietWindow("Cylinder Approver", [.titled, .closable, .resizable, .fullSizeContentView])
         settings = QuietWindow("Settings", [.titled, .closable])
         super.init()
-        app.panelHeight = (NSScreen.main?.visibleFrame.height).map { $0 * 0.7 } ?? 600
+        app.inbox.room = (NSScreen.main?.visibleFrame.height).map { $0 - 40 } ?? 600
         let content = PanelContent(app: app, close: { [weak self] in self?.close() })
             .fixedSize()
             .onGeometryChange(for: CGSize.self) { $0.size } action: { [panel] size in
                 // Later: a window that changes its size while it lays out its content starts over.
                 Task { panel.setContentSize(size) }
             }
-        panel.show(content, NSSize(width: PanelView.width, height: 500))
-        window.show(
-            WindowView(session: app.session, navigation: app.navigation, admin: app.admin),
-            NSSize(width: 940, height: 660))
-        // Beside the settings: a click is refused where another window of the app lies on top.
-        window.setFrameOrigin(NSPoint(x: 600, y: 60))
-        settings.show(MacSettings(app: app), NSSize(width: 520, height: 672))
+        panel.show(content, NSSize(width: 440, height: 500))
+        // Beside the panel: a click is refused where another window of the app lies on top.
+        settings.setFrameOrigin(NSPoint(x: 600, y: 60))
+        settings.show(MacSettings(app: app), NSSize(width: 520, height: 720))
     }
 
     let isOnScreen = true
@@ -47,7 +42,7 @@ final class QuietPanel: NSObject, Panel {
         panel.orderOut(nil)
     }
 
-    func openWindow() { window.orderBack(nil) }
+    func openWindow() { open() }
     func openSettings() { settings.orderBack(nil) }
 }
 

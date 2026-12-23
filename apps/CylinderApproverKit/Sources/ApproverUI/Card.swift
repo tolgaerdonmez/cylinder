@@ -1,4 +1,4 @@
-// One request on the deck: what is drawn of it, what was set on it, and how it moves.
+// One request that waits, in both apps: what is drawn of it, what was set on it, and on the iPhone how it moves.
 import ApprovalProtocol
 import ApproverCore
 import Observation
@@ -60,6 +60,12 @@ struct Drawn: Equatable {
     /// Something to pick. One harmless thing is no choice: it is a yes or a no.
     var hasTicks: Bool { request.tickable.count > 1 || !request.tickable.isEmpty && request.isDangerous }
 
+    /// What is allowed or refused by itself, each thing once. The rest comes along with these.
+    var own: [Int] {
+        guard let partial = request.partial else { return Array((content?.capabilities ?? []).indices) }
+        return partial.pickable.filter { partial.same(as: $0).min() == $0 }.sorted()
+    }
+
     /// Of `positions` those with a tick, each once, in cylinder's words.
     func things(_ positions: Set<Int>) -> [RequestedCapability] {
         let all = content?.capabilities ?? []
@@ -84,7 +90,7 @@ final class Card: Identifiable {
 
     nonisolated let id: String
     private(set) var drawn: Drawn?
-    /// Made when the card is one of the first of the deck.
+    /// Made when the app follows it live.
     private(set) var decision: (any DecisionProviding)?
     /// In the hub's list of what waits, at the last look.
     var isListed: Bool
@@ -128,6 +134,9 @@ final class Card: Identifiable {
         drawn = request.map { Drawn($0, nil) }
         isListed = request != nil
     }
+
+    /// Back in its place, as it lay before anything was done with it.
+    func layBack() { (x, opacity, armed, hold, motion) = (0, 1, nil, 0, .resting) }
 
     /// It leans to the side it goes to.
     var tilt: Angle { .degrees(Double(max(-1.6, min(1.6, x / 128))) * 4) }

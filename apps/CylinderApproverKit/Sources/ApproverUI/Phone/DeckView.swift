@@ -9,7 +9,10 @@ struct DeckView: View {
 
     var body: some View {
         VStack(spacing: Space.m) {
-            DeckNotes(session: deck.session)
+            if SessionNotes.hasOne(deck.session) {
+                // Never so high that it takes the place of the deck.
+                FittedScroll(maxHeight: 260) { SessionNotes(session: deck.session) }
+            }
             GeometryReader { room in
                 ZStack(alignment: .bottom) {
                     if deck.cards.isEmpty {

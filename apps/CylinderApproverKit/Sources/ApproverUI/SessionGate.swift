@@ -27,20 +27,21 @@ public struct SessionGate<Scanner: View, Content: View>: View {
         case .paired: content
         case .keysUnavailable(let error):
             VStack(alignment: .leading, spacing: 12) {
-                Image(systemName: error.isLocked ? "lock.fill" : "key.slash").font(.system(.largeTitle))
+                Image(systemName: error.isLocked ? "lock.fill" : "key.slash").font(PairingLook.symbol)
                     .foregroundStyle(.secondary).accessibilityHidden(true)
-                Text(error.isLocked ? "Unlock this device" : "The keys cannot be read now").font(.title2.weight(.semibold))
+                Text(error.isLocked ? "Unlock this device" : "The keys cannot be read now").font(PairingLook.title)
                 Text(
                     error.isLocked
                         ? "Its key store is locked, so the app cannot know whether it is paired. Nothing is lost."
                         : "Whether this device is paired is not known. Nothing was deleted. Try again in a moment."
                 )
                 .foregroundStyle(.secondary)
-                AsyncButton("Try again") { await session.start() }.buttonStyle(.glassProminent).controlSize(.large)
+                AsyncButton("Try again") { await session.start() }.modifier(PairingButton(kind: .main)).controlSize(.large)
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(Metrics.pad)
-            .frame(maxWidth: 440, maxHeight: .infinity, alignment: .center)
+            .padding(.horizontal, PairingLook.edge)
+            .modifier(PairingLook())
+            .frame(maxWidth: 440, maxHeight: .infinity, alignment: PairingLook.place)
             .frame(maxWidth: .infinity)
         }
     }

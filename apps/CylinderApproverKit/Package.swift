@@ -37,7 +37,7 @@ let package = Package(
         .testTarget(name: "FakeHubTests", dependencies: ["FakeHub"]),
         // With ApproverUI for the deck on a real session.
         .testTarget(name: "ApproverCoreTests", dependencies: ["ApproverCore", "ApproverUI", "FakeHub"]),
-        .testTarget(name: "ApproverUITests", dependencies: ["ApproverUI"]),
+        .testTarget(name: "ApproverUITests", dependencies: ["ApproverUI", "ApprovalKeys"]),
     ],
     swiftLanguageModes: [.v6]
 )

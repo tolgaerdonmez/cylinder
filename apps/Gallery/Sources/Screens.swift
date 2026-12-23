@@ -5,13 +5,15 @@ import ApproverCore
 import FakeHub
 import Foundation
 import HubClient
+import os
 import SwiftUI
 
 /// What to show: a session, and where in the app.
 @MainActor
 struct Shot {
     let session: any SessionProviding
-    let navigation = ApproverNavigation()
+    /// The request that is open, or on top.
+    var requestID: String?
     /// The pages over the phone's deck. `nil`: the deck.
     var pages: [PhonePage]?
     var clock = ApproverClock { Content.now }
@@ -19,7 +21,7 @@ struct Shot {
     static let names = [
         "requests", "quiet", "normal", "strong", "strong-ready", "strong-one-missing", "long", "forged", "unknown-kind",
         "elsewhere", "refused-before", "changed", "approved", "denied", "waiting-for-box", "not-delivered",
-        "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "grant-long", "activity", "boxes", "box", "device",
+        "decided-elsewhere", "refused", "expired", "not-connected", "access", "grant", "grant-long", "activity", "machines",
         "settings", "offline", "removed", "new-device", "pairing", "paste", "offered", "words", "pairing-failed", "locked",
         "empty", "phone-cut-off", "earlier", "automatic", "in-part", "in-part-one", "in-part-read", "remembered", "job", "job-wide", "job-only", "job-old-hub", "job-approved", "job-grants", "by-orchestrator",
     ]
@@ -38,9 +40,9 @@ struct Shot {
         func tick(_ decision: FixtureDecision, _ count: Int) {
             for index in 0..<count { decision.confirm(index, true, of: decision.request!) }
         }
-        var route: ApproverRoute?
+        var asked: String?, grant: GrantRef?
         func request(_ request: RequestModel, _ change: (FixtureDecision) -> Void = { _ in }) -> FixtureSession {
-            route = .request(id: request.id)
+            asked = request.id
             return open(request, change)
         }
 
@@ -64,7 +66,6 @@ struct Shot {
         case "job-grants":
             two.fixtureGrants.grants = [fixtures.grants[0]] + fixtures.jobGrants
             session = two
-            navigation.place = .access
         case "by-orchestrator":
             session = request(Content.normal) {
                 $0.phase = .decidedElsewhere(fixtures.approvedByOrchestrator, answerDropped: false)
@@ -104,18 +105,12 @@ struct Shot {
         case "access": session = two
         case "grant":
             session = two
-            route = .grant(GrantRef(box: "harbor", id: "g_12cc"))
+            grant = GrantRef(box: "harbor", id: "g_12cc")
         case "grant-long":
             two.fixtureGrants.grants = [Content.grantWithLongNames]
             session = two
-            route = .grant(Content.grantWithLongNames.id)
-        case "activity", "boxes", "settings", "earlier", "automatic": session = two
-        case "box":
-            session = two
-            route = .box(name: "atlas")
-        case "device":
-            session = two
-            route = .device(id: "dv_90abcdef12345678")
+            grant = Content.grantWithLongNames.id
+        case "activity", "machines", "settings", "earlier", "automatic": session = two
         case "offline": session = FixtureSession.offline(.hubMachineSilent, fixtures)
         case "removed": session = FixtureSession.offline(.deviceRevoked, fixtures)
         case "new-device":
@@ -139,50 +134,60 @@ struct Shot {
             session = locked
         default: return nil
         }
-        if let route { navigation.open(route) }
-        if let place = ApproverNavigation.Place(rawValue: name) { navigation.place = place }
-        if name == "settings" { navigation.showsSettings = true }
-        if case .request(let id)? = route { navigation.panelRequest = id }
+        requestID = asked
         switch name {
         case "access", "job-grants": pages = []
-        case "grant", "grant-long": if case .grant(let grant)? = route { pages = [.grant(grant)] }
+        case "grant", "grant-long": pages = grant.map { [.grant($0)] }
         case "automatic": pages = [.automatic]
         case "earlier": pages = [.earlier]
         case "activity": pages = [.earlier, .activity]
-        case "boxes", "box", "device": pages = [.machines]
+        case "machines": pages = [.machines]
         case "settings": pages = [.settings]
         default: break
         }
     }
 
-    /// A real session on the fake hub, paired by itself. `index` opens the request at that place.
-    init(scene: FakeScene, index: Int?) async throws {
-        let hub = FakeHubs.make(scene: scene)
+    /// A real session on the fake hub, paired by itself. `index` opens the request at that place. `samples`:
+    /// these wait as well. `isAsked`: Touch ID is up and stays.
+    init(scene: FakeScene, index: Int?, samples: [(SampleRequest, Double)] = [], isAsked: Bool = false) async throws {
+        let hub = FakeHubs.make(scene: scene), isPaired = OSAllocatedUnfairLock(initialState: false)
+        #if os(macOS)
+        let name = "studio"
+        #else
+        let name = "phone"
+        #endif
         let folder = FileManager.default.temporaryDirectory.appending(path: "approver-gallery-\(UUID().uuidString)")
         let session = Sessions.live(
             SessionConfiguration(
-                deviceModel: "gallery", cacheDirectory: folder, keyStore: KeyStores.inMemory(),
+                deviceModel: "gallery", cacheDirectory: folder,
+                keyStore: KeyStores.inMemory { _ async throws(KeyError) in
+                    while isAsked, isPaired.withLock({ $0 }) {
+                        do { try await Task.sleep(for: .seconds(1)) } catch { throw .presenceCancelled }
+                    }
+                },
                 transport: { _ in hub.transport }))
         self.session = session
         clock = .system
         await session.start()
         let offer = await hub.openPairing(hub: "https://mac.example-tailnet.ts.net:8443")
         await session.pairing.open(link: offer.link, source: .scanned)
-        let accept = Task { await session.pairing.accept(deviceName: "phone", presence: .biometry) }
+        let accept = Task { await session.pairing.accept(deviceName: name, presence: .biometry) }
         while true {
             if case .keyCheck = session.pairing.phase { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         try await hub.confirmPairing(offer.id, tiers: [.word, .strong])
         await accept.value
+        isPaired.withLock { $0 = true }
+        for (sample, minutes) in samples {
+            _ = try await hub.addRequest(sample.request(now: UnixMs(.now), expiresIn: .seconds(minutes * 60 + 20)))
+        }
         session.setForeground(true)
         while session.pending.state.asOf == nil || session.pending.earlier.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
         if let index, session.pending.requests.indices.contains(index) {
-            let id = session.pending.requests[index].id
-            navigation.open(.request(id: id))
-            navigation.panelRequest = id
+            requestID = session.pending.requests[index].id
         }
     }
 
@@ -191,7 +196,11 @@ struct Shot {
         let options = UserDefaults.standard
         if let scene = options.string(forKey: "scene").flatMap(FakeScene.init(rawValue:)) {
             let index = options.object(forKey: "index") == nil ? nil : options.integer(forKey: "index")
-            return try? await Shot(scene: scene, index: index)
+            let samples = (options.string(forKey: "samples") ?? "").split(separator: ",").compactMap { text in
+                let parts = text.split(separator: ":")
+                return SampleRequest(rawValue: String(parts[0])).map { ($0, parts.count > 1 ? Double(parts[1]) ?? 40 : 40) }
+            }
+            return try? await Shot(scene: scene, index: index, samples: samples, isAsked: options.bool(forKey: "asked"))
         }
         return Shot(options.string(forKey: "screen") ?? "requests")
     }

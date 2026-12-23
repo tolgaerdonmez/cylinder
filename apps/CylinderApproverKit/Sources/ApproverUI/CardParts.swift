@@ -1,4 +1,4 @@
-// The parts of a card.
+// The parts of a request. Both apps use the first ones; from `StatusLine` on some are only on the iPhone's card.
 import ApprovalProtocol
 import ApproverCore
 import SwiftUI
@@ -12,11 +12,22 @@ struct Speech: View {
     let speaker: String
     var isSmall = false
 
+    #if os(macOS)
+    // Never bold: on the Mac cylinder's words stand above it, and they lead.
+    private var whatFont: Font { Letters.plain }
+    private var whyFont: Font { Letters.plain }
+    private var whyTone: AnyShapeStyle { AnyShapeStyle(what == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(Ink.quiet)) }
+    #else
+    private var whatFont: Font { isSmall ? Letters.plain : Letters.title }
+    private var whyFont: Font { isSmall ? Letters.small : Letters.plain }
+    private var whyTone: AnyShapeStyle { AnyShapeStyle(.primary) }
+    #endif
+
     var body: some View {
         VStack(alignment: .leading, spacing: isSmall ? Space.xs : Space.s) {
             VStack(alignment: .leading, spacing: Space.s) {
-                if let what { Text(verbatim: what.description).font(isSmall ? Letters.plain : Letters.title).whole() }
-                if let why { Text(verbatim: why.description).font(isSmall ? Letters.small : Letters.plain).whole() }
+                if let what { Text(verbatim: what.description).font(whatFont).whole() }
+                if let why { Text(verbatim: why.description).font(whyFont).foregroundStyle(whyTone).whole() }
                 if let command {
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Text("Command:").font(Letters.small)
@@ -132,11 +143,13 @@ struct Line<Content: View>: View {
 struct CareNote<Actions: View>: View {
     let message: Message
     @ViewBuilder let actions: Actions
+    @Environment(\.isFlat) private var isFlat
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s) {
                 Image(systemName: message.symbol).foregroundStyle(message.look == .danger ? Ink.no : Ink.care)
+                    .font(isFlat ? Letters.strong : nil)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text(verbatim: message.title).font(Letters.strong)
@@ -148,13 +161,30 @@ struct CareNote<Actions: View>: View {
                 .whole()
             }
             .accessibilityElement(children: .combine)
-            FlexRow(spacing: Space.l) { actions }
-                .font(Letters.smallStrong).buttonStyle(.plain)
-                .padding(.leading, Space.l + Space.xs)
+            if Actions.self != EmptyView.self { buttons }
         }
-        .padding(Space.m)
+        .padding(isFlat ? 0 : Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Ink.careTint, in: RoundedRectangle(cornerRadius: Corner.inner, style: .continuous))
+        .background(isFlat ? AnyShapeStyle(.clear) : AnyShapeStyle(Ink.careTint), in: RoundedRectangle(cornerRadius: Corner.inner, style: .continuous))
+    }
+
+    @ViewBuilder private var buttons: some View {
+        #if os(macOS)
+        if isFlat {
+            HStack(spacing: Space.s) { actions }.font(Letters.smallStrong).buttonStyle(Quiet(hasField: true))
+                .padding(.leading, Space.l + Space.xs)
+        } else {
+            plainButtons
+        }
+        #else
+        plainButtons
+        #endif
+    }
+
+    private var plainButtons: some View {
+        FlexRow(spacing: Space.l) { actions }
+            .font(Letters.smallStrong).buttonStyle(.plain)
+            .padding(.leading, Space.l + Space.xs)
     }
 }
 
@@ -453,7 +483,7 @@ struct Terms: View {
 }
 
 /// The permissions as the box will check them, cylinder's own lines about them, and the signed bytes.
-private struct ExactDetails: View {
+struct ExactDetails: View {
     let request: RequestModel
     let content: RequestContent
     @State private var showsSigned = false

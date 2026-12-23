@@ -101,18 +101,29 @@ struct Screen {
         return found
     }
 
-    private func visit(_ body: (NSObject, [String]) -> Void) {
-        func visit(_ element: NSObject) {
-            // Not every element answers every question.
-            func ask(_ name: String) -> Any? {
-                let question = NSSelectorFromString(name)
-                return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
-            }
-            let texts = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { ask($0) as? String }
-            body(element, texts.filter { !$0.isEmpty })
-            for child in ask("accessibilityChildren") as? [NSObject] ?? [] { visit(child) }
+    private func visit(_ body: (NSObject, [String]) -> Void) { AccessibilityTree.visit(host, body) }
+}
+
+/// What VoiceOver finds in a view.
+@MainActor
+enum AccessibilityTree {
+    static func visit(_ root: NSObject, _ body: (NSObject, [String]) -> Void) {
+        // Not every element answers every question.
+        func ask(_ element: NSObject, _ name: String) -> Any? {
+            let question = NSSelectorFromString(name)
+            return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
         }
-        visit(host)
+        let texts = ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].compactMap { ask(root, $0) as? String }
+        body(root, texts.filter { !$0.isEmpty })
+        for child in ask(root, "accessibilityChildren") as? [NSObject] ?? [] { visit(child, body) }
+    }
+
+    /// On the screen.
+    static func frame(_ element: NSObject) -> NSRect? {
+        let question = NSSelectorFromString("accessibilityFrame")
+        guard element.responds(to: question) else { return nil }
+        typealias Answer = @convention(c) (NSObject, Selector) -> NSRect
+        return unsafeBitCast(element.method(for: question), to: Answer.self)(element, question)
     }
 }
 #endif

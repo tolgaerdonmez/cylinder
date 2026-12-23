@@ -58,10 +58,10 @@ An app that is already paired SHALL NOT act on a pairing link until the owner ha
 - **THEN** the app shows that it is already paired and makes no call to the address in the link
 
 ### Requirement: Adding an approver device is an explicit act on the Mac
-The Mac app SHALL start pairing a phone only from an explicit action in its Devices view, SHALL title the step "Add an approver device", SHALL show the QR code, and SHALL leave the comparison and the confirmation to the prompts of `cy device pair`. It SHALL NOT show the device's six words, also when `cy` reports them, so that the owner can compare only with the device. When `cy` is not available it SHALL show the terminal command instead.
+The Mac app SHALL start pairing a phone only from an explicit action under "Machines", SHALL show the QR code, and SHALL leave the comparison and the confirmation to the prompts of `cy device pair`. It SHALL NOT show the device's six words, also when `cy` reports them, so that the owner can compare only with the device. When `cy` is not available it SHALL show the terminal command instead.
 
 #### Scenario: Pair a phone
-- **WHEN** the owner chooses "Pair a phone" and the phone claims the offer
+- **WHEN** the owner chooses "Add a phone" and the phone claims the offer
 - **THEN** the Mac app shows the phone's name, platform and presence, and says to look at the phone and to confirm in `cy` only the words shown there
 
 #### Scenario: A cy that still reports the words

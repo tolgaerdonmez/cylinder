@@ -4,7 +4,7 @@ A Mac menu bar app and an iPhone app that show cylinder's pending requests and l
 Both are clients of the hub (`cy-hub`); neither is needed to use cylinder.
 The plan is the OpenSpec change `approval-apps`, the protocol is the contract of the change `remote-approval`.
 
-**Status:** the package works against the hub and has every screen, and both apps are built around it. The iPhone app is a deck of cards. The Mac app gets a new design next.
+**Status:** the package works against the hub and has every screen, and both apps are built around it. The iPhone app is a deck of cards, the Mac app a quiet list that opens one request at a time.
 
 ## Test
 
@@ -126,21 +126,24 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 
 ## ApproverUI
 
-Every screen of both apps. An app makes the session, and the Mac app one `ApproverNavigation`, the iPhone app one `Deck(session:)` and one `PhoneNavigation`, and shows:
+Every screen of both apps. An app makes the session, and the Mac app one `Inbox(session:admin:)`, the iPhone app one `Deck(session:)` and one `PhoneNavigation`, and shows:
 
 | App | View |
 |---|---|
 | iPhone | `PhoneView(deck:navigation:deviceName:scanner:)`, the whole app. `scanner` gets a `found` closure and returns a view with the camera; leave it out for pasting only |
-| Mac, menu bar | `MenuBarLabel(session.menuBar)` as the label (`MenuBarLabel.spoken(_:)` is its text for VoiceOver, for the button of a status item), `PanelView(session:navigation:isOpen:maxHeight:openWindow:openSettings:quit:)` as the content. It sets its own width: 370, or 720 with a request open |
-| Mac, window | `WindowView(session:navigation:admin:)`, with one `DeviceAdmins.live()` that the app keeps |
+| Mac, menu bar | `MenuBarLabel(session.menuBar)` as the label (`MenuBarLabel.spoken(_:)` is its text for VoiceOver, for the button of a status item), `PanelView(inbox:openSettings:quit:close:)` as the content. It sets its own size; tell `inbox.room` how high it may get |
 | Mac, Settings scene | `SettingsView(session:) { … }`, with the app's own rows inside |
 
-- **Links and notifications**: pass what `session.open(url)` returns to `navigation.follow`; on the iPhone with the deck, which brings the card to the top. For the Mac panel set `navigation.panelRequest`.
-- **`isOpen`** of the panel: `false` while it is closed, `true` under the Touch ID prompt. A closed panel must not count as "on screen", and one that counts as closed takes the prompt down.
-- **What an agent wrote** comes only from bytes that verify. On the iPhone it stands in a speech bubble, `Speech`, and nothing else does; in the Mac app it is in the serif face and in quotation marks, `AgentTextView` or `Text.agent`. Its names are in quotation marks on both.
-- **Order and actions of the Mac's request page** are in `RequestPlan`, the app's own words in `Wording`; both are plain values with tests. Further choices about an approval get a `TermRow` in `TermsSection`.
-- **Colours with a meaning** are in `Ink` (iPhone) and `Tone` (Mac), with values for light, dark and more contrast; a test measures them. The iPhone's type, spacing and shapes are in `Phone/Look.swift`.
+- **Links and notifications**: pass what `session.open(url)` returns to `navigation.follow` with the deck on the iPhone, which brings the card to the top, and to `inbox.open` on the Mac.
+- **The Mac's panel**: call `inbox.willOpen()` before it is seen, `inbox.opens()` when it is on screen and `inbox.closes()` when it is gone. Under the Touch ID prompt it is on screen. A closed panel must not count as such, and closing takes the prompt down.
+- **What an agent wrote** comes only from bytes that verify. It stands in a speech bubble, `Speech`, and nothing else does. Its names are in quotation marks.
+- **The app's own words** are in `Wording` and `Words`, plain values with tests.
+- **Colours with a meaning** are in `Ink`, with values for light, dark and more contrast; a test measures them. Type, spacing and shapes of both apps are in `Look.swift`, what only a Mac has (sizes of targets, buttons under the pointer) in `Mac/MacLook.swift`.
 - **To look at it**: `apps/scripts/gallery.sh`, which also saves pictures from the simulator and of the Mac panel.
+
+### What both apps share
+
+`Answering` holds what becomes of an answer: the waiting requests, the undo of a no, an answer that comes back, what the box says later. `Deck` adds the order of cards and swiping, `Inbox` the list, the pages and the pointer. `Card` and most of its parts are the same views on both.
 
 ### The deck
 
@@ -153,21 +156,30 @@ Every screen of both apps. An app makes the session, and the Mac app one `Approv
 - **An answer that came to nothing** brings its card back, behind the top one, and the bar says so.
 - **SwiftUI**: what belongs together changes in one `withAnimation`. A change without animation right before an animated one can keep that one from ever starting.
 
+### The Mac's panel
+
+- **The two answers never move.** Every request has the same height, `Size.request(in:)`, and `AnswerBar` the same two places. Whatever replaces an answer has the same size.
+- **`settles`**: a place that has just changed takes no click for longer than a double click lasts. New actions check `isTooSoon`.
+- **Read before the yes**: the view tells `reached(end:of:)` with the `Sight` it shows, that is the visit, the request and its bytes. A report about another one counts for nothing.
+- **While the pointer is on the list** nothing in it moves: `PointerProbe` marks the parts, and `arrange` puts new lines at the end.
+- **Choices that may still change** are in `Mac/Choices.swift`, one value each.
+- **Tests click it**: `PanelStage` shows the real view in a window off every screen and sends it events. Nothing takes the keyboard or the pointer of who works at the Mac.
+
 ## Mac app
 
 `ApproverMac/` is the menu bar app around `ApproverUI`. It has no sandbox, because it runs `cy device pair` and `cy device remove`.
 
 | File | What |
 |---|---|
-| `ApproverMacApp.swift` | The window and settings scenes, links, what a click on a notification opens |
-| `MacApp.swift` | The session, and `isAnswering`: a prompt is up or the six words are being compared |
+| `ApproverMacApp.swift` | The settings, the small window in place of the panel, links, what a click on a notification opens |
+| `MacApp.swift` | The session, the `Inbox`, the text size, and `isAnswering`: a prompt is up or the six words are being compared |
 | `MenuBarItem.swift` | The menu bar item and its panel, when it closes, and `isPanelOpen` |
 | `MacNotifications.swift`, `LoginItem.swift`, `MacSettings.swift` | Notifications, "Start at login", their rows in the settings |
 | `DebugOptions.swift`, `BackgroundMode.swift` | What a debug build does instead of touching the Mac it runs on |
 
 - **The panel is an `NSPopover`, not a `MenuBarExtra`**, so that the app decides when it closes: with a click outside, on the item, or when the screen sleeps or locks. While `isAnswering`, a click outside does not close it and a link does not change it.
 - **Closing the panel takes a Touch ID prompt down**, and nothing is sent.
-- A link or notification opens the panel. When the menu bar is hidden, it opens the window.
+- A link or notification opens the panel. When the menu bar is hidden, it opens a small window with the same content.
 - Start at login is off until you turn it on. The app asks for notifications once, right after it was paired.
 - "Your phone cannot reach this Mac" shows up in the panel, not on the menu bar item, which only counts what waits.
 
@@ -187,7 +199,7 @@ Nothing in it is real: software keys in memory, a dialog that plays Touch ID, a 
 | App option (`DebugOptions.swift`) | What |
 |---|---|
 | `-touchid dialog`, `approve`, `cancel`, `wait` | How Touch ID is played, so that strong requests can be approved. For the fake hub only: the keys say `biometry` |
-| `-cy <path>` | The `cy` for "Add an approver device". Without it `cy` counts as missing; a debug build never uses the installed one |
+| `-cy <path>` | The `cy` for "Add a phone". Without it `cy` counts as missing; a debug build never uses the installed one |
 | `-pair <link>` | Pairs at once, as "demo Mac" |
 | `-dark YES` or `NO` | The look, whatever the system has |
 | `-background YES` | What `--background` does |

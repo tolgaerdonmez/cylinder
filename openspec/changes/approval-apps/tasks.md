@@ -55,7 +55,7 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 ## 7. ApproverUI
 
 - [ ] 7.1 Build the request screen from the display model: header with observed and claimed requester, sections in the fixed order, danger header, ticks on the capabilities, decision bar in a `safeAreaBar` with the system glass button styles, raw view; verify `RequestScreenModelTests` for order, strong and harmless layouts, the one-second guard and the advisory label
-- [ ] 7.2 Build a view for every state in design.md - States; verify `RenderSmokeTests` renders each state on macOS without a crash
+- [ ] 7.2 Build a view for every state in design.md - States; verify `DeckRenderTests` and `PanelRenderTests` render each state on macOS without a crash
 - [ ] 7.3 Build Now, Activity, Grants, Boxes, the pairing views and the offline views for both platforms, with the report note on Activity and Grants; verify `RenderSmokeTests.testReportNote` and an unsigned iOS compile
 - [ ] 7.4 Add the colour assets (light, dark, high contrast), semantic text styles and the stacked layouts for accessibility sizes; verify the smoke tests at the smallest and the largest text size
 - [ ] 7.5 Add `apps/Config/glass-allowlist.txt` (empty) and `apps/scripts/check-appearance.sh` with a self-test; verify it fails on a planted `glassEffect` call and passes on the tree
@@ -71,9 +71,9 @@ Groups 2, 3, 4, 5, 7 and 11 can run at the same time once group 1 is merged; gro
 
 ## 9. Mac app
 
-- [ ] 9.1 Create `ApproverMacApp` with the menu bar item (symbol, count, danger mark) and the panel (needs you, running now, today, request inside the panel); verify a debug build shows the fake hub's `two-pending` scene and approves with software keys
-- [ ] 9.2 Add the window with Activity, Grants, Devices and Settings; verify ending a grant and the report note against the fake hub
-- [ ] 9.3 Add the Devices pane: "Add an approver device" with QR code from `cy device pair --json` and the advice to compare on the device, remove with `cy device remove`, the terminal command when `cy` is missing; verify with the stub `cy` of `CyDeviceCommandTests`
+- [ ] 9.1 Create `ApproverMacApp` with the menu bar item (symbol, count, danger mark) and the panel (a list of quiet lines, one open request at a time); verify `PanelTests` and `PanelRenderTests`, and that a debug build shows the fake hub's `two-pending` scene and approves with software keys
+- [ ] 9.2 Add the pages for access, earlier requests, everything that happened and machines to the panel, and the settings window; verify ending a grant and the report note against the fake hub
+- [ ] 9.3 Add "Add a phone" under "Machines" with the QR code from `cy device pair --json` and the advice to compare on the device, remove with `cy device remove`, the terminal command when `cy` is missing; verify with the stub `cy` of `CyDeviceCommandTests`
 - [ ] 9.4 Add notifications, start at login, pairing by link with the confirmation sheet, and the tailnet self-check warning; verify the warning appears when the roster's tailnet URL is unreachable and loopback answers
 - [ ] 9.5 Write `Info.plist` and the entitlements (hardened runtime, no debugging or library exceptions, keychain group in team mode); verify `apps/scripts/check-bundle.sh` on an ad hoc release build
 - [ ] 9.6 Add the Mac section to `apps/README.md`; verify the documented ad hoc build and run work

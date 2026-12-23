@@ -105,7 +105,10 @@ public struct Fixtures: Sendable {
             ],
             risks: [
                 (.danger, "admin access: k8s:staging-eu-central-1/payments/deployments.apps/payments-api-gateway-worker"),
-                (.warn, "labelled touches payments, ask first"),
+                (
+                    .warn,
+                    "labelled touches payments, ask first: k8s:staging-eu-central-1/payments/deployments.apps/payments-api-gateway-worker"
+                ),
             ],
             profile: "k8s-operator", repos: [], maxHours: 8, expiresIn: 27)
     }

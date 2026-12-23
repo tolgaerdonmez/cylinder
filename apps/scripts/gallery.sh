@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shows the screens of ApproverUI with made-up content (apps/Gallery), or saves pictures of them.
 #
-#   apps/scripts/gallery.sh mac <out.png> [-dark YES] [-window YES] <what>
+#   apps/scripts/gallery.sh mac <out.png> [-dark YES] [-scale 1.4] [-room 420] [-do "<steps>"] <what>
 #   apps/scripts/gallery.sh phone <out.png> [-dark YES] [-text <size>] [-end YES] <what>
 #   apps/scripts/gallery.sh build mac|phone
 #

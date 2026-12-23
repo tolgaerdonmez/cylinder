@@ -7,29 +7,33 @@ What the apps show when nothing waits for the owner, which is nearly always: wha
 ## ADDED Requirements
 
 ### Requirement: Requests are shown first
-The Mac app SHALL open on one view, "Requests", that shows in this order: the requests that wait for the owner, what the agents hold now, and one line summarising today. It SHALL NOT open a request by itself. The iPhone app SHALL open on the deck of waiting requests, with the first one readable at once. An app opened by `cylinder-approver://request/<id>` SHALL open that request, on the iPhone as the card on top; one that is over SHALL say how it ended.
+The Mac app SHALL open on the list of waiting requests, on the request the owner had left open when it still waits, or, when exactly one waits and nothing else has to be known first, on that one. The iPhone app SHALL open on the deck of waiting requests, with the first one readable at once. An app opened by `cylinder-approver://request/<id>` SHALL open that request, on the iPhone as the card on top; one that is over SHALL say how it ended.
 
 #### Scenario: Opened from a link
 - **WHEN** the app is opened by `cylinder-approver://request/ar_1`
-- **THEN** the request screen for `ar_1` is shown, with its actions inactive for the first second
+- **THEN** `ar_1` is shown, with approve inactive for the first second
 
 #### Scenario: One request pending
 - **WHEN** the app is opened normally and exactly one request is pending
-- **THEN** the Mac app shows it in its list, and the iPhone app shows its card, with approve inactive for the first second
+- **THEN** both apps show it whole, with approve inactive for the first second
 
-### Requirement: One button leads from the deck to everything else
-The iPhone app SHALL have one button over the deck that shows how many grants a person or an orchestrator approved and leads to them. Behind it SHALL also be the automatic grants, the earlier requests, the activity, the machines and devices, and the settings.
+#### Scenario: One request pending and no connection
+- **WHEN** the Mac app is opened, one request is pending and the hub does not answer
+- **THEN** the list is shown, with the reason above the request
+
+### Requirement: Everything else is one step from the first view
+The iPhone app SHALL have one button over the deck that shows how many grants a person or an orchestrator approved and leads to them. Behind it SHALL also be the automatic grants, the earlier requests, the activity, the machines and devices, and the settings. The Mac app SHALL lead to the same from quiet words below its list, inside the same panel, with one way back; its settings are a window.
 
 #### Scenario: Two agents have access
 - **WHEN** two approved grants are active
-- **THEN** the button shows "2", and a tap lists both with what they allow and a way to end each
+- **THEN** the button shows "2" and the Mac app's list says "2 with access", and a tap or a click lists both with what they allow and a way to end each
 
 ### Requirement: A quiet day says what the agents hold
-With nothing pending the first view SHALL say so with the time the owner was last asked. The Mac app SHALL then list the grants a person approved in cylinder's plain words, and SHALL count those an orchestrator approved in one line that names it; with something pending the grants SHALL be one line. The iPhone app SHALL say how many have access.
+With nothing pending the first view SHALL say so with the time the owner was last asked and how many grants a person or an orchestrator approved.
 
 #### Scenario: Quiet day
 - **WHEN** no request is pending
-- **THEN** the Mac app's view shows "Nothing is waiting for you", the grants the owner approved, the number of automatic ones and today's line, and no empty list
+- **THEN** the view shows "Nothing is waiting", when the owner was last asked and how many have access, and no empty list
 
 #### Scenario: Quiet, and the hub does not answer
 - **WHEN** nothing was pending at the last contact and the hub is unreachable
@@ -137,7 +141,7 @@ The apps SHALL list each box with its kind, whether it is enforced or advisory, 
 
 #### Scenario: Remove a device from the phone
 - **WHEN** the owner opens another device on the iPhone
-- **THEN** the screen has no remove action and names the Mac app's Devices view
+- **THEN** the screen has no remove action and names the Mac app's "Machines"
 
 ### Requirement: The menu bar item shows only what needs the owner
 The Mac app's menu bar item SHALL show its symbol alone when nothing is pending, the pending count when something is, and a distinct mark when a dangerous request is pending. Nothing else SHALL change it.

@@ -31,7 +31,7 @@ struct SignedRequestView: View {
             }
         }
         #if os(macOS)
-        .frame(width: 560, height: 480)
+        .frame(width: 420, height: 460)
         #endif
     }
 

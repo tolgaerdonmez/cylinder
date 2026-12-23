@@ -37,10 +37,12 @@ public struct PairingView<Scanner: View>: View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: Metrics.gap + 4) { content }
-                    .padding(Metrics.pad)
                     #if os(iOS)
+                    .padding(PairingLook.edge)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .card(lifted: 0).padding(Space.m)
+                    #else
+                    .padding(.horizontal, PairingLook.edge)
                     #endif
                     .frame(maxWidth: 520, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -56,11 +58,25 @@ public struct PairingView<Scanner: View>: View {
         .onChange(of: isPasting, initial: true) { if isPasting { focused = .link } }
         .plainContent()
         .safeAreaBar(edge: .bottom) {
-            VStack(spacing: 10) { actions }
-                .controlSize(.large)
-                .frame(maxWidth: 520)
-                .padding(.horizontal, Metrics.pad).padding(.bottom, 10)
+            #if os(macOS)
+            // Where the two answers of a request are.
+            HStack(spacing: 0) {
+                otherAction
+                Spacer(minLength: 0)
+                action
+            }
+            .padding(PairingLook.edge)
+            #else
+            VStack(spacing: 10) {
+                action
+                otherAction
+            }
+            .controlSize(.large)
+            .frame(maxWidth: 520)
+            .padding(.horizontal, Metrics.pad).padding(.bottom, 10)
+            #endif
         }
+        .modifier(PairingLook())
         .calmChange(of: pairing.phase)
         .onChange(of: pairing.phase) {
             isScanning = false
@@ -115,14 +131,14 @@ public struct PairingView<Scanner: View>: View {
 
     @ViewBuilder private var start: some View {
         if let message = Wording.unpaired(reason) {
-            Banner(message).padding(.horizontal, -Metrics.pad)
+            Banner(message).padding(.horizontal, -PairingLook.edge)
         }
         head(
             "cylinder.split.1x2.fill", "Pair this device",
             "Then you can approve and deny here what your agents ask for.")
         VStack(alignment: .leading, spacing: 12) {
             #if os(iOS)
-            step(1, "On your Mac, open Cylinder Approver, then Boxes, then “Add an approver device”.")
+            step(1, "On your Mac, open Cylinder Approver, then Machines, then “Add a phone”.")
             step(2, scanner == nil ? "Copy the link from there and paste it here." : "Scan the code it shows.")
             Text("Without the Mac app, run this in a terminal:").font(.footnote).foregroundStyle(.secondary)
             #else
@@ -169,7 +185,7 @@ public struct PairingView<Scanner: View>: View {
                     look: .caution, symbol: "hammer", title: "A test build",
                     lines: ["Nothing protects its keys: approving asks for no face, finger or passcode."])
             )
-            .padding(.horizontal, -Metrics.pad)
+            .padding(.horizontal, -PairingLook.edge)
         }
         if offer.presence == .passcodeOnly {
             Banner(
@@ -179,7 +195,7 @@ public struct PairingView<Scanner: View>: View {
                         "No face or finger is set up here, so approving would ask for the passcode. That is weaker: whoever knows it can approve."
                     ])
             )
-            .padding(.horizontal, -Metrics.pad)
+            .padding(.horizontal, -PairingLook.edge)
         }
         TimeLeft(end: offer.expiresAt, urgentBelow: 120)
     }
@@ -204,15 +220,15 @@ public struct PairingView<Scanner: View>: View {
     }
 
     private func head(
-        _ symbol: String, _ title: String, _ line: String? = nil, tone: AnyShapeStyle = AnyShapeStyle(.tint)
+        _ symbol: String, _ title: String, _ line: String? = nil, tone: AnyShapeStyle = PairingLook.tone
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: symbol).font(.system(.largeTitle)).foregroundStyle(tone).accessibilityHidden(true)
-            Text(title).font(.title.weight(.bold)).accessibilityAddTraits(.isHeader)
+            Image(systemName: symbol).font(PairingLook.symbol).foregroundStyle(tone).accessibilityHidden(true)
+            Text(title).font(PairingLook.title).accessibilityAddTraits(.isHeader)
             if let line { Text(line).foregroundStyle(.secondary) }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(.top, 12)
+        .padding(.top, PairingLook.above)
     }
 
     private func step(_ number: Int, _ text: String) -> some View {
@@ -234,7 +250,8 @@ public struct PairingView<Scanner: View>: View {
 
     // MARK: What can be done
 
-    @ViewBuilder private var actions: some View {
+    /// The way on.
+    @ViewBuilder private var action: some View {
         switch pairing.phase {
         case .idle:
             if isPasting {
@@ -242,36 +259,85 @@ public struct PairingView<Scanner: View>: View {
                     await pairing.open(link: pasted.trimmingCharacters(in: .whitespacesAndNewlines), source: .pasted)
                     pasted = ""
                 } label: { label("Continue") }
-                .buttonStyle(.glassProminent)
+                .modifier(PairingButton(kind: .main))
                 .disabled(pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button { isPasting = false } label: { label("Cancel") }.buttonStyle(.glass)
             } else if scanner != nil {
-                Button { isScanning = true } label: { label("Scan the code") }.buttonStyle(.glassProminent)
-                Button { isPasting = true } label: { label("Paste a link") }.buttonStyle(.glass)
+                Button { isScanning = true } label: { label("Scan the code") }.modifier(PairingButton(kind: .main))
             } else {
-                Button { isPasting = true } label: { label("Paste a link") }.buttonStyle(.glassProminent)
+                Button { isPasting = true } label: { label("Paste a link") }.modifier(PairingButton(kind: .main))
             }
         case .offered(let offer):
             let presence = offer.declaredPresence
             AsyncButton {
                 if let presence { await pairing.accept(deviceName: deviceName, presence: presence) }
             } label: { label(presence == .passcode ? "Pair with the passcode" : "Pair") }
-            .buttonStyle(.glassProminent)
+            .modifier(PairingButton(kind: .yes))
             .disabled(!DeviceName.isAllowed(deviceName) || presence == nil)
-            stop("Cancel")
-        case .claiming, .keyCheck: stop("Stop")
-        case .paired: EmptyView()
         case .failed:
-            AsyncButton { await pairing.cancel() } label: { label("Start again") }.buttonStyle(.glassProminent)
+            AsyncButton { await pairing.cancel() } label: { label("Start again") }.modifier(PairingButton(kind: .main))
+        case .claiming, .keyCheck, .paired: EmptyView()
+        }
+    }
+
+    /// The other way, or the way out.
+    @ViewBuilder private var otherAction: some View {
+        switch pairing.phase {
+        case .idle:
+            if isPasting {
+                Button { isPasting = false } label: { label("Cancel") }.modifier(PairingButton(kind: .other))
+            } else if scanner != nil {
+                Button { isPasting = true } label: { label("Paste a link") }.modifier(PairingButton(kind: .other))
+            }
+        case .offered: stop("Cancel")
+        case .claiming, .keyCheck: stop("Stop")
+        case .paired, .failed: EmptyView()
         }
     }
 
     private func stop(_ title: String) -> some View {
-        AsyncButton { await pairing.cancel() } label: { label(title) }.buttonStyle(.glass)
+        AsyncButton { await pairing.cancel() } label: { label(title) }.modifier(PairingButton(kind: .other))
     }
 
     private func label(_ text: String) -> some View {
+        #if os(macOS)
+        Text(text)
+        #else
         Text(text).fontWeight(.semibold).frame(maxWidth: .infinity)
+        #endif
+    }
+}
+
+/// On the Mac the type and the edges of its panel, on the iPhone the system's.
+struct PairingLook: ViewModifier {
+    #if os(macOS)
+    static let edge = Size.page
+    static let above: CGFloat = 0
+    static let place = Alignment.topLeading
+    static let tone = AnyShapeStyle(Ink.quiet)
+    @MainActor static var symbol: Font { Letters.large }
+    @MainActor static var title: Font { Letters.title }
+    func body(content: Content) -> some View { content.font(Letters.plain) }
+    #else
+    static let edge = Metrics.pad
+    static let above: CGFloat = 12
+    static let place = Alignment.center
+    static let tone = AnyShapeStyle(.tint)
+    static let symbol = Font.system(.largeTitle)
+    static let title = Font.title.weight(.bold)
+    func body(content: Content) -> some View { content }
+    #endif
+}
+
+struct PairingButton: ViewModifier {
+    enum Kind { case yes, main, other }
+    let kind: Kind
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.buttonStyle(AnswerStyle(side: kind == .other ? .left : .right, isYes: kind == .yes))
+        #else
+        if kind == .other { content.buttonStyle(.glass) } else { content.buttonStyle(.glassProminent) }
+        #endif
     }
 }
 

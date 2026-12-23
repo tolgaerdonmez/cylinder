@@ -1,4 +1,4 @@
-// What a card says in cylinder's name, beside `Wording`: facts to plain words.
+// What a request says in cylinder's name, beside `Wording`: facts to plain words. For both apps.
 import ApprovalProtocol
 import ApproverCore
 import Foundation
@@ -109,7 +109,7 @@ enum Words {
         case .ticksMissing(let count)?: count == 1 ? "One tick is missing" : "Tick all \(count) first"
         case .scope?: "Pick how long first"
         case .denyOnly?: "This can only be denied"
-        case .elsewhere?: "Not on this iPhone"
+        case .elsewhere?: "Not on this \(device)"
         case .tooSoon?: "Too quick. Read it first."
         case .connecting?: "Connecting…"
         case .notConnected?: "Not connected"
@@ -131,6 +131,27 @@ enum Words {
     }
 
     static let notDenied = "Not denied. Nothing was sent."
+
+    #if os(macOS)
+    static let device = "Mac"
+    static let settingsPlace = "in the settings"
+    static let notEnded = "Not ended. Look at who has access."
+    #else
+    static let device = "iPhone"
+    static let settingsPlace = "under the key, in Settings"
+    static let notEnded = "Not ended. Look under the key."
+    #endif
+
+    /// What keeps him from a yes, where it can be said in two words.
+    static func missing(_ readiness: ApprovalReadiness?) -> String? {
+        switch readiness {
+        case .nothingAllowed?: "Tick first"
+        case .unconfirmed(let missing)?: missing.count == 1 ? "One more tick" : "Tick \(missing.count)"
+        case .noScopePicked?: "Pick how long"
+        case .pairAgain?: "Pair again"
+        default: nil
+        }
+    }
 
     /// `4 min`, and `under a minute` at the end.
     static func remembered(until end: Date, now: Date) -> String {

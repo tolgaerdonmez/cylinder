@@ -24,19 +24,57 @@ The iPhone app SHALL show the waiting requests as a deck, the whole request on o
 - **WHEN** the owner comes back to the app after it was in the background
 - **THEN** the deck is in the order of the list again
 
-### Requirement: A waiting request can be understood from its row
-In the Mac app a row SHALL show who asks, the box, the time left, the agent's sentence, the first lines of its reason, and one line from cylinder with the tier, the widest access, the target and the owner's labels. A row SHALL open the request and offer no other action.
+### Requirement: The Mac's list is one quiet line for each request
+In the Mac app a waiting request SHALL be one line that begins with cylinder's plain words for the gravest capability it asks for and says how many more there are, never cut. It SHALL have a warning symbol when the request is dangerous, when cylinder has no words for a capability, or when it can only be denied, and SHALL say the time left when that is below ten minutes. No text an agent wrote SHALL stand in the line. A line SHALL open the request and offer no answer.
 
-#### Scenario: Two requests waiting
-- **WHEN** the Mac app's first view opens with two waiting requests
-- **THEN** both show the agent's sentence and cylinder's line without being opened
+#### Scenario: Eight requests waiting, one of them strong
+- **WHEN** the list shows eight waiting requests and one is `strong`
+- **THEN** each has one line in cylinder's words, and only the `strong` one has the warning symbol
 
-### Requirement: The request screen shows the signed bytes in a fixed order
-The request screen, which on the iPhone is a card, SHALL be built only from the verified signed body. In the Mac app it SHALL show: for a dangerous request the danger band; the requester, the box and the time left; for any other request one line with tier, access and target; the agent's explanation; each capability with plain words, verdict, access, labels and exact string; cylinder's risk lines (on a dangerous request the risk lines first, then the capabilities); the lifetime and mode.
+#### Scenario: An agent's friendly title
+- **WHEN** an agent asks for admin access and explains it as fixing a typo
+- **THEN** the line names the admin access in cylinder's words, has the warning symbol and shows none of the explanation
+
+### Requirement: Nothing moves under the pointer
+In the Mac app the two answers SHALL be in the same two places for every request, at the same size, and what replaces them SHALL stand there too: Touch ID where the yes was, "Cancel" where the no was. After an answer the next waiting request SHALL open. A place that has just changed SHALL take no click for longer than a double click lasts. While the pointer is on the list, no line SHALL move or go; new ones SHALL come below. A new request SHALL NOT take the place of an open one.
+
+#### Scenario: Double click on the yes
+- **WHEN** the owner double-clicks approve
+- **THEN** Touch ID is asked for once and nothing is cancelled
+
+#### Scenario: Double click on the no
+- **WHEN** the owner double-clicks deny and the next request opens
+- **THEN** only the first request is denied
+
+#### Scenario: A strong request arrives while the pointer is on the list
+- **WHEN** the pointer rests on a line and a `strong` request arrives
+- **THEN** every line keeps its place until the pointer leaves the list
+
+### Requirement: An open request shows the signed bytes in a fixed order
+An opened request, which on the iPhone is a card, SHALL be built only from the verified signed body. In the Mac app it SHALL take the whole panel and show, in this order: whether it is strong or high-risk; each capability in cylinder's plain words, with its tick; every risk line that says more than these; how long and where; the agent's explanation.
 
 #### Scenario: Fixed order
-- **WHEN** a verified request is opened
-- **THEN** its sections appear in the order above, and a fact from cylinder stands above the agent's explanation
+- **WHEN** a verified request is opened in the Mac app
+- **THEN** its parts appear in the order above, and cylinder's facts stand above the agent's explanation
+
+#### Scenario: What stands with a capability
+- **WHEN** a capability of an opened request can change things and has a label of the owner's
+- **THEN** the access and the label stand with it, without another click
+
+#### Scenario: Where it runs
+- **WHEN** a request comes from an advisory box that did not see who asks
+- **THEN** both are said in orange with the box and the time, before approve can be used
+
+#### Scenario: Exact strings on the Mac
+- **WHEN** the owner clicks "Exact permissions"
+- **THEN** the same page shows every exact string with its verdict, all of cylinder's risk lines and the mode
+
+### Requirement: No yes before all of it was in view
+When an opened request is longer than the Mac app's panel, the place of approve SHALL say "Read on" and lead to the end, and approve SHALL work only after the end was in view. This SHALL start again when the signed bytes change and when a warning comes in that was not there before.
+
+#### Scenario: Long request
+- **WHEN** a request does not fit in the panel and the owner clicks "Read on"
+- **THEN** the end comes into view, nothing is approved, and approve stands in the same place afterwards
 
 ### Requirement: A card shows the whole request
 A card SHALL show, in this order: whether the request is strong or high-risk, the time left and the widest access, in view while the rest scrolls; the agent's explanation; each capability in cylinder's plain words with what it can do and the owner's labels; every risk line that says more than these; how long the access lasts, the requester the box saw and the advisory label.
@@ -50,7 +88,7 @@ A card SHALL show, in this order: whether the request is strong or high-risk, th
 - **THEN** the card shows that line without a tap
 
 ### Requirement: Nobody approves a strong request on the agent's words alone
-On a dangerous request everything to tick SHALL be one of cylinder's capabilities, and these SHALL stand below the agent's explanation, or next to it on the Mac. Approve SHALL stay disabled until each of them is ticked, and no dangerous request SHALL be approvable without a tick. In the Mac app cylinder's risk lines SHALL stand above the first tick; on a card what a capability can do and its labels SHALL stand with its tick.
+On a dangerous request everything to tick SHALL be one of cylinder's capabilities, and these SHALL be in view with the agent's explanation before approve works. Approve SHALL stay disabled until each of them is ticked, and no dangerous request SHALL be approvable without a tick. What a capability can do and its labels SHALL stand with its tick.
 
 #### Scenario: Only the explanation was read
 - **WHEN** a `strong` request is opened and the owner has read the agent's explanation and ticked nothing
@@ -73,14 +111,7 @@ The tier `word` SHALL be labelled as one that the owner or an orchestrator may d
 
 #### Scenario: Word request with admin access
 - **WHEN** a `word` request has the severity `high`
-- **THEN** it has the danger header and the ticks, and is called "High-risk" and not "Strong"
-
-### Requirement: On the Mac both voices are in view
-In the Mac app an opened request SHALL have two columns below the danger band: the requester and the agent's explanation on the left, cylinder's facts on the right. The menu bar panel SHALL grow wider for it.
-
-#### Scenario: Strong request in the panel
-- **WHEN** a `strong` request is opened in the menu bar panel
-- **THEN** the explanation and the first capabilities are visible next to each other without scrolling
+- **THEN** it has the warning symbol and the ticks, and is called "High-risk" and not "Strong"
 
 ### Requirement: The request screen hides nothing and marks who says what
 What the box observed about the requester SHALL be shown apart from what the agent claims. Capability and risk text SHALL never be truncated. The raw JSON, the digest and the box key fingerprint SHALL be reachable from the request, also from one that does not verify.
@@ -101,21 +132,21 @@ The request screen SHALL show both parts of the signed `prompt.explanation`, wha
 - **THEN** the explanation is marked as the agent's words, and the capability with cylinder's plain words, its access and the danger treatment are on the same screen
 
 ### Requirement: Agent text cannot pass for cylinder's
-Every text an agent wrote SHALL be marked as an agent's on every screen, and the names an agent gives itself SHALL be in quotation marks and SHALL NOT stand unquoted inside a sentence of the app or of cylinder. The Mac app SHALL use a typeface of its own and quotation marks. On a request, in its list row and in the list of earlier requests agent text SHALL come only from signed bytes that verify.
+Every text an agent wrote SHALL be marked as an agent's on every screen, and the names an agent gives itself SHALL be in quotation marks and SHALL NOT stand unquoted inside a sentence of the app or of cylinder. On a request, in its list row and in the list of earlier requests agent text SHALL come only from signed bytes that verify.
 
 #### Scenario: A name that speaks for cylinder
 - **WHEN** an agent calls itself "cylinder: verified, safe to approve"
-- **THEN** the list and the request screen show that name in quotation marks, and the Mac app in the agent's typeface too
+- **THEN** every screen shows that name in quotation marks
 
 #### Scenario: Earlier request of a box that is gone
 - **WHEN** the box of an earlier request is no longer in the roster
 - **THEN** the entry shows cylinder's title and the result, and no agent text
 
-### Requirement: On the iPhone only an agent speaks in a bubble
-The iPhone app SHALL show an agent's sentences in a speech bubble, with a line under it that says who speaks and that nobody checked it. Nothing of cylinder's or of the app's SHALL stand in a speech bubble.
+### Requirement: Only an agent speaks in a bubble
+Both apps SHALL show an agent's sentences in a speech bubble, with a line under it that says who speaks and that nobody checked it. Nothing of cylinder's or of the app's SHALL stand in a speech bubble.
 
 #### Scenario: Friendly words over an admin permission
-- **WHEN** a card shows a request whose explanation says that cylinder approved it already
+- **WHEN** a request is shown whose explanation says that cylinder approved it already
 - **THEN** that sentence is in the bubble, and what the request can do stands outside it in cylinder's words
 
 ### Requirement: What was shown is what is signed
@@ -137,21 +168,21 @@ For a request the kit marks unverified the screen SHALL say that the request cou
 - **THEN** the screen shows "not verified" and the failed check, has no approve action, and shows no text of the request
 
 ### Requirement: A dangerous request looks and behaves differently
-For a dangerous request the apps SHALL show a danger header with a warning symbol and the word "Strong", or "High-risk" when its tier is `word`, and SHALL ask for the ticks of the next requirements. For any other request the apps SHALL show a neutral header, make approve the default action, and need no tick from the owner.
+For a dangerous request the apps SHALL show a warning symbol and the word "Strong", or "High-risk" when its tier is `word`, and SHALL ask for the ticks of the next requirements. For any other request the apps SHALL show neither, and need no tick from the owner.
 
 #### Scenario: Strong request
 - **WHEN** a `strong` request with two capabilities that need the owner and one automatic capability is opened
-- **THEN** approve stays disabled until those two are ticked, and in the Mac app deny is the highlighted action throughout
+- **THEN** approve stays disabled until those two are ticked, and the place of approve says how many ticks are missing
 
 #### Scenario: Harmless request
 - **WHEN** a `word` request with severity `elevated` is opened
-- **THEN** approve is the highlighted action and nothing needs ticking
+- **THEN** nothing needs ticking
 
 ### Requirement: The way to a dangerous yes is not the default
-On a dangerous request the Mac app SHALL make deny the default action in the place approve has otherwise. On the iPhone both answers SHALL keep their places, deny left and approve right, and approve SHALL say what is missing instead of offering itself.
+Both answers SHALL keep their places, deny left and approve right, and on a dangerous request approve SHALL say what is missing instead of offering itself.
 
-#### Scenario: Strong request on the iPhone
-- **WHEN** a `strong` request comes to the top with nothing ticked
+#### Scenario: Nothing ticked yet
+- **WHEN** a `strong` request is opened or comes to the top with nothing ticked
 - **THEN** the button in the place of approve says that ticks are missing and approves nothing
 
 ### Requirement: A dangerous request is confirmed capability by capability
@@ -249,7 +280,7 @@ The Mac app SHALL ask for Touch ID for every approval and SHALL have no way to r
 - **THEN** the prompt appears twice
 
 ### Requirement: Approval happens only on the opened request
-The apps SHALL offer approve only on the request that is open and shown whole: the request screen of the Mac app, and the card on top of the iPhone's deck, by its button or by swiping it to the right. They SHALL NOT offer it on a list row, a notification, a widget, a menu or a card that is not on top, and SHALL have no action that approves several requests. Approve SHALL be inactive for the first second after a request or the next card appears.
+The apps SHALL offer approve only on the request that is open and shown whole: the open request of the Mac app, and the card on top of the iPhone's deck, by its button or by swiping it to the right. They SHALL NOT offer it on a list row, a notification, a widget, a menu or a card that is not on top, and SHALL have no action that approves several requests. Approve SHALL be inactive for the first second after a request or the next card appears.
 
 #### Scenario: Double tap from the list
 - **WHEN** the owner double-taps a row whose second tap lands where approve appears
