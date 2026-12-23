@@ -743,22 +743,25 @@ fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
     found
 }
 
-/// The command lines of all processes.
-fn command_lines() -> String {
+/// Whether `text` stands in the command line of a process of this machine.
+fn in_a_command_line(text: &str) -> bool {
     if cfg!(target_os = "linux") {
-        // The Linux build sandbox has no `ps`.
+        // The build sandbox there has neither `ps` nor `pgrep`.
         let all = std::fs::read_dir("/proc").unwrap().flatten();
-        let read = all.filter_map(|p| std::fs::read(p.path().join("cmdline")).ok());
-        return read
-            .map(|line| String::from_utf8_lossy(&line).into_owned())
-            .collect();
+        let mut lines = all.filter_map(|p| std::fs::read(p.path().join("cmdline")).ok());
+        return lines.any(|line| String::from_utf8_lossy(&line).contains(text));
     }
-    // By its path: it is not on `PATH` in the build on macOS.
-    let ps = std::process::Command::new("/bin/ps")
-        .args(["-Ao", "args="])
+    // Not `ps`: it is setuid, and the build on macOS starts no such program.
+    let found = std::process::Command::new("/usr/bin/pgrep")
+        .args(["-f", text])
         .output()
         .unwrap();
-    String::from_utf8_lossy(&ps.stdout).into_owned()
+    // 0: found, 1: none; anything else is no answer.
+    match found.status.code() {
+        Some(0) => true,
+        Some(1) => false,
+        _ => panic!("{}", show(&found)),
+    }
 }
 
 /// The manifest of `tailscale` 1.0.0, whose access also hands a file to a run.
@@ -819,12 +822,9 @@ fn run_leaves_the_credential_nowhere() {
         found
     };
     assert_eq!(found(), std::slice::from_ref(&state_file));
-    let args = command_lines();
-    assert!(
-        args.contains("CYLINDER_SECRETS_DIR"),
-        "the run is among them"
-    );
-    assert!(!args.contains(&key), "a credential in argv");
+    // The run itself is found by its command, so the search works.
+    assert!(in_a_command_line(started.to_str().unwrap()));
+    assert!(!in_a_command_line(&key), "a credential in argv");
     let pid = rustix::process::Pid::from_child(&child);
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     child.wait().unwrap();
