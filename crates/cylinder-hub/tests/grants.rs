@@ -261,3 +261,65 @@ async fn a_grant_reports_its_scope() {
         assert_eq!((of("title"), of("detail")), (1, 0), "{words}: {feed}");
     }
 }
+
+/// A box says `policy` and names the plugin beside it, which a hub from before 1.12 takes as well.
+#[tokio::test]
+async fn a_refusal_by_a_plugin_names_it() {
+    let world = World::new().await;
+    let mut refused = grant("g_1", "deny", "denied", "fix-123");
+    refused["decided_by"] = json!("policy");
+    refused["plugin"] = json!("office-hours");
+    let mut by_rule = grant("g_2", "deny", "denied", "fix-124");
+    by_rule["decided_by"] = json!("policy");
+    let reason = "refused by plugin office-hours: \"no writes after 22:00\"";
+    let data = json!({
+        "verdict": "deny", "decided_by": "plugin", "plugin": "office-hours", "reason": reason,
+    });
+    let record = Log::default().add(world.now(), "grant.denied", "g_1", &data);
+    let answer = world
+        .sync("devbox", |b| {
+            b.grants = vec![refused.clone(), by_rule];
+            b.audit.records.push(record);
+        })
+        .await;
+    assert_eq!(answer["refused"], json!([]));
+    let shown = world.get("/v1/grants/devbox/g_1").await;
+    assert_eq!(shown["decided_by"], "plugin");
+    assert_eq!(shown["plugin"], "office-hours");
+    let shown = world.get("/v1/grants/devbox/g_2").await;
+    assert_eq!(shown["decided_by"], "policy");
+    assert_eq!(shown.get("plugin"), Some(&json!(null)));
+
+    let feed = world.get("/v1/activity?box=devbox").await;
+    let item = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["grant"] == "g_1")
+        .unwrap();
+    assert_eq!(item["decided_by"], "plugin");
+    assert_eq!(item["level"], "notable");
+    assert_eq!(item["detail"], reason);
+}
+
+#[tokio::test]
+async fn a_kubeconfig_refused_by_a_plugin_is_notable() {
+    let world = World::new().await;
+    let reason = "refused by plugin office-hours: \"not at night\"";
+    let data = json!({
+        "role": "view", "capability": "k8s:acme-data#view", "verdict": "deny",
+        "decided_by": "plugin", "plugin": "office-hours", "reason": reason,
+    });
+    let record = Log::default().add(world.now(), "k8s.view.refused", "acme-data", &data);
+    world.sync("devbox", |b| b.audit.records.push(record)).await;
+    let feed = world.get("/v1/activity?box=devbox").await;
+    let item = feed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["action"] == "k8s.view.refused")
+        .unwrap();
+    assert_eq!(item["level"], "notable");
+    assert_eq!(item["decided_by"], "plugin");
+    assert_eq!(item["detail"], reason);
+}

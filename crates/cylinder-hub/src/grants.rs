@@ -47,6 +47,8 @@ struct Snapshot {
     /// The hub works them out when the box does not say.
     children: Option<Vec<String>>,
     decided_by: Option<DecidedBy>,
+    /// The installed plugin whose guard refused it, since 1.12.
+    plugin: Option<String>,
     device: Option<String>,
     issued_at: Option<i64>,
     last_used_at: Option<i64>,
@@ -75,7 +77,11 @@ fn checked(snapshot: &Value) -> ApiResult<Value> {
         .as_object()
         .cloned()
         .ok_or_else(|| ApiError::invalid("the grant is not a JSON object"))?;
-    let read = Snapshot::deserialize(snapshot).map_err(bad)?;
+    let mut read = Snapshot::deserialize(snapshot).map_err(bad)?;
+    if read.plugin.is_some() && read.decided_by == Some(DecidedBy::Policy) {
+        // The box says it so that a hub from before 1.12 takes the snapshot too.
+        read.decided_by = Some(DecidedBy::Plugin);
+    }
     if !read
         .id
         .strip_prefix("g_")

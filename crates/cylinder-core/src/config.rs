@@ -360,6 +360,15 @@ impl Catalog {
         self.entries.keys().copied().collect()
     }
 
+    /// Every service the plugins in the catalog provide.
+    #[must_use]
+    pub fn provides(&self) -> Vec<&'static str> {
+        self.entries
+            .values()
+            .flat_map(|e| e.provides.iter().copied())
+            .collect()
+    }
+
     /// Validates every enabled plugin's config, then loads them in name order into `ctx`'s scope.
     /// Config intercepted by `ctx` (see [`Ctx::intercept`]) is merged over the set's config as
     /// the highest-precedence layer, labelled `intercept <plugin>`.

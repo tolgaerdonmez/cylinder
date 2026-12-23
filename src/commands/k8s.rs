@@ -8,12 +8,13 @@ use cylinder_core::Cause;
 use serde_json::json;
 
 use crate::app::App;
-use crate::grant::{approve, requester_from_env};
+use crate::grant::{DecidedBy, approve, requester_from_env};
 use crate::host::Host;
 use crate::k8s::{self, Cluster, K8sError};
-use crate::kernel::prompt::Prompt;
+use crate::kernel::prompt::{Prompt, one_line};
 use crate::kernel::{Approval, Decision, Requester, Verdict};
 use crate::output::{CyError, CyResult, EXIT_USAGE, Outcome, Report};
+use crate::plugins::guards::{self, Note};
 use crate::plugins::native::K8sConfig;
 use crate::sshkeys::{self, BoxName, SshError};
 
@@ -87,9 +88,11 @@ fn write_review(text: &mut String, review: &k8s::Review) {
 }
 
 /// A capability that is not `auto`: pending (exit 3) with the approval prompt, or denied (exit 4).
-fn pending(decision: &Decision, hint: &str) -> Report {
+/// `notes` is what the guards of installed plugins did to it.
+fn pending(decision: &Decision, notes: &[Note], hint: &str) -> Report {
     let denied = decision.verdict == Verdict::Deny;
-    let prompt = (!denied).then(|| Prompt::new(std::slice::from_ref(decision), None, None));
+    let prompt =
+        (!denied).then(|| Prompt::new(std::slice::from_ref(decision), None, None).guarded(notes));
     let status = if denied { "denied" } else { "pending" };
     let name = decision.capability.as_deref().unwrap_or("(invalid)");
     let mut text = format!("{status}: {name} is {}\n", decision.verdict);
@@ -100,20 +103,31 @@ fn pending(decision: &Decision, hint: &str) -> Report {
         text.push_str(&p.text());
         let _ = writeln!(text, "hint: {hint}");
     }
+    let mut json = json!({
+        "status": status,
+        "capability": decision.capability,
+        "verdict": decision.verdict,
+        "reason": decision.reason,
+        "prompt": prompt,
+        "hint": (!denied).then_some(hint),
+    });
+    if !notes.is_empty() {
+        json["guards"] = json!(notes);
+    }
+    if let Some(note) = guards::refusal(notes) {
+        // As in the result of a grant.
+        json["code"] = json!(note.code());
+        json["plugin"] = json!(note.plugin);
+        json["reason"] = json!(note.reason);
+        json["error"] = json!(decision.reason);
+    }
     Report::with(
         if denied {
             Outcome::Denied
         } else {
             Outcome::Pending
         },
-        json!({
-            "status": status,
-            "capability": decision.capability,
-            "verdict": decision.verdict,
-            "reason": decision.reason,
-            "prompt": prompt,
-            "hint": (!denied).then_some(hint),
-        }),
+        json,
         text,
     )
 }
@@ -225,45 +239,41 @@ async fn k8s_on(app: &App, host: &Host, cluster: &Cluster, action: K8sAction) ->
             out,
             role,
             duration_secs,
-        } => match role.as_deref() {
-            None | Some(k8s::VIEW) => {
-                let decision = app
-                    .config
-                    .owner
-                    .kernel(requester_from_env().0)
-                    .decide(&host.ctx(), &cluster.view_capability())
-                    .await;
-                view(app, &*kube, cluster, &decision, duration_secs, &out)
-            }
-            Some(name) => {
-                let declared = kube.roles();
-                if !declared.contains_key(name) {
-                    let known: Vec<&str> = declared.keys().map(String::as_str).collect();
-                    return Err(CyError::new(
-                        "k8s.usage",
-                        format!(
-                            "no k8s role `{}` is declared",
-                            name.chars().take(80).collect::<String>()
-                        ),
-                    )
-                    .hint(if known.is_empty() {
-                        "declare roles under [plugins.k8s.config.roles.<name>] in cylinder.toml"
-                            .to_owned()
-                    } else {
-                        format!("declared roles: view, {}", known.join(", "))
-                    })
-                    .exit(EXIT_USAGE));
-                }
-                let decision = app
-                    .config
-                    .owner
-                    .kernel(requester_from_env().0)
-                    .decide(&host.ctx(), &cluster.role_capability(name))
-                    .await;
-                role_kubeconfig(app, &*kube, cluster, name, &decision, duration_secs, &out)
-            }
-        },
+        } => {
+            let role = role.as_deref().unwrap_or(k8s::VIEW);
+            let capability = if role == k8s::VIEW {
+                cluster.view_capability()
+            } else {
+                declared(&*kube, role)?;
+                cluster.role_capability(role)
+            };
+            let owner = &app.config.owner;
+            let decision = owner.kernel(requester_from_env().0).decide(&capability);
+            kubeconfig(app, &*kube, cluster, role, decision, duration_secs, &out).await
+        }
     }
+}
+
+/// Refuses a role the owner did not declare.
+fn declared(kube: &dyn k8s::Kube, role: &str) -> CyResult<()> {
+    let declared = kube.roles();
+    if declared.contains_key(role) {
+        return Ok(());
+    }
+    let known: Vec<&str> = declared.keys().map(String::as_str).collect();
+    Err(CyError::new(
+        "k8s.usage",
+        format!(
+            "no k8s role `{}` is declared",
+            role.chars().take(80).collect::<String>()
+        ),
+    )
+    .hint(if known.is_empty() {
+        "declare roles under [plugins.k8s.config.roles.<name>] in cylinder.toml".to_owned()
+    } else {
+        format!("declared roles: view, {}", known.join(", "))
+    })
+    .exit(EXIT_USAGE))
 }
 
 /// Why a kubeconfig was not minted, and what to do: a job is told that it is one.
@@ -281,77 +291,135 @@ fn only_auto(kind: &str, decision: &Decision) -> String {
     }
 }
 
-fn role_kubeconfig(
+/// Mints a kubeconfig for `role` ([`k8s::VIEW`] or a declared one) when the rules make it `auto` and
+/// no guard of an installed plugin objects. It goes out at once and without a grant, so this is the
+/// only place to ask them.
+async fn kubeconfig(
     app: &App,
     kube: &dyn k8s::Kube,
     cluster: &Cluster,
     role: &str,
-    decision: &Decision,
-    duration_secs: Option<u32>,
+    mut decision: Decision,
+    mut duration_secs: Option<u32>,
     out: &Path,
 ) -> CyResult<Report> {
+    let is_view = role == k8s::VIEW;
+    let kind = if is_view { "view" } else { "role" };
+    let mut notes = Vec::new();
+    if decision.verdict == Verdict::Auto {
+        let secs = kube.duration(duration_secs).map_err(k8s_error)?;
+        let least = i64::from(k8s::MIN_DURATION_SECS) * 1000;
+        let reviewed =
+            guards::review_direct(app, &mut decision, i64::from(secs) * 1000, least).await?;
+        if let Some(ms) = reviewed.max_ttl_ms {
+            duration_secs = Some(u32::try_from(ms / 1000).map_err(CyError::internal)?);
+        }
+        notes = reviewed.notes;
+        if decision.verdict != Verdict::Auto {
+            refused_by_guard(app, cluster, role, &decision, &notes)?;
+        }
+    }
     if decision.verdict != Verdict::Auto {
-        if decision.verdict != Verdict::Deny {
+        if !is_view && decision.verdict != Verdict::Deny {
             crate::approval::waiting(
                 app,
                 &format!("a kubeconfig with the role {role}"),
                 decision.capability.as_deref(),
             );
         }
-        return Ok(pending(decision, &only_auto("role", decision)));
+        let raised_by = notes.iter().find(|n| n.level == Some(decision.verdict));
+        let hint = raised_by.map_or_else(
+            || only_auto(kind, &decision),
+            |n| {
+                format!(
+                    "{kind} kubeconfigs are minted directly only at `auto`, and plugin {} raised \
+                     this one; the owner turns it off with `{}`",
+                    n.plugin,
+                    guards::turn_off(&n.plugin)
+                )
+            },
+        );
+        return Ok(pending(&decision, &notes, &hint));
     }
-    let minted = kube
-        .mint_role(cluster, role, duration_secs, out)
-        .map_err(k8s_error)?;
+    let minted = if is_view {
+        kube.mint_view(cluster, duration_secs, out)
+    } else {
+        kube.mint_role(cluster, role, duration_secs, out)
+    }
+    .map_err(k8s_error)?;
+    let mut data = json!({ "namespace": minted.namespace, "expires": minted.expires });
+    if !is_view {
+        data["role"] = json!(minted.role);
+    }
+    let mut json = to_json(&minted)?;
+    if !notes.is_empty() {
+        data["guards"] = json!(notes);
+        json["guards"] = json!(notes);
+    }
     app.journal()?.store().write(|tx| {
-        tx.audit(
-            &Cause::new(K8S),
-            "k8s.role.mint",
-            &minted.cluster,
-            &json!({ "role": minted.role, "namespace": minted.namespace, "expires": minted.expires }),
-        )
+        let action = if is_view {
+            "k8s.view.mint"
+        } else {
+            "k8s.role.mint"
+        };
+        tx.audit(&Cause::new(K8S), action, &minted.cluster, &data)
     })?;
-    let text = format!(
-        "wrote {} (cluster {}, role {}, namespace {}, expires {})",
+    let mut text = format!(
+        "wrote {} (cluster {}",
         minted.path.display(),
-        minted.cluster,
-        minted.role,
-        minted.namespace,
-        minted.expires
+        minted.cluster
     );
-    Ok(Report::ok(to_json(&minted)?, text))
+    if !is_view {
+        let _ = write!(text, ", role {}", minted.role);
+    }
+    let _ = write!(
+        text,
+        ", namespace {}, expires {})",
+        minted.namespace, minted.expires
+    );
+    for line in notes.iter().flat_map(Note::lines) {
+        let _ = write!(text, "\n{line}");
+    }
+    Ok(Report::ok(json, text))
 }
 
-fn view(
+/// Records that guards kept a kubeconfig from being minted that the rules allow.
+fn refused_by_guard(
     app: &App,
-    kube: &dyn k8s::Kube,
     cluster: &Cluster,
+    role: &str,
     decision: &Decision,
-    duration_secs: Option<u32>,
-    out: &Path,
-) -> CyResult<Report> {
-    if decision.verdict != Verdict::Auto {
-        return Ok(pending(decision, &only_auto("view", decision)));
-    }
-    let minted = kube
-        .mint_view(cluster, duration_secs, out)
-        .map_err(k8s_error)?;
+    notes: &[Note],
+) -> CyResult<()> {
+    let action = if role == k8s::VIEW {
+        "k8s.view.refused"
+    } else {
+        "k8s.role.refused"
+    };
+    let by =
+        guards::refusal(notes).or_else(|| notes.iter().find(|n| n.level == Some(decision.verdict)));
+    let said = decision.reason.clone().or_else(|| {
+        let lines: Vec<String> = by?.lines();
+        Some(lines.join("\n"))
+    });
     app.journal()?.store().write(|tx| {
         tx.audit(
             &Cause::new(K8S),
-            "k8s.view.mint",
-            &minted.cluster,
-            &json!({ "namespace": minted.namespace, "expires": minted.expires }),
+            action,
+            cluster.as_str(),
+            &json!({
+                "role": role,
+                "capability": decision.capability,
+                "verdict": decision.verdict,
+                "requester": requester_from_env().0,
+                "decided_by": DecidedBy::Plugin.as_str(),
+                "plugin": by.map(|n| &n.plugin),
+                "reason": said.as_deref().map(one_line),
+                "guards": notes,
+            }),
         )
     })?;
-    let text = format!(
-        "wrote {} (cluster {}, namespace {}, expires {})",
-        minted.path.display(),
-        minted.cluster,
-        minted.namespace,
-        minted.expires
-    );
-    Ok(Report::ok(to_json(&minted)?, text))
+    Ok(())
 }
 
 /// Runs `cy ssh-keys generate` (`register == false`) or `cy ssh-keys register`.
@@ -362,17 +430,12 @@ fn view(
 /// operation.
 pub async fn ssh_keys(app: &App, name: Option<String>, register: bool) -> CyResult<Report> {
     let host = boot(app).await?;
-    let out = ssh_keys_on(app, &host, name, register).await;
+    let out = ssh_keys_on(app, &host, name, register);
     host.stop().await;
     out
 }
 
-async fn ssh_keys_on(
-    app: &App,
-    host: &Host,
-    name: Option<String>,
-    register: bool,
-) -> CyResult<Report> {
+fn ssh_keys_on(app: &App, host: &Host, name: Option<String>, register: bool) -> CyResult<Report> {
     let keys: Arc<dyn sshkeys::SshKeys> = host.ssh_keys().ok_or_else(|| {
         CyError::new("ssh_keys.unavailable", "no plugin provides `ssh-keys`")
             .hint("enable `ssh-keys` or install a provider")
@@ -412,14 +475,13 @@ async fn ssh_keys_on(
         .config
         .owner
         .kernel(requester_from_env().0)
-        .decide(&host.ctx(), &name.register_capability())
-        .await;
+        .decide(&name.register_capability());
     decision.verdict = sshkeys::register_verdict(decision.verdict);
     let passphrase_hint = "it needs the owner's passphrase at a terminal (`cy passphrase set` \
                            once, then `cy ssh-keys register` at a terminal)";
     let hint = |text: String| format!("registering keys on GitHub is `strong`: {text}");
     if decision.verdict != Verdict::Strong {
-        return Ok(pending(&decision, &hint(passphrase_hint.to_owned())));
+        return Ok(pending(&decision, &[], &hint(passphrase_hint.to_owned())));
     }
     let factor = match approve::owner_factor(
         app,
@@ -435,7 +497,7 @@ async fn ssh_keys_on(
                 ),
                 decision.capability.as_deref(),
             );
-            return Ok(pending(&decision, &hint(answer.hint(passphrase_hint))));
+            return Ok(pending(&decision, &[], &hint(answer.hint(passphrase_hint))));
         }
     };
     let approval = Approval {

@@ -15,10 +15,11 @@ use cylinder_plugin_sdk::protocol::method;
 use cylinder_plugin_sdk::rpc::{Message, RpcError};
 use futures::future::BoxFuture;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::confine::{Group, OUTPUT_LIMIT};
 use crate::error::HostError;
 
 /// Handles what a plugin sends the host.
@@ -36,7 +37,19 @@ type Reply = oneshot::Sender<Result<Value, HostError>>;
 #[derive(Default)]
 struct Pending {
     calls: HashMap<u64, Reply>,
-    dead: Option<String>,
+    dead: Option<HostError>,
+}
+
+/// Marks the connection as over because of `why` and fails every pending call.
+fn close(pending: &Mutex<Pending>, why: &HostError) {
+    let calls = {
+        let mut p = lock(pending);
+        p.dead.get_or_insert_with(|| why.clone());
+        std::mem::take(&mut p.calls)
+    };
+    for (_, reply) in calls {
+        let _ = reply.send(Err(why.clone()));
+    }
 }
 
 pub(crate) struct Conn {
@@ -45,6 +58,7 @@ pub(crate) struct Conn {
     pending: Arc<Mutex<Pending>>,
     next: AtomicU64,
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    group: Mutex<Option<Group>>,
 }
 
 fn lock(p: &Mutex<Pending>) -> std::sync::MutexGuard<'_, Pending> {
@@ -65,10 +79,25 @@ fn status_text(status: std::process::ExitStatus) -> String {
     }
 }
 
+/// How a process that closed its output ended.
+async fn ended(child: &tokio::sync::Mutex<Option<Child>>) -> String {
+    match child.lock().await.as_mut() {
+        Some(c) => match tokio::time::timeout(Duration::from_secs(2), c.wait()).await {
+            Ok(Ok(status)) => status_text(status),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "closed its output".to_owned(),
+        },
+        None => "stopped".to_owned(),
+    }
+}
+
 impl Conn {
+    /// Starts `cmd`; a `confined` one was given its own process group and may write
+    /// [`OUTPUT_LIMIT`] bytes.
     pub(crate) fn spawn(
         plugin: &str,
         mut cmd: Command,
+        confined: bool,
         incoming: Arc<dyn Incoming>,
         log: LogFn,
     ) -> std::io::Result<Arc<Self>> {
@@ -82,6 +111,12 @@ impl Conn {
         else {
             return Err(std::io::Error::other("plugin pipes unavailable"));
         };
+        let group = confined.then(|| Group::of(&child));
+        let limit = if confined { OUTPUT_LIMIT } else { u64::MAX };
+        let flooded = HostError::Flooded {
+            plugin: plugin.to_owned(),
+            limit,
+        };
         let (out, mut rx) = mpsc::unbounded_channel::<String>();
         let conn = Arc::new(Self {
             plugin: plugin.to_owned(),
@@ -89,6 +124,7 @@ impl Conn {
             pending: Arc::new(Mutex::new(Pending::default())),
             next: AtomicU64::new(1),
             child: Arc::new(tokio::sync::Mutex::new(Some(child))),
+            group: Mutex::new(group),
         });
 
         tokio::spawn(async move {
@@ -102,10 +138,14 @@ impl Conn {
 
         let name = plugin.to_owned();
         let err_log = log.clone();
+        let (pending, over) = (conn.pending.clone(), flooded.clone());
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
+            let mut lines = BufReader::new(stderr.take(limit)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 err_log(&name, &line);
+            }
+            if lines.get_ref().get_ref().limit() == 0 {
+                close(&pending, &over);
             }
         });
 
@@ -113,7 +153,7 @@ impl Conn {
         let pending = conn.pending.clone();
         let child = conn.child.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut lines = BufReader::new(stdout.take(limit)).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if line.trim().is_empty() {
                     continue;
@@ -141,28 +181,18 @@ impl Conn {
                     Err(e) => log(&name, &format!("protocol error: {e}: {line}")),
                 }
             }
-            let status = {
-                let mut child = child.lock().await;
-                match child.as_mut() {
-                    Some(c) => match tokio::time::timeout(Duration::from_secs(2), c.wait()).await {
-                        Ok(Ok(status)) => status_text(status),
-                        Ok(Err(e)) => e.to_string(),
-                        Err(_) => "closed its output".to_owned(),
-                    },
-                    None => "stopped".to_owned(),
-                }
-            };
-            let calls = {
-                let mut p = lock(&pending);
-                p.dead = Some(status.clone());
-                std::mem::take(&mut p.calls)
-            };
-            for (_, reply) in calls {
-                let _ = reply.send(Err(HostError::Crashed {
-                    plugin: name.clone(),
-                    status: status.clone(),
-                }));
+            if lines.get_ref().get_ref().limit() == 0 {
+                close(&pending, &flooded);
+                return;
             }
+            let status = ended(&child).await;
+            close(
+                &pending,
+                &HostError::Crashed {
+                    plugin: name,
+                    status,
+                },
+            );
         });
         Ok(conn)
     }
@@ -181,11 +211,8 @@ impl Conn {
         let (tx, rx) = oneshot::channel();
         {
             let mut p = lock(&self.pending);
-            if let Some(status) = &p.dead {
-                return Err(HostError::Crashed {
-                    plugin: self.plugin.clone(),
-                    status: status.clone(),
-                });
+            if let Some(why) = &p.dead {
+                return Err(why.clone());
             }
             p.calls.insert(id, tx);
         }
@@ -194,13 +221,15 @@ impl Conn {
             .send(Message::request(id, method, params).to_line());
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(HostError::Crashed {
-                plugin: self.plugin.clone(),
-                status: lock(&self.pending)
+            Ok(Err(_)) => {
+                Err(lock(&self.pending)
                     .dead
                     .clone()
-                    .unwrap_or_else(|| "connection closed".to_owned()),
-            }),
+                    .unwrap_or_else(|| HostError::Crashed {
+                        plugin: self.plugin.clone(),
+                        status: "connection closed".to_owned(),
+                    }))
+            }
             Err(_) => {
                 lock(&self.pending).calls.remove(&id);
                 Err(HostError::Timeout {
@@ -220,16 +249,34 @@ impl Conn {
         }
     }
 
+    /// Stops a confined plugin and everything it started, without asking it.
+    pub(crate) fn kill(&self) {
+        drop(self.take_group());
+    }
+
+    fn take_group(&self) -> Option<Group> {
+        self.group
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
     /// Asks the plugin to shut down, then waits up to `grace` for it to exit before killing it.
     pub(crate) async fn shutdown(&self, grace: Duration) {
         if self.is_alive() {
             let _ = self.request(method::SHUTDOWN, Value::Null, grace).await;
         }
         let mut child = self.child.lock().await;
-        if let Some(c) = child.as_mut()
-            && tokio::time::timeout(grace, c.wait()).await.is_err()
-        {
-            let _ = c.kill().await;
+        let mut group = self.take_group();
+        if let Some(c) = child.as_mut() {
+            if tokio::time::timeout(grace, c.wait()).await.is_err() {
+                if let Some(group) = &mut group {
+                    group.kill();
+                }
+                let _ = c.kill().await;
+            } else if let Some(group) = &mut group {
+                group.release();
+            }
         }
         *child = None;
     }

@@ -568,14 +568,21 @@ async fn dispatch(command: Command, json: bool) -> u8 {
             };
         }
         Command::Plugin { command } => {
-            if let Err(e) = maintain_and_sync(&app).await {
+            // Maintenance loads the installed plugins and may have to call one: turning a plugin off
+            // must not depend on that.
+            let disable = matches!(command, plugins::cli::PluginCommand::Disable { .. });
+            if !disable && let Err(e) = maintain_and_sync(&app).await {
                 return output::render_error(&e, json);
             }
             redact::disable_core_dumps();
-            return plugins::cli::run(command, &dirs(&app), json).await;
+            let code = plugins::cli::run(command, &app, json).await;
+            if disable {
+                sync_after(&app, false).await;
+            }
+            return code;
         }
         Command::External(args) => {
-            return plugins::cli::run_external(&args, &dirs(&app)).await;
+            return plugins::cli::run_external(&args, &app).await;
         }
         Command::Approvals(command) => {
             redact::disable_core_dumps();
@@ -707,6 +714,15 @@ async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
         }
         Command::Policy(PolicyCommand::Accept { project }) => send(Op::Accept { project }),
         Command::Box(secret_cli::BoxCommand::Identity) => send(Op::Identity {}),
+        Command::Plugin { .. } => output::render_error(
+            &CyError::new(
+                "priv.unsupported",
+                "this box runs no plugins yet: a plugin here would run as the user whose decisions \
+                 it guards or whose credentials it issues",
+            )
+            .hint("install plugins on a box without cy-priv"),
+            json,
+        ),
         Command::Github {
             action: GithubAction::Status,
         } => send(Op::Status {}),
@@ -856,13 +872,6 @@ async fn client_wait(
         hub.after().await;
     }
     Ok(report)
-}
-
-fn dirs(app: &App) -> plugins::cli::Dirs {
-    plugins::cli::Dirs {
-        state: app.state_dir.clone(),
-        config: app.config.dir.clone(),
-    }
 }
 
 fn plugin_error(e: plugins::cli::CyError) -> CyError {

@@ -153,6 +153,7 @@ class Plugin:
         self._commands = {}
         self._providers = {}
         self._compensators = {}
+        self._guard = None
         self.protocol_version = protocol.PROTOCOL_VERSION
 
     def service(self, service, method):
@@ -191,6 +192,13 @@ class Plugin:
             return fn
 
         return wrap
+
+    def guard(self, fn):
+        """Judges every new request (the manifest needs a ``[guard]``). Returns a dict with any of
+        ``levels`` (capability to word, strong or deny), ``max_ttl_ms`` and ``reason``; None or {}
+        is no objection. It can only make the request stricter."""
+        self._guard = fn
+        return fn
 
     def _handle(self, ctx, conn, method, params):
         def missing(what):
@@ -236,6 +244,10 @@ class Plugin:
                 raise missing(params["kind"])
             fn(ctx, params)
             return None
+        if method == protocol.GUARD_REVIEW:
+            if self._guard is None:
+                raise missing("the guard")
+            return self._guard(ctx, params) or {}
         raise missing(method)
 
     def _run(self, conn, message):

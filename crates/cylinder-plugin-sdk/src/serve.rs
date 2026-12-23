@@ -27,8 +27,9 @@ use serde_json::{Value, json};
 
 use crate::protocol::{
     CommandRunParams, CommandRunResult, CompensateParams, DispatchParams, EventParams,
-    InitializeParams, InitializeResult, NextInvokeParams, PROTOCOL_VERSION, ProviderIssueParams,
-    ProviderIssueResult, ServiceCallParams, WaterfallParams, code, method,
+    GuardReviewParams, GuardReviewResult, InitializeParams, InitializeResult, NextInvokeParams,
+    PROTOCOL_VERSION, ProviderIssueParams, ProviderIssueResult, ServiceCallParams, WaterfallParams,
+    code, method,
 };
 use crate::rpc::{Message, RpcError};
 
@@ -41,6 +42,8 @@ type CommandFn =
 type IssueFn =
     Arc<dyn Fn(&Context, ProviderIssueParams) -> HandlerResult<ProviderIssueResult> + Send + Sync>;
 type CompensateFn = Arc<dyn Fn(&Context, CompensateParams) -> HandlerResult<()> + Send + Sync>;
+type GuardFn =
+    Arc<dyn Fn(&Context, GuardReviewParams) -> HandlerResult<GuardReviewResult> + Send + Sync>;
 
 type EmitFn = Arc<dyn Fn(&Context, Value) + Send + Sync>;
 type ParallelFn = Arc<dyn Fn(&Context, Value) -> HandlerResult<()> + Send + Sync>;
@@ -210,6 +213,7 @@ pub struct Plugin {
     commands: HashMap<String, CommandFn>,
     providers: HashMap<String, IssueFn>,
     compensators: HashMap<String, CompensateFn>,
+    guard: Option<GuardFn>,
     protocol_version: Option<String>,
 }
 
@@ -321,6 +325,19 @@ impl Plugin {
         f: impl Fn(&Context, CompensateParams) -> HandlerResult<()> + Send + Sync + 'static,
     ) -> Self {
         self.compensators.insert(kind.to_owned(), Arc::new(f));
+        self
+    }
+
+    /// Judges every new request; the manifest needs a `[guard]`.
+    #[must_use]
+    pub fn guard(
+        mut self,
+        f: impl Fn(&Context, GuardReviewParams) -> HandlerResult<GuardReviewResult>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.guard = Some(Arc::new(f));
         self
     }
 
@@ -461,6 +478,10 @@ impl Plugin {
                     .get(&p.kind)
                     .ok_or_else(|| missing(&p.kind))?;
                 f(ctx, p).map(|()| Value::Null)
+            }
+            method::GUARD_REVIEW => {
+                let f = self.guard.as_ref().ok_or_else(|| missing("the guard"))?;
+                f(ctx, parse(params)?).map(|r| to_value(&r))
             }
             other => Err(missing(other)),
         }

@@ -38,6 +38,8 @@ pub mod method {
     pub const PROVIDER_ISSUE: &str = "provider/issue";
     /// Host → plugin request: undo a durable effect of a kind the plugin declares.
     pub const COMPENSATE: &str = "compensate";
+    /// Host → plugin request: judge a new request (plugins with a `[guard]` only).
+    pub const GUARD_REVIEW: &str = "guard/review";
 
     /// Plugin → host request: call a service the plugin injects.
     pub const HOST_CALL: &str = "host/call";
@@ -62,6 +64,7 @@ pub mod method {
         COMMAND_RUN,
         PROVIDER_ISSUE,
         COMPENSATE,
+        GUARD_REVIEW,
     ];
 
     /// Every plugin → host method.
@@ -196,6 +199,9 @@ pub struct Wired {
     /// Compensator kinds.
     #[serde(default)]
     pub compensators: Vec<String>,
+    /// Whether the plugin is asked about new requests; left out when it is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guard: bool,
 }
 
 /// `initialize` parameters.
@@ -344,6 +350,100 @@ pub struct CompensateParams {
     /// The commit handle; absent when the writer crashed before committing.
     #[serde(default)]
     pub handle: Option<Value>,
+}
+
+/// `guard/review` parameters: a request before it is stored, as an approver would see it. It holds
+/// no credential. `cy policy check` and `cy doctor` ask too, about requests nobody makes: then
+/// `job`, `profile` and `requester_says` are `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GuardReviewParams {
+    /// The box the request is made on.
+    #[serde(rename = "box")]
+    pub box_name: String,
+    /// Who asks.
+    pub requester: GuardRequester,
+    /// The job's name.
+    pub job: Option<String>,
+    /// The profile it was asked with.
+    pub profile: Option<String>,
+    /// The repositories, `owner/name`.
+    pub repos: Vec<String>,
+    /// How credentials are minted: `user` or `app-bot`.
+    pub mode: String,
+    /// The idle lifetime in milliseconds.
+    pub idle_ttl_ms: i64,
+    /// The longest lifetime in milliseconds.
+    pub max_ttl_ms: i64,
+    /// What an approval may cover, for a running job's request: `once`, `job`.
+    pub scopes: Option<Vec<String>>,
+    /// The command a running job named: its own words.
+    pub command: Option<Vec<String>>,
+    /// What is asked for, with the level it has by the owner's rules and the projects' policies.
+    pub capabilities: Vec<GuardCapability>,
+    /// What the requester says it wants and why. It is the requester's text: do not trust it.
+    pub requester_says: Option<GuardExplanation>,
+}
+
+/// Who makes a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GuardRequester {
+    /// `orchestrator` or `job`.
+    pub role: String,
+    /// The agent harness it names.
+    pub harness: Option<String>,
+    /// The grant of the running job that asks.
+    pub parent_grant: Option<String>,
+    /// What the box itself saw; `null` where cylinder runs as the agents' own user.
+    pub observed: Option<GuardObserved>,
+}
+
+/// What a box saw of the caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GuardObserved {
+    /// The calling user's id.
+    pub uid: u32,
+    /// The calling user's name.
+    pub user: Option<String>,
+    /// How its role was settled: `lease`, `orchestrator` or `env`.
+    pub via: String,
+}
+
+/// One capability of a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GuardCapability {
+    /// The canonical capability string.
+    pub capability: String,
+    /// Its level so far: `auto`, `word`, `strong` or `deny`.
+    pub level: String,
+    /// Its labels, sorted.
+    pub labels: Vec<String>,
+}
+
+/// The requester's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GuardExplanation {
+    /// What it wants to do.
+    pub what: String,
+    /// Why it needs the access.
+    pub why: String,
+}
+
+/// `guard/review` result. An empty object is "no objection". A guard can only make a request
+/// stricter: what is looser than it was is ignored. An unknown field, a capability the request does
+/// not have, a lifetime below five minutes or a reason that is not one plain line is the guard's
+/// failure, and refuses the request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GuardReviewResult {
+    /// Capability → `word`, `strong` or `deny`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub levels: BTreeMap<String, String>,
+    /// A shorter longest lifetime in milliseconds, at least five minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ttl_ms: Option<i64>,
+    /// Why, for the requester and the owner: one plain line of at most 200 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// What a `register` request names.

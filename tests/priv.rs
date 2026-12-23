@@ -548,6 +548,7 @@ fn unrouted_commands_are_refused_on_a_privileged_box() {
         vec!["k8s", "manifest", "c1"],
         vec!["passphrase", "set"],
         vec!["policy", "status"],
+        vec!["plugin", "add", "somewhere"],
     ] {
         let (code, v, out) = b.json(&args);
         assert_eq!(code, Some(1), "{args:?}: {}", show(&out));
@@ -558,6 +559,34 @@ fn unrouted_commands_are_refused_on_a_privileged_box() {
     assert!(v["recipient"].as_str().unwrap().starts_with("age1"));
     assert!(b.state().join("root/age.key").exists(), "made by cy-priv");
     assert!(!b.root.join("home/.local").exists());
+}
+
+/// A guard here would run as the user whose decisions it guards. Such a box runs none, and one that
+/// is pinned all the same is not passed over: it refuses.
+#[test]
+fn a_pinned_plugin_with_a_guard_refuses_on_a_privileged_box() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::new();
+    let b = devbox(&env);
+    grant(&b, "w1");
+    let file = b.config().join("cylinder.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    let pin = "[plugins.office-hours]\nhash = \"sha256:00\"\nmanifest = \"sha256:00\"\n\
+               version = \"1\"\nsource = \"x\"\nguard = true\n";
+    std::fs::write(&file, format!("{config}\n{pin}")).unwrap();
+    let request = json!({ "op": "grant", "subject": "w2", "repos": ["acme/app"] });
+    let (_, v) = b.call(&request);
+    assert_eq!(v["data"]["state"], "denied", "{v}");
+    assert_eq!(v["data"]["code"], "grant.plugin_failed", "{v}");
+    let error = v["data"]["error"].as_str().unwrap();
+    assert!(
+        error.contains("cannot run on a box with cy-priv yet"),
+        "{error}"
+    );
+    std::fs::write(&file, format!("{config}\n{pin}enabled = false\n")).unwrap();
+    grant(&b, "w2");
 }
 
 /// Turning approvals off belongs to the owner's machine. On a separated box `cy` refuses it before

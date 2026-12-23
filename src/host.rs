@@ -1,6 +1,6 @@
-//! The plugin host for one command: a `cylinder-core` runtime with the kernel's guard, the host
+//! The plugin host for one command: a `cylinder-core` runtime with the host
 //! services (journal, root store, clock, box name) and the first-party plugins the owner config
-//! enables (by default `github-app`, `k8s`, `policy-layers`, `project-git`, `secrets-sops`,
+//! enables (by default `github-app`, `k8s`, `project-git`, `secrets-sops`,
 //! `ssh-keys` and `workspace-fs`; see
 //! [`crate::plugins`]).
 
@@ -12,7 +12,6 @@ use crate::app::App;
 use crate::clock::Clock;
 use crate::github::{BoxName, GithubPlugin, GithubService};
 use crate::k8s::Kube;
-use crate::kernel::{Kernel, Layers};
 use crate::output::{CyError, CyResult};
 use crate::plugins::native::{K8sPlugin, ProjectGitPlugin, catalog};
 use crate::project::ProjectSource;
@@ -63,8 +62,6 @@ impl Host {
     /// A host service cannot be provided.
     pub async fn boot(app: &App, journal: Option<Arc<Journal>>) -> CyResult<Self> {
         let runtime = Runtime::new();
-        Kernel::new(app.config.owner.kernel.clone(), Layers::default())
-            .install(&runtime, Vec::new());
         let ctx = runtime.ctx();
         if let Some(journal) = &journal {
             ctx.provide(&Journal::key(), journal.clone())?;

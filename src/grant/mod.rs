@@ -17,6 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cylinder_core::journal::DisposeReport;
 use cylinder_core::{Cause, Journal, Name, Tx};
+use cylinder_plugin_sdk::protocol::{
+    GuardExplanation, GuardObserved, GuardRequester, GuardReviewParams,
+};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,6 +37,7 @@ use crate::kernel::prompt::{
 };
 use crate::kernel::{Capability, Requester, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
+use crate::plugins::guards::{self, Note};
 use crate::policy;
 use crate::scope::Decider;
 use crate::workspace::{self, GrantFiles, NoPayload, Spec};
@@ -93,6 +97,8 @@ impl State {
 pub enum DecidedBy {
     /// Policy alone (`auto` and `deny`).
     Policy,
+    /// The guard of an installed plugin, which can only refuse.
+    Plugin,
     /// An orchestrator, in its own name.
     Orchestrator,
     /// An approver device, by a verified signature.
@@ -115,6 +121,7 @@ impl DecidedBy {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Policy => "policy",
+            Self::Plugin => "plugin",
             Self::Orchestrator => "orchestrator",
             Self::Device => "device",
             Self::OwnerKey => "owner-key",
@@ -136,6 +143,18 @@ pub enum Via {
     Orchestrator,
     /// It only claimed the role; advisory.
     Env,
+}
+
+impl Via {
+    /// The name in the approval contract.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lease => "lease",
+            Self::Orchestrator => "orchestrator",
+            Self::Env => "env",
+        }
+    }
 }
 
 /// The process that called `cy-priv`.
@@ -348,6 +367,8 @@ pub struct Grant {
     pub partial: Option<Vec<String>>,
     /// What the approver left out; `request` holds only the rest.
     pub refused: Vec<String>,
+    /// What the guards of installed plugins did to the request.
+    pub guards: Vec<Note>,
 }
 
 impl Grant {
@@ -375,7 +396,7 @@ const COLUMNS: &str = "id, subject, profile, requester, state, request, verdict,
                        quote, factor, error, fiber_id, lease_hash, created_at, pending_until, \
                        issued_at, max_expires_at, last_used_at, end_on_exit, explanation, prompt, note, \
                        decided_by, device, approved_until, scope, command, run_started_at, \
-                       decided_at, partial, refused";
+                       decided_at, partial, refused, guards";
 
 /// The JSON columns a grant cannot be read without: its request and what was refused.
 type Stored = (String, Option<String>);
@@ -440,6 +461,10 @@ fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, Stored)> {
                 .get::<_, Option<String>>(29)?
                 .and_then(|p| serde_json::from_str(&p).ok()),
             refused: Vec::new(),
+            guards: r
+                .get::<_, Option<String>>(31)?
+                .and_then(|g| serde_json::from_str(&g).ok())
+                .unwrap_or_default(),
         },
         (request, refused),
     ))
@@ -1031,7 +1056,9 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     if let Some(again) = partial::ask_again(grant) {
         help = Some(help.map_or(again.clone(), |h| format!("{h}\n{again}")));
     }
-    let json = json!({
+    let refused_by = guards::refusal(&grant.guards)
+        .filter(|_| grant.decided_by.as_deref() == Some(DecidedBy::Plugin.as_str()));
+    let mut json = json!({
         "grant": grant.id,
         "state": grant.state,
         "subject": grant.subject,
@@ -1065,7 +1092,13 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "max_expires_at": grant.max_expires_at.map(rfc3339),
         "error": grant.error,
         "warnings": warnings,
+        "guards": grant.guards,
     });
+    if let Some(note) = refused_by {
+        json["code"] = json!(note.code());
+        json["plugin"] = json!(note.plugin);
+        json["reason"] = json!(note.reason);
+    }
     let mut text = format!(
         "grant {}: {}\n{}",
         grant.id,
@@ -1074,6 +1107,11 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     );
     if let Some(told) = partial::told(grant) {
         let _ = write!(text, "\n{told}");
+    }
+    if grant.state != State::Denied {
+        for line in grant.guards.iter().flat_map(Note::lines) {
+            let _ = write!(text, "\n{line}");
+        }
     }
     next_step(&mut text, grant, needs);
     if partial::can_pick(grant) {
@@ -1236,15 +1274,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         mode = own_mode;
     }
     let host = Host::start(app).await?;
-    let decider = Decider::new(
-        &host,
-        &app.config.owner,
-        requester,
-        &repos,
-        &capabilities,
-        None,
-    )
-    .await?;
+    let decider = Decider::new(app, &host, requester, &repos, &capabilities, None).await?;
     let refused = match &parent {
         Some(parent) => partial::refused_to(&journal, parent)?,
         None => Vec::new(),
@@ -1254,7 +1284,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let mut decisions = Vec::new();
     let mut denial = None;
     for c in &capabilities {
-        let mut d = decider.decide(c).await;
+        let mut d = decider.decide(c);
         partial::hold(&mut d, &refused);
         if d.verdict == Verdict::Deny && denial.is_none() {
             denial = Some(
@@ -1280,14 +1310,64 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         .collect();
     verdict = verdict.stricter(policy::grant_floor(&parsed, max_ttl, policy_max));
     let reason = policy::grant_floor_reason(&parsed, max_ttl, policy_max);
+    // Said before any guard is started: nothing it answers would make up for it.
+    let unexplained_at =
+        |verdict| matches!(verdict, Verdict::Word | Verdict::Strong) && explanation.is_none();
+    if unexplained_at(verdict) {
+        host.stop().await;
+        return Err(unexplained(&new, verdict));
+    }
+    let question = GuardReviewParams {
+        box_name: box_name.clone(),
+        requester: GuardRequester {
+            role: requester.to_string(),
+            harness: Some(harness.clone()),
+            parent_grant: parent.clone(),
+            observed: observed(app, new.caller.as_ref()).map(|o| GuardObserved {
+                uid: o.uid,
+                user: o.user,
+                via: o.via.as_str().to_owned(),
+            }),
+        },
+        job: Some(new.subject.clone()),
+        profile: Some(new.profile.clone()),
+        repos: repos.clone(),
+        mode: mode.to_string(),
+        idle_ttl_ms: idle_ttl,
+        max_ttl_ms: max_ttl,
+        scopes: parent.is_some().then(|| {
+            [Scope::Once, Scope::Job]
+                .map(|s| s.as_str().to_owned())
+                .to_vec()
+        }),
+        command: command.clone(),
+        capabilities: Vec::new(),
+        requester_says: explanation.as_ref().map(|e| GuardExplanation {
+            what: e.what.clone(),
+            why: e.why.clone(),
+        }),
+    };
+    let reviewed = match decider.review(app, question, &mut decisions).await {
+        Ok(reviewed) => reviewed,
+        Err(e) => {
+            host.stop().await;
+            return Err(e);
+        }
+    };
+    let mut decided_by = DecidedBy::Policy;
+    if denial.is_none() && guards::refusal(&reviewed.notes).is_some() {
+        denial = Some(guards::refusals(&reviewed.notes));
+        decided_by = DecidedBy::Plugin;
+    }
+    verdict = decisions.iter().fold(verdict, |v, d| v.stricter(d.verdict));
+    max_ttl = max_ttl.min(reviewed.max_ttl_ms.unwrap_or(max_ttl));
     // What a rule grants a job at once is as narrow as an approval that names no scope.
     let scope = (verdict == Verdict::Auto && parent.is_some()).then_some(Scope::Once);
     let once_ttl = app.config.once_ttl()?;
     if scope.is_some() {
         max_ttl = max_ttl.min(once_ttl);
     }
-    let needs_approval = matches!(verdict, Verdict::Word | Verdict::Strong);
-    if needs_approval && explanation.is_none() {
+    if unexplained_at(verdict) {
         host.stop().await;
         return Err(unexplained(&new, verdict));
     }
@@ -1318,7 +1398,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         .clone()
         .filter(|_| pending)
         .map(|explanation| {
-            let prompt = Prompt::new(&decisions, None, None).escalated(verdict, reason.as_deref());
+            let prompt = Prompt::new(&decisions, None, None)
+                .escalated(verdict, reason.as_deref())
+                .guarded(&reviewed.notes);
             serde_json::to_string(&prompt.stored(explanation))
         })
         .transpose()
@@ -1328,7 +1410,11 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         .map(serde_json::to_string)
         .transpose()
         .map_err(CyError::internal)?;
-    let decided_by = (!pending).then_some(DecidedBy::Policy);
+    let decided_by = (!pending).then_some(decided_by);
+    let guards = (!reviewed.notes.is_empty())
+        .then(|| serde_json::to_string(&reviewed.notes))
+        .transpose()
+        .map_err(CyError::internal)?;
     let approvals = if pending {
         crate::approval::usable(app)
     } else {
@@ -1367,9 +1453,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             "INSERT INTO grants (id, subject, profile, requester, state, request, verdict, summary,
                                  error, created_at, decided_at, pending_until, explanation,
                                  prompt, decided_by, approved_until, scope, command,
-                                 partial)
+                                 partial, guards)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19)",
+                     ?18, ?19, ?20)",
             params![
                 id,
                 new.subject,
@@ -1390,6 +1476,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 scope.map(Scope::as_str),
                 command,
                 offered,
+                guards,
             ],
         )?;
         let action = match state {
@@ -1426,7 +1513,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 "verdict": verdict,
                 "unread_policies": decider.unread,
                 "summary": summary,
-                "reason": denial,
+                "reason": denial.as_deref().map(one_line),
+                "plugin": guards::refusal(&reviewed.notes).map(|n| &n.plugin),
+                "guards": reviewed.notes,
                 "explanation": explanation,
                 "command": new.command,
                 "scope": scope,

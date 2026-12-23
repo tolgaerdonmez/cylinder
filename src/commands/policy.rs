@@ -1,6 +1,6 @@
 //! `cy policy status|check|accept` and the plugin, project and secrets sections of `cy doctor`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use cylinder_core::{Cause, FiberState, Journal};
@@ -12,8 +12,10 @@ use crate::diff;
 use crate::grant::{KERNEL, approve};
 use crate::host::Host;
 use crate::kernel::prompt::Prompt;
-use crate::kernel::{Approval, Decision, ProjectState, Requester, Verdict};
+use crate::kernel::{Approval, Capability, Decision, ProjectState, Requester, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
+use crate::plugins::guards::{self, Note};
+use crate::plugins::names::BUILTIN_PROVIDERS;
 use crate::plugins::native::catalog;
 use crate::policy::{Owner, ProjectView};
 use crate::project::acceptance;
@@ -81,11 +83,41 @@ pub struct Extra {
     plugins: Vec<PluginOut>,
     projects: Vec<ProjectOut>,
     secrets: DoctorSecrets,
+    /// The guards that cannot answer, and why: every new request is refused meanwhile.
+    broken_guards: BTreeMap<String, String>,
+    /// What owner profiles ask for that nothing on this box gives.
+    unprovided: Vec<Unprovided>,
+}
+
+/// A capability provider nobody stands behind.
+#[derive(Debug, Serialize)]
+struct Unprovided {
+    profile: String,
+    provider: String,
+}
+
+/// The providers in the owner's profiles that are not cylinder's own. No installed plugin can issue
+/// capabilities yet, so such a grant would give nothing.
+fn unprovided(app: &App) -> Vec<Unprovided> {
+    let mut out = Vec::new();
+    for (name, profile) in &app.config.profiles {
+        let providers: BTreeSet<&str> = profile
+            .capabilities
+            .iter()
+            .filter_map(|c| Some(c.split_once(':')?.0))
+            .filter(|p| !BUILTIN_PROVIDERS.contains(p))
+            .collect();
+        out.extend(providers.into_iter().map(|provider| Unprovided {
+            profile: name.clone(),
+            provider: provider.to_owned(),
+        }));
+    }
+    out
 }
 
 impl Extra {
-    /// Whether the config is valid, no plugin failed or stopped, no project policy is
-    /// malformed and this box's secrets identity (if any) is usable. A plugin waiting for a service (such as `github-app` before the box is set up)
+    /// Whether the config is valid, no plugin failed or stopped, no guard is broken, no project
+    /// policy is malformed and this box's secrets identity (if any) is usable. A plugin waiting for a service (such as `github-app` before the box is set up)
     /// is reported without making the report unhealthy.
     #[must_use]
     pub fn healthy(&self) -> bool {
@@ -99,6 +131,7 @@ impl Extra {
                 .iter()
                 .all(|p| p.state != ProjectState::Malformed)
             && self.secrets.identity_problem.is_none()
+            && self.broken_guards.is_empty()
     }
 
     /// The JSON fields `cy doctor` adds.
@@ -109,6 +142,10 @@ impl Extra {
             "plugins": self.plugins,
             "projects": self.projects,
             "secrets": self.secrets,
+            "broken_guards": self.broken_guards.iter().map(|(plugin, problem)| json!({
+                "plugin": plugin, "problem": problem, "turn_off": guards::turn_off(plugin),
+            })).collect::<Vec<_>>(),
+            "unprovided": self.unprovided,
         })
     }
 
@@ -133,6 +170,22 @@ impl Extra {
                 let _ = write!(text, ": {e}");
             }
             text.push('\n');
+        }
+        for (plugin, problem) in &self.broken_guards {
+            let _ = writeln!(
+                text,
+                "guard: plugin {plugin} {problem}; every new request on this box is refused until it \
+                 works or the owner turns it off with\n  {}",
+                guards::turn_off(plugin)
+            );
+        }
+        for u in &self.unprovided {
+            let _ = writeln!(
+                text,
+                "profile {}: nothing on this box gives `{}:` capabilities, so a grant for them gives \
+                 nothing",
+                u.profile, u.provider
+            );
         }
         let _ = writeln!(
             text,
@@ -212,10 +265,16 @@ pub async fn doctor_extra(app: &App, host: &Host, journal: Option<&Journal>) -> 
             }
         }
     }
+    let broken_guards = guards::broken(app).await.unwrap_or_else(|e| {
+        config_error.get_or_insert(e.message);
+        BTreeMap::new()
+    });
     Extra {
         config_error,
         plugins,
         projects,
+        broken_guards,
+        unprovided: unprovided(app),
         secrets: secret_cli::doctor(&app.state_dir, Some(&app.config.owner)),
     }
 }
@@ -302,17 +361,31 @@ struct DecisionOut {
     floor: Option<Verdict>,
     labels: Vec<String>,
     reason: Option<String>,
+    /// The plugin whose guard denied it.
+    plugin: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 struct CheckOut {
     project: Option<ProjectOut>,
     decisions: Vec<DecisionOut>,
+    guards: Vec<Note>,
     prompt: Option<Prompt>,
 }
 
+/// The repositories `decisions` name, as a grant for them would have to.
+fn repositories(decisions: &[Decision]) -> Vec<String> {
+    let repos: BTreeSet<String> = decisions
+        .iter()
+        .filter_map(|d| Capability::parse(d.capability.as_ref()?).ok())
+        .filter(|c| c.provider() == "github" && c.resource().contains('/'))
+        .map(|c| c.resource().to_owned())
+        .collect();
+    repos.into_iter().collect()
+}
+
 /// `cy policy check`: decides capabilities as `cy grant` would, for `role` (default: whoever runs
-/// it), without granting anything.
+/// it), without granting anything. The guards of installed plugins are asked as for a grant.
 ///
 /// # Errors
 ///
@@ -330,18 +403,20 @@ pub async fn check(
         let named = project
             .map(|name| ProjectId::parse(name).map_err(policy_error))
             .transpose()?;
-        let owner = &app.config.owner;
-        let decider = Decider::new(&host, owner, role, &[], capabilities, named.as_ref()).await?;
+        let decider = Decider::new(app, &host, role, &[], capabilities, named.as_ref()).await?;
         let view = named.as_ref().and_then(|id| decider.view(id)).cloned();
         let mut decisions: Vec<Decision> = Vec::new();
         for c in capabilities {
-            decisions.push(decider.decide(c).await);
+            decisions.push(decider.decide(c));
         }
-        Ok::<_, CyError>((decisions, view))
+        let mut question = guards::question(app, role)?;
+        question.repos = repositories(&decisions);
+        let reviewed = decider.review(app, question, &mut decisions).await?;
+        Ok::<_, CyError>((decisions, view, reviewed.notes))
     }
     .await;
     host.stop().await;
-    let (decisions, view) = decided?;
+    let (decisions, view, notes) = decided?;
     let needs_approval = decisions
         .iter()
         .any(|d| matches!(d.verdict, Verdict::Word | Verdict::Strong));
@@ -351,6 +426,7 @@ pub async fn check(
             view.as_ref().map(|v| (v.id.as_str(), v.state())),
             reason,
         )
+        .guarded(&notes)
     });
     let out = CheckOut {
         project: view.as_ref().map(ProjectOut::of),
@@ -364,8 +440,18 @@ pub async fn check(
                 floor: d.floor,
                 labels: d.labels.clone(),
                 reason: d.reason.clone(),
+                plugin: notes
+                    .iter()
+                    .find(|n| {
+                        n.code().is_some()
+                            && d.capability
+                                .as_ref()
+                                .is_some_and(|c| n.capabilities.contains(c))
+                    })
+                    .map(|n| n.plugin.clone()),
             })
             .collect(),
+        guards: notes,
         prompt,
     };
     let mut text = String::new();

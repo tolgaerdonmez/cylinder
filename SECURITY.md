@@ -36,6 +36,7 @@ What crosses each boundary, and what cylinder checks there:
 | Job to cylinder | The credential helper and the `gh` shim answer only for the job's grant and only for the repositories it covers; secrets arrive only for the keys the grant names. |
 | Project repository to cylinder | Policy and secrets are read only from the default branch, fetched by `cy` itself (the caller's checkout, remotes and `GIT_*` variables are ignored). A project policy only makes verdicts stricter, and removing a rule counts only after the owner accepted the new content; a secret is read only when a manifest signed by the owner key covers its exact ciphertext. |
 | Plugin source to cylinder | Installs run no plugin code (no npm lifecycle scripts, pure-Python wheels only), archives with unsafe paths or links are refused, and each install is pinned by content hash in the owner config and approved per machine. |
+| Guard of a plugin to cylinder | It is asked about a new request and can only make it stricter. Its answer is data: unknown fields, other capabilities, a looser level or text with control or direction characters do not get through, and any failure refuses the request. |
 | Cylinder to Kubernetes | A minter token is stored, and a role token handed out, only after the cluster's own rules review shows it can do no more than declared in the checked namespaces. |
 | Hub and approver devices to a box | A decision, command or roster counts only with a valid signature: a roster under the pinned owner key and newer than the held one, a decision under the decide key (or, to deny, the auth key) of a device on it, over the exact request bytes, for this box, before the deadline, and once. A device decides only the tiers the roster gives it. A refused one changes nothing and is audited. |
 | Unprivileged user to `cy-priv` (NixOS) | One argument-less entry point reached through sudo, one JSON request on stdin, the caller identified by `SUDO_UID`, and a per-operation role check (orchestrator, job lease, owner). |
@@ -88,7 +89,12 @@ They are removed when the job exits; after a crash or `kill -9` they stay on dis
 There is no plugin sandbox.
 Installs are pinned by content hash, approved per machine, `strong` by default and run no plugin code, but a plugin that is installed and loaded can do anything the owner's user can, including reading cylinder's state.
 Install only plugins you would run as yourself.
-Installed plugins take no part in grants, so none of them can guard one: `cy` refuses to install a plugin that listens to `policy/decide` or provides capabilities.
+A plugin can declare a guard. Then `cy` asks it about every new request, `cy k8s kubeconfig` included, and it can refuse the request, raise the level of a capability or shorten the lifetime, never the opposite.
+What it answers is checked as untrusted data, and its reason is shown in quotes as the plugin's words. A guard that hangs, crashes, writes too much, answers something else or no longer matches its pin refuses the request; only the owner turns it off (`cy plugin disable <name>`, `strong` by default).
+`cy` starts a guard without the caller's environment and tells it neither a lease nor a token. On a Mac, and on Linux without `cy-priv`, that is a courtesy and no boundary: the guard runs as the same user and could read cylinder's state itself. For the same reason a guard there stops no agent that goes around `cy` or edits the owner config.
+A box with `cy-priv` runs no plugins yet and refuses every new request while a plugin with a guard is enabled in its config.
+Guards are not asked where the owner confirmed the access in person: `cy ssh-keys register` (always `strong`, and a registered key has no lifetime) and `cy exec` (only secrets the owner bound to exactly that program). They are not asked again for what an active or approved grant already covers, so a guard installed later does not stop it: end the grant.
+Nothing else in a grant comes from an installed plugin: none can issue capabilities yet, and none can take the name of a built-in part or replace one.
 
 ### Manifest rollback and the default branch
 

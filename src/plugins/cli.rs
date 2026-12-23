@@ -21,8 +21,13 @@ use super::trust::{
     self, Candidate, OwnerConfig, Pin, TrustError, candidate, open_effects, project_requires,
     stored_manifest,
 };
-use super::{SECURITY_EVENTS, Session, Stream};
-use crate::kernel::{Approval, Decision, Kernel, KernelError, Layers, Verdict};
+use super::{Session, Stream, guards};
+use crate::app::App;
+use crate::grant::approve::{self, OwnerAnswer};
+use crate::grant::{DecidedBy, requester_from_env};
+use crate::kernel::prompt::one_line;
+use crate::kernel::{Approval, Decision, Kernel, KernelError, Requester, Verdict};
+use crate::presence::reason_text;
 use crate::state;
 
 /// Exit code: success.
@@ -43,6 +48,17 @@ pub struct Dirs {
     pub state: PathBuf,
     /// The owner config directory.
     pub config: PathBuf,
+}
+
+impl Dirs {
+    /// The directories of `app`.
+    #[must_use]
+    pub fn of(app: &App) -> Self {
+        Self {
+            state: app.state_dir.clone(),
+            config: app.config.dir.clone(),
+        }
+    }
 }
 
 /// `cy plugin …`.
@@ -75,14 +91,15 @@ pub enum PluginCommand {
         #[arg(long, alias = "quote")]
         reason: Option<String>,
     },
-    /// Stop a plugin from loading (the kill switch).
+    /// Stop a plugin from loading (the kill switch). It starts no plugin and does not need its
+    /// files. For a plugin that guards requests it is the owner's to confirm (`strong`).
     Disable {
         /// The plugin.
         name: String,
         /// Disable it although its durable effects are open (`strong`).
         #[arg(long)]
         abandon: bool,
-        /// Why you approve `--abandon`, for a `word` verdict.
+        /// Why you approve it, for a `word` verdict.
         #[arg(long, alias = "quote")]
         reason: Option<String>,
     },
@@ -98,7 +115,7 @@ pub enum PluginCommand {
         /// Remove it although its durable effects are open (`strong`).
         #[arg(long)]
         abandon: bool,
-        /// Why you approve `--abandon`, for a `word` verdict.
+        /// Why you approve it, for a `word` verdict.
         #[arg(long, alias = "quote")]
         reason: Option<String>,
     },
@@ -204,6 +221,18 @@ impl From<SourceError> for CyError {
     }
 }
 
+impl From<crate::output::CyError> for CyError {
+    fn from(e: crate::output::CyError) -> Self {
+        Self {
+            code: e.code.to_owned(),
+            message: e.message,
+            hint: e.hint,
+            exit: e.exit,
+            detail: None,
+        }
+    }
+}
+
 impl From<TrustError> for CyError {
     fn from(e: TrustError) -> Self {
         let mut out = Self::new(e.code(), e.to_string());
@@ -265,8 +294,8 @@ fn print_error(e: &CyError, json: bool) {
 }
 
 /// Runs `cy plugin <command>`; returns the exit code.
-pub async fn run(command: PluginCommand, dirs: &Dirs, json: bool) -> u8 {
-    match dispatch(command, dirs).await {
+pub async fn run(command: PluginCommand, app: &App, json: bool) -> u8 {
+    match dispatch(command, app, &Dirs::of(app)).await {
         Ok(Some(report)) => {
             print_report(&report, json);
             EXIT_OK
@@ -279,25 +308,20 @@ pub async fn run(command: PluginCommand, dirs: &Dirs, json: bool) -> u8 {
     }
 }
 
-struct Env {
+struct Env<'a> {
+    app: &'a App,
     config: OwnerConfig,
     kernel: Kernel,
     journal: Arc<Journal>,
 }
 
-/// The kernel for whoever runs this command (`[kernel]`, `policy.toml` and the `[[label]]`s), as
-/// for every other command.
-fn owner_kernel(dir: &Path) -> Result<Kernel, CyError> {
-    crate::policy::Owner::load(Some(dir))
-        .map(|owner| owner.kernel(crate::grant::requester_from_env().0))
-        .map_err(|e| CyError::new("config", e.to_string()))
-}
-
-fn env(dirs: &Dirs) -> Result<Env, CyError> {
+/// The owner config, the journal, and the kernel for whoever runs this command.
+fn env<'a>(app: &'a App, dirs: &Dirs) -> Result<Env<'a>, CyError> {
     let config = OwnerConfig::load(&dirs.config)?;
-    let kernel = owner_kernel(&dirs.config)?;
+    let kernel = app.config.owner.kernel(requester_from_env().0);
     let journal = state::open(&dirs.state).map_err(|e| CyError::new("io", e))?;
     Ok(Env {
+        app,
         config,
         kernel,
         journal,
@@ -312,7 +336,6 @@ fn env(dirs: &Dirs) -> Result<Env, CyError> {
 pub async fn session(
     dirs: &Dirs,
     config: &OwnerConfig,
-    kernel: &Kernel,
     journal: Arc<Journal>,
     logs: Option<Arc<Mutex<Vec<String>>>>,
 ) -> Result<(Session, Vec<(String, String)>), CyError> {
@@ -326,47 +349,71 @@ pub async fn session(
         });
         f
     });
-    let session = Session::open(journal, kernel, plugins, HostOptions::default(), log)
+    let session = Session::open(journal, plugins, HostOptions::default(), log)
         .await
         .map_err(|e| CyError::new("io", e))?;
     Ok((session, problems))
 }
 
-/// Decides `capabilities` through the kernel, in one session with the installed `policy/decide`
-/// listeners.
-async fn decide_all(
-    dirs: &Dirs,
-    env: &Env,
-    capabilities: &[String],
-    what: &str,
-) -> Result<Vec<Decision>, CyError> {
-    let (session, _) = session(dirs, &env.config, &env.kernel, env.journal.clone(), None).await?;
-    if let Err(e) = session.host.prepare(&[SECURITY_EVENTS[0]]).await {
-        session.close().await;
-        return Err(CyError::new("policy-unavailable", format!("{what}: {e}")).exit(EXIT_DENIED));
-    }
-    let mut out = Vec::new();
-    for capability in capabilities {
-        out.push(env.kernel.decide(&session.runtime.ctx(), capability).await);
-    }
-    session.close().await;
-    Ok(out)
+/// Something `cy plugin` does that has to be decided.
+struct Act {
+    /// The capability it is decided as.
+    capability: String,
+    /// For messages: "installing plugin `x`".
+    what: String,
+    /// For the owner's prompt, after "cy is trying to".
+    prompt: String,
 }
 
-/// Checks the approval `decision` needs.
-fn check(
-    dirs: &Dirs,
-    decision: &Decision,
-    capability: &str,
-    what: &str,
+/// Who approved an [`Act`], for the audit log.
+struct Granted {
+    verdict: Verdict,
+    by: DecidedBy,
+    factor: Option<String>,
     reason: Option<String>,
-) -> Result<Verdict, CyError> {
+}
+
+impl Granted {
+    /// `data` with who decided.
+    fn audit(&self, mut data: Value) -> Value {
+        data["verdict"] = json!(self.verdict);
+        data["decided_by"] = json!(self.by);
+        data["factor"] = json!(self.factor);
+        data["reason"] = json!(self.reason);
+        data
+    }
+}
+
+/// Checks the approval `decision` about `act` needs. `strong` is confirmed by the owner here, unless
+/// a job runs this or a reason was given: that is an orchestrator's approval in its own name, which
+/// `strong` does not take.
+fn check(
+    env: &Env,
+    decision: &Decision,
+    act: &Act,
+    reason: Option<String>,
+) -> Result<Granted, CyError> {
+    let what = &act.what;
+    let orchestrator = requester_from_env().0 == Requester::Orchestrator;
+    let gave_reason = reason.is_some();
     let approval = Approval {
         factor: None,
-        reason,
+        reason: reason.filter(|_| orchestrator),
+    };
+    let pending = |needs: &str| {
+        CyError::new("approval-pending", format!("{what} needs {needs}")).exit(EXIT_PENDING)
     };
     match Kernel::check_approval(decision.verdict, &approval) {
-        Ok(()) => Ok(decision.verdict),
+        Ok(()) => Ok(Granted {
+            verdict: decision.verdict,
+            by: if decision.verdict == Verdict::Auto {
+                DecidedBy::Policy
+            } else {
+                DecidedBy::Orchestrator
+            },
+            factor: None,
+            reason: approval.reason,
+        }),
         Err(KernelError::Denied) => Err(CyError::new(
             "denied",
             format!(
@@ -379,36 +426,70 @@ fn check(
             ),
         )
         .exit(EXIT_DENIED)),
-        Err(KernelError::MissingReason) => Err(CyError::new(
-            "approval-pending",
-            format!("{what} needs an orchestrator's approval (`word`)"),
-        )
-        .hint("say why with `--reason \"...\"`")
-        .exit(EXIT_PENDING)),
-        Err(KernelError::MissingFactor) => Err(CyError::new(
-            "approval-pending",
-            format!("{what} needs the owner's `strong` approval"),
-        )
-        .hint(format!(
-            "an owner factor is needed and none is configured here; the owner may set \
-             `{capability}` in {}",
-            dirs.config.join(trust::POLICY_FILE).display()
-        ))
-        .exit(EXIT_PENDING)),
+        Err(KernelError::MissingReason) => {
+            Err(pending("an orchestrator's approval (`word`)")
+                .hint("say why with `--reason \"...\"`"))
+        }
+        Err(KernelError::MissingFactor) => {
+            let strong = || pending("the owner's `strong` approval");
+            if !orchestrator {
+                return Err(strong().hint("a job cannot ask the owner for this"));
+            }
+            if gave_reason {
+                return Err(strong().hint(
+                    "a reason does not approve it: the owner runs it without `--reason` and confirms",
+                ));
+            }
+            match approve::owner_factor(env.app, &act.prompt)? {
+                OwnerAnswer::Factor(factor) => Ok(Granted {
+                    verdict: decision.verdict,
+                    by: if factor.factor == approve::PRESENCE_FACTOR {
+                        DecidedBy::LocalPresence
+                    } else {
+                        DecidedBy::LocalPassphrase
+                    },
+                    factor: Some(factor.factor),
+                    reason: None,
+                }),
+                answer => {
+                    crate::approval::waiting(env.app, what, Some(&act.capability));
+                    Err(strong().hint(format!(
+                        "{}, or set `{}` in {}",
+                        answer.hint(
+                            "the owner runs it at a terminal and confirms with the owner passphrase \
+                             (`cy passphrase set` once)"
+                        ),
+                        act.capability,
+                        env.app.config.dir.join(trust::POLICY_FILE).display()
+                    )))
+                }
+            }
+        }
     }
 }
 
-/// Decides `capability` through the kernel (with installed `policy/decide` listeners) and checks
-/// the approval its verdict needs.
-async fn approve(
-    dirs: &Dirs,
-    env: &Env,
-    capability: &str,
-    what: &str,
-    reason: Option<String>,
-) -> Result<Verdict, CyError> {
-    let decisions = decide_all(dirs, env, &[capability.to_owned()], what).await?;
-    check(dirs, &decisions[0], capability, what, reason)
+/// Decides `act` by the rules and checks the approval that needs. No plugin is asked.
+fn approve(env: &Env, act: &Act, reason: Option<String>) -> Result<Granted, CyError> {
+    check(env, &env.kernel.decide(&act.capability), act, reason)
+}
+
+/// Turning off the plugin `name`, which has a guard; `how` is "disabling" or "removing".
+fn guard_off(name: &str, how: &str) -> Act {
+    Act {
+        capability: format!("cylinder:plugins/{name}#disable"),
+        what: format!("{how} plugin `{name}`, which guards every request on this box,"),
+        prompt: format!(
+            "turn off the plugin {name}, so that it no longer guards the requests on this box"
+        ),
+    }
+}
+
+fn install(name: &str, version: &str, verb: &str, doing: &str) -> Act {
+    Act {
+        capability: install_capability(name),
+        what: format!("{doing} plugin `{name}`"),
+        prompt: format!("{verb} the plugin {name} {}", reason_text(version, 40)),
+    }
 }
 
 fn fetcher(config: &OwnerConfig) -> Result<Fetcher, CyError> {
@@ -418,7 +499,7 @@ fn fetcher(config: &OwnerConfig) -> Result<Fetcher, CyError> {
 /// Fetches `source` (resolving an index name) and checks the plugin in it. The staging copy
 /// lives as long as the returned [`Staged`].
 async fn obtain(
-    env: &Env,
+    env: &Env<'_>,
     fetcher: &Fetcher,
     source: &str,
     unsigned: bool,
@@ -441,7 +522,7 @@ async fn obtain(
     let staged = fetcher.fetch(&source).await?;
     let root = sources::plugin_root(&staged, &source)?;
     let mut cand = candidate(&root, &env.config.publishers(), unsigned)?;
-    trust::check_called(&cand.manifest)?;
+    trust::check_manifest(&cand.manifest)?;
     if let Some(expected) = expected
         && cand.hash != expected
     {
@@ -506,8 +587,9 @@ fn source_report(report: &mut Report, cand: &Candidate, interp: Option<&Interpre
 }
 
 fn manifest_report(report: &mut Report, m: &Manifest) {
+    // The author wrote it, so it is one line each and cannot steer the terminal.
     for (key, value) in m.summary() {
-        report.line(format!("{key}: {value}"));
+        report.line(format!("{key}: {}", one_line(&value)));
     }
     report.set("manifest", serde_json::to_value(m).unwrap_or(Value::Null));
 }
@@ -521,7 +603,11 @@ fn abandon_capability(name: &str) -> String {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>, CyError> {
+async fn dispatch(
+    command: PluginCommand,
+    app: &App,
+    dirs: &Dirs,
+) -> Result<Option<Report>, CyError> {
     match command {
         PluginCommand::Schema => {
             println!(
@@ -542,7 +628,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             reason,
             ..
         } => {
-            let mut env = env(dirs)?;
+            let mut env = env(app, dirs)?;
             let fetcher = fetcher(&env.config)?;
             let (_staged, cand) = obtain(&env, &fetcher, &source, unsigned).await?;
             let mut report = Report::default();
@@ -555,15 +641,10 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 .await
                 .map_err(|e| e.detail(report.clone()))?;
             source_report(&mut report, &cand, interp.as_ref());
-            let verdict = approve(
-                dirs,
-                &env,
-                &install_capability(&name),
-                &format!("installing plugin `{name}`"),
-                reason,
-            )
-            .await
-            .map_err(|e| e.detail(report.clone()))?;
+            let act = install(&name, &cand.manifest.version, "install", "installing");
+            let verdict = approve(&env, &act, reason)
+                .map_err(|e| e.detail(report.clone()))?
+                .verdict;
             let pin = trust::pin(
                 &dirs.state,
                 &mut env.config,
@@ -580,6 +661,13 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 pin.hash,
                 signed_text(&cand)
             ));
+            if pin.guard {
+                report.line(format!(
+                    "from now on it is asked about every new request; the owner turns it off with \
+                     `{}`",
+                    guards::turn_off(&name)
+                ));
+            }
             report.set("pin", serde_json::to_value(&pin).unwrap_or(Value::Null));
             Ok(Some(report))
         }
@@ -590,7 +678,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             reason,
             ..
         } => {
-            let mut env = env(dirs)?;
+            let mut env = env(app, dirs)?;
             let old = env
                 .config
                 .pin(&name)
@@ -626,7 +714,12 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 report.line("manifest: unchanged");
             }
             for c in &changes {
-                report.line(format!("  {} {}: {}", c.change, c.field, c.value));
+                report.line(format!(
+                    "  {} {}: {}",
+                    c.change,
+                    c.field,
+                    one_line(&c.value)
+                ));
             }
             report.set(
                 "changes",
@@ -636,15 +729,16 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                 .await
                 .map_err(|e| e.detail(report.clone()))?;
             source_report(&mut report, &cand, interp.as_ref());
-            let verdict = approve(
-                dirs,
-                &env,
-                &install_capability(&name),
-                &format!("upgrading plugin `{name}`"),
-                reason,
-            )
-            .await
-            .map_err(|e| e.detail(report.clone()))?;
+            let mut act = install(&name, &cand.manifest.version, "upgrade", "upgrading");
+            let mut decision = env.kernel.decide(&act.capability);
+            if old.guard && cand.manifest.guard.is_none() {
+                // A version without the guard turns it off just as well.
+                act = guard_off(&name, "upgrading away the guard of");
+                decision = decision.stricter(env.kernel.decide(&act.capability));
+            }
+            let verdict = check(&env, &decision, &act, reason)
+                .map_err(|e| e.detail(report.clone()))?
+                .verdict;
             let pin = trust::pin(
                 &dirs.state,
                 &mut env.config,
@@ -666,38 +760,20 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             abandon,
             reason,
             ..
-        } => {
-            let mut env = env(dirs)?;
-            check_effects(dirs, &env, &name, abandon, reason, "disabling").await?;
-            trust::audit(
-                &env.journal,
-                "plugin.disable",
-                &name,
-                &json!({ "abandon": abandon }),
-            )?;
-            env.config.set_enabled(&name, false);
-            env.config.save()?;
-            let mut report = Report::default();
-            report.line(format!(
-                "disabled {name}; it will not load from the next run on"
-            ));
-            report.set("disabled", json!(name));
-            Ok(Some(report))
-        }
+        } => disable(app, dirs, &name, abandon, reason).map(Some),
         PluginCommand::Remove {
             name,
             abandon,
             reason,
             ..
         } => {
-            let mut env = env(dirs)?;
-            let pin = check_effects(dirs, &env, &name, abandon, reason, "removing").await?;
-            approvals::forget(
-                &env.journal,
-                &name,
-                "plugin.remove",
-                &json!({ "abandon": abandon }),
-            )?;
+            let mut env = env(app, dirs)?;
+            let pin = check_effects(dirs, &env, &name, abandon, reason.clone(), "removing")?;
+            let mut data = json!({ "abandon": abandon, "guard": pin.guard });
+            if pin.guard {
+                data = approve(&env, &guard_off(&name, "removing"), reason)?.audit(data);
+            }
+            approvals::forget(&env.journal, &name, "plugin.remove", &data)?;
             env.config.remove(&name);
             env.config.save()?;
             if is_unused(&env.config, &pin.hash) {
@@ -709,14 +785,14 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             Ok(Some(report))
         }
         PluginCommand::Enable { name, .. } => {
-            let mut env = env(dirs)?;
+            let mut env = env(app, dirs)?;
             let pin = env
                 .config
                 .pin(&name)
                 .ok_or_else(|| TrustError::NotInstalled(name.clone()))?;
-            trust::check_called(&stored_manifest(&dirs.state, &pin)?.0)?;
+            trust::check_manifest(&stored_manifest(&dirs.state, &pin)?.0)?;
             trust::audit(&env.journal, "plugin.enable", &name, &json!({}))?;
-            env.config.set_enabled(&name, true);
+            env.config.enable(&name);
             env.config.save()?;
             let mut report = Report::default();
             report.line(format!("enabled {name}"));
@@ -724,7 +800,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             Ok(Some(report))
         }
         PluginCommand::List => {
-            let env = env(dirs)?;
+            let env = env(app, dirs)?;
             let mut report = Report::default();
             let pins = env.config.pins();
             if pins.is_empty() {
@@ -732,7 +808,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             }
             for pin in pins.values() {
                 report.line(format!(
-                    "{} {} {} {}{}",
+                    "{} {} {} {}{}{}",
                     pin.name,
                     pin.version,
                     if pin.enabled { "enabled" } else { "disabled" },
@@ -740,7 +816,8 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
                     pin.publisher
                         .as_deref()
                         .map(|p| format!(" by {p}"))
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
+                    if pin.guard { ", guards requests" } else { "" }
                 ));
             }
             report.set(
@@ -750,7 +827,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             Ok(Some(report))
         }
         PluginCommand::Show { name, .. } => {
-            let env = env(dirs)?;
+            let env = env(app, dirs)?;
             let pin = env
                 .config
                 .pin(&name)
@@ -770,11 +847,11 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
             manifest_report(&mut report, &manifest);
             Ok(Some(report))
         }
-        PluginCommand::Doctor => doctor(dirs).await,
-        PluginCommand::Sync { reason, .. } => sync(dirs, reason).await,
-        PluginCommand::Index { command } => index_command(dirs, command).await,
+        PluginCommand::Doctor => doctor(app, dirs).await,
+        PluginCommand::Sync { reason, .. } => sync(app, dirs, reason).await,
+        PluginCommand::Index { command } => index_command(app, dirs, command).await,
         PluginCommand::Search { term, .. } => {
-            let env = env(dirs)?;
+            let env = env(app, dirs)?;
             let fetcher = fetcher(&env.config)?;
             let indexes = index::load_all(&fetcher, &env.config).await?;
             let found = index::search(&indexes, term.as_deref());
@@ -805,7 +882,7 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
 
 /// Where `cy plugin upgrade <name>` without a source takes the new version from: the one index
 /// listing the plugin, else its pinned source.
-async fn upgrade_source(env: &Env, fetcher: &Fetcher, old: &Pin) -> Result<String, CyError> {
+async fn upgrade_source(env: &Env<'_>, fetcher: &Fetcher, old: &Pin) -> Result<String, CyError> {
     let indexes = index::load_all(fetcher, &env.config).await?;
     let listing: Vec<&index::Index> = indexes
         .iter()
@@ -824,8 +901,12 @@ async fn upgrade_source(env: &Env, fetcher: &Fetcher, old: &Pin) -> Result<Strin
     }
 }
 
-async fn index_command(dirs: &Dirs, command: IndexCommand) -> Result<Option<Report>, CyError> {
-    let mut env = env(dirs)?;
+async fn index_command(
+    app: &App,
+    dirs: &Dirs,
+    command: IndexCommand,
+) -> Result<Option<Report>, CyError> {
+    let mut env = env(app, dirs)?;
     let mut report = Report::default();
     match command {
         IndexCommand::Add { name, source, .. } => {
@@ -945,7 +1026,14 @@ async fn verify_pin(
         ))
         .into());
     }
-    trust::check_called(&manifest)?;
+    trust::check_manifest(&manifest)?;
+    if manifest.guard.is_some() && !pin.guard {
+        return Err(TrustError::Invalid(format!(
+            "plugin `{}` guards requests, but its pin does not say `guard = true`",
+            pin.name
+        ))
+        .into());
+    }
     if pin.signed {
         let publisher = trust::verify_signature(&pin.name, &dir, &pin.hash, publishers)?;
         if publisher != pin.publisher {
@@ -971,8 +1059,8 @@ async fn verify_pin(
 
 /// `cy plugin sync`: installs every pin of the owner config on this machine.
 #[allow(clippy::too_many_lines)]
-async fn sync(dirs: &Dirs, reason: Option<String>) -> Result<Option<Report>, CyError> {
-    let env = env(dirs)?;
+async fn sync(app: &App, dirs: &Dirs, reason: Option<String>) -> Result<Option<Report>, CyError> {
+    let env = env(app, dirs)?;
     let fetcher = fetcher(&env.config)?;
     let publishers = env.config.publishers();
     let approved = approvals::all(env.journal.store())?;
@@ -1019,13 +1107,9 @@ async fn sync(dirs: &Dirs, reason: Option<String>) -> Result<Option<Report>, CyE
         }
     }
     if !needs.is_empty() {
-        let capabilities: Vec<String> = needs
-            .iter()
-            .map(|i| install_capability(&i.pin.name))
-            .collect();
-        let decisions = decide_all(dirs, &env, &capabilities, "syncing plugins").await?;
         let mut approve_now = Vec::new();
-        for (item, decision) in needs.into_iter().zip(decisions) {
+        for item in needs {
+            let decision = env.kernel.decide(&install_capability(&item.pin.name));
             if decision.verdict == Verdict::Deny {
                 note(&mut exit, EXIT_DENIED);
                 let reason = decision.reason.unwrap_or_else(|| "denied".to_owned());
@@ -1044,10 +1128,14 @@ async fn sync(dirs: &Dirs, reason: Option<String>) -> Result<Option<Report>, CyE
                 .iter()
                 .map(|(i, _)| i.pin.name.as_str())
                 .collect();
-            let what = format!("installing plugin(s) {}", names.join(", "));
-            let capability = install_capability(names[0]);
-            match check(dirs, &decision, &capability, &what, reason) {
-                Ok(verdict) => {
+            let names = names.join(", ");
+            let act = Act {
+                capability: install_capability(&approve_now[0].0.pin.name),
+                what: format!("installing plugin(s) {names}"),
+                prompt: format!("install the plugins {}", reason_text(&names, 200)),
+            };
+            match check(&env, &decision, &act, reason) {
+                Ok(Granted { verdict, .. }) => {
                     for (item, _) in &approve_now {
                         if let Some(root) = &item.root {
                             trust::copy_into_store(&dirs.state, root)?;
@@ -1128,8 +1216,8 @@ fn signed_text(c: &Candidate) -> String {
         .map_or_else(|| "unsigned".to_owned(), |p| format!("signed by {p}"))
 }
 
-async fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
-    let env = env(dirs)?;
+async fn doctor(app: &App, dirs: &Dirs) -> Result<Option<Report>, CyError> {
+    let env = env(app, dirs)?;
     let approved = approvals::all(env.journal.store())?;
     let mut report = Report::default();
     let mut plugins = Vec::new();
@@ -1148,6 +1236,13 @@ async fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
             pin.version,
             if pin.enabled { "enabled" } else { "disabled" }
         ));
+        if pin.guard && pin.enabled && status != "ok" {
+            report.line(format!(
+                "  it guards requests, so every new one is refused until it works or the owner runs\n  \
+                 {}",
+                guards::turn_off(&pin.name)
+            ));
+        }
         plugins.push(json!({ "name": pin.name, "enabled": pin.enabled, "status": status }));
     }
     report.set("plugins", json!(plugins));
@@ -1179,7 +1274,7 @@ async fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
 /// What keeps `pin` from running here: its stored tree, its approval or its interpreter.
 async fn plugin_status(dirs: &Dirs, pin: &Pin, approval: Option<&Approved>) -> Result<(), String> {
     let (manifest, dir) = stored_manifest(&dirs.state, pin).map_err(|e| e.to_string())?;
-    trust::check_called(&manifest).map_err(|e| e.to_string())?;
+    trust::check_manifest(&manifest).map_err(|e| e.to_string())?;
     match tree_hash(&dir) {
         Ok(h) if h == pin.hash => {}
         Ok(h) => {
@@ -1218,10 +1313,67 @@ async fn plugin_status(dirs: &Dirs, pin: &Pin, approval: Option<&Approved>) -> R
     Ok(())
 }
 
-/// Refuses while the plugin's durable effects are open, unless `--abandon` is approved.
-async fn check_effects(
+/// `cy plugin disable`. It reads the owner config and the journal and starts, reads and waits for no
+/// plugin, so it works with every plugin broken and its files gone. A plugin with a guard is never
+/// refused because of open effects: its guard is off at once, and it keeps its take-back steps.
+fn disable(
+    app: &App,
     dirs: &Dirs,
-    env: &Env,
+    name: &str,
+    abandon: bool,
+    reason: Option<String>,
+) -> Result<Report, CyError> {
+    let mut env = env(app, dirs)?;
+    let pin = env
+        .config
+        .pin(name)
+        .ok_or_else(|| TrustError::NotInstalled(name.to_owned()))?;
+    let mut data = json!({ "abandon": abandon, "guard": pin.guard });
+    let mut take_back = false;
+    if pin.guard {
+        let open = !effects_by_name(&env, name)?.is_empty();
+        if open && abandon {
+            check_effects(dirs, &env, name, abandon, reason.clone(), "disabling")?;
+        }
+        take_back = open && !abandon;
+        data["take_back"] = json!(take_back);
+        data = approve(&env, &guard_off(name, "disabling"), reason)?.audit(data);
+    } else {
+        check_effects(dirs, &env, name, abandon, reason, "disabling")?;
+    }
+    trust::audit(&env.journal, "plugin.disable", name, &data)?;
+    env.config.disable(name, take_back);
+    env.config.save()?;
+    let mut report = Report::default();
+    report.line(format!(
+        "disabled {name}; it will not load from the next run on"
+    ));
+    if take_back {
+        report.line(
+            "it still has open effects: only its steps to undo them stay, until the grants that \
+             own them end",
+        );
+    }
+    report.set("disabled", json!(name));
+    report.set("take_back", json!(take_back));
+    Ok(report)
+}
+
+/// The open effects of the plugin `name`, told by the names of their kinds, which start with it.
+fn effects_by_name(env: &Env<'_>, name: &str) -> Result<Vec<(String, usize)>, CyError> {
+    Ok(env
+        .journal
+        .live_by_kind()
+        .map_err(|e| CyError::new("io", e.to_string()))?
+        .into_iter()
+        .filter(|(k, _)| k.starts_with(&format!("{name}.")))
+        .collect())
+}
+
+/// Refuses while the plugin's durable effects are open, unless `--abandon` is approved.
+fn check_effects(
+    dirs: &Dirs,
+    env: &Env<'_>,
     name: &str,
     abandon: bool,
     reason: Option<String>,
@@ -1234,13 +1386,7 @@ async fn check_effects(
     let open = match stored_manifest(&dirs.state, &pin) {
         Ok((manifest, _)) => open_effects(&env.journal, &manifest)?,
         // Without a trustworthy manifest its kinds are unknown; take the pin's name prefix.
-        Err(_) => env
-            .journal
-            .live_by_kind()
-            .map_err(|e| CyError::new("io", e.to_string()))?
-            .into_iter()
-            .filter(|(k, _)| k.starts_with(&format!("{name}.")))
-            .collect(),
+        Err(_) => effects_by_name(env, name)?,
     };
     if open.is_empty() {
         return Ok(pin);
@@ -1257,14 +1403,14 @@ async fn check_effects(
         }
         .into());
     }
-    approve(
-        dirs,
-        env,
-        &abandon_capability(name),
-        &format!("{what} plugin `{name}` with open durable effects"),
-        reason,
-    )
-    .await?;
+    let act = Act {
+        capability: abandon_capability(name),
+        what: format!("{what} plugin `{name}` with open durable effects"),
+        prompt: format!(
+            "give up the open effects of the plugin {name}, which then stay as they are"
+        ),
+    };
+    approve(env, &act, reason)?;
     Ok(pin)
 }
 
@@ -1274,8 +1420,8 @@ fn is_unused(config: &OwnerConfig, hash: &str) -> bool {
 
 /// Runs a command a plugin added: `cy <command> <args>…`. Its output passes through
 /// `render/output`; if that fails, nothing of it is printed.
-pub async fn run_external(args: &[String], dirs: &Dirs) -> u8 {
-    match external(args, dirs).await {
+pub async fn run_external(args: &[String], app: &App) -> u8 {
+    match external(args, app, &Dirs::of(app)).await {
         Ok(code) => code,
         Err(e) => {
             print_error(&e, false);
@@ -1284,20 +1430,14 @@ pub async fn run_external(args: &[String], dirs: &Dirs) -> u8 {
     }
 }
 
-async fn external(args: &[String], dirs: &Dirs) -> Result<u8, CyError> {
+async fn external(args: &[String], app: &App, dirs: &Dirs) -> Result<u8, CyError> {
     let Some((name, rest)) = args.split_first() else {
         return Err(CyError::new("usage", "no command given").exit(EXIT_USAGE));
     };
-    let env = env(dirs)?;
+    let env = env(app, dirs)?;
     let logs = Arc::new(Mutex::new(Vec::new()));
-    let (session, problems) = session(
-        dirs,
-        &env.config,
-        &env.kernel,
-        env.journal.clone(),
-        Some(logs.clone()),
-    )
-    .await?;
+    let (session, problems) =
+        session(dirs, &env.config, env.journal.clone(), Some(logs.clone())).await?;
     if !session.host.commands().iter().any(|(c, _, _)| c == name) {
         session.close().await;
         let mut e = CyError::new("unknown-command", format!("unknown command `{name}`"))
@@ -1349,15 +1489,14 @@ async fn external(args: &[String], dirs: &Dirs) -> Result<u8, CyError> {
 ///
 /// # Errors
 ///
-/// An invalid owner config or policy.
+/// An invalid owner config.
 pub async fn kernel_session(
     config_dir: Option<&Path>,
     state_dir: &Path,
     journal: Arc<Journal>,
 ) -> Result<Session, CyError> {
     let Some(config_dir) = config_dir else {
-        let kernel = Kernel::new(crate::kernel::KernelConfig::default(), Layers::default());
-        return Session::open(journal, &kernel, Vec::new(), HostOptions::default(), None)
+        return Session::open(journal, Vec::new(), HostOptions::default(), None)
             .await
             .map_err(|e| CyError::new("io", e));
     };
@@ -1366,6 +1505,5 @@ pub async fn kernel_session(
         config: config_dir.to_path_buf(),
     };
     let config = OwnerConfig::load(config_dir)?;
-    let kernel = owner_kernel(config_dir)?;
-    Ok(session(&dirs, &config, &kernel, journal, None).await?.0)
+    Ok(session(&dirs, &config, journal, None).await?.0)
 }

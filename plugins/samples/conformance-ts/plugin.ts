@@ -1,5 +1,6 @@
 // The conformance sample in TypeScript. See cylinder-plugin.toml.
 
+import { writeSync } from "node:fs";
 import { type Context, Plugin, RpcError } from "./cylinder-plugin.ts";
 
 const S = "ts";
@@ -69,6 +70,22 @@ new Plugin()
   .command(`hello-${S}`, (_ctx, args) =>
     args[0] === "fail" ? { exit: 5, output: "failing" } : { exit: 0, output: `hello from ${NAME}: ${args.join(" ")}` },
   )
+  .guard((_ctx, request) => {
+    const names: string[] = request.capabilities.map((c: { capability: string }) => c.capability);
+    if (names.some((n) => n.includes("crash"))) process.exit(3);
+    if (names.some((n) => n.includes("hang"))) return new Promise(() => {});
+    while (names.some((n) => n.includes("flood"))) {
+      try {
+        writeSync(1, "x".repeat(65536));
+      } catch {
+        // The pipe is full for the moment.
+      }
+    }
+    const forbidden = names.filter((n) => n.includes("forbidden"));
+    if (forbidden.length === 0) return;
+    const levels = Object.fromEntries(forbidden.map((n) => [n, "deny" as const]));
+    return { levels, max_ttl_ms: 600000, reason: `refused by ${S}` };
+  })
   .provider(`sample-${S}`, (_ctx, params) => {
     if (params.capability.includes("crash")) process.exit(3);
     return { lease: { token: `tok-${params.capability}` }, handle: { token_ref: params.capability } };

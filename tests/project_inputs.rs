@@ -9,7 +9,6 @@ use cylinder::kernel::{Kernel, Layers, Verdict, builtin};
 use cylinder::policy::{Owner, ProjectView};
 use cylinder::project::git::{GitSource, redact};
 use cylinder::project::{ProjectId, ProjectSource};
-use cylinder_core::Runtime;
 use fixture::{CAP, Project, git, rule};
 
 /// The kernel over the locked built-in rules and the owner's, without a requester's table.
@@ -40,12 +39,7 @@ async fn decide(source: &GitSource, owner_policy: &str) -> Verdict {
     let view = ProjectView::resolve(source, None, &id(), false)
         .await
         .unwrap();
-    let rt = Runtime::new();
-    kernel(&owner)
-        .with_project(view.layer)
-        .decide(&rt.ctx(), CAP)
-        .await
-        .verdict
+    kernel(&owner).with_project(view.layer).decide(CAP).verdict
 }
 
 #[tokio::test]
@@ -111,11 +105,7 @@ async fn symlinked_policy_file_is_refused() {
         .await
         .unwrap();
     let owner = Owner::from_sources(None, Some(("policy.toml", &rule(CAP, "auto")))).unwrap();
-    let rt = Runtime::new();
-    let d = kernel(&owner)
-        .with_project(view.layer)
-        .decide(&rt.ctx(), CAP)
-        .await;
+    let d = kernel(&owner).with_project(view.layer).decide(CAP);
     assert_eq!(d.verdict, Verdict::Deny);
 }
 
