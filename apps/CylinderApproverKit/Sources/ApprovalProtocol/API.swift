@@ -417,7 +417,8 @@ public struct RequestedCapability: Codable, Hashable, Sendable {
     /// The canonical string, for example `github:acme/lib#contents=write`.
     public let capability: String
     /// The same in plain words, written by cylinder. The capability string itself when cylinder
-    /// has no words for it.
+    /// has no words for it. For a capability of an installed plugin the plugin's words, behind
+    /// `Plugin <name>: `, which cylinder writes and a request is refused without.
     public let text: String
     public let verdict: Tier
     /// The owner's own words. Show them, do not interpret them.

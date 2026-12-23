@@ -16,9 +16,9 @@ struct VectorSource {
 
 @Suite struct VectorTests {
     private static let signedFiles = [
-        "request-grant.json", "request-grant-job.json", "request-grant-partial.json", "decision-approve.json",
-        "decision-approve-scope.json", "decision-approve-partial.json", "decision-deny.json",
-        "command-grant-end.json", "roster.json", "box-pairing.json",
+        "request-grant.json", "request-grant-job.json", "request-grant-partial.json", "request-grant-plugin.json",
+        "decision-approve.json", "decision-approve-scope.json", "decision-approve-partial.json",
+        "decision-deny.json", "command-grant-end.json", "roster.json", "box-pairing.json",
     ]
 
     @Test func everyFileIsRead() throws {
