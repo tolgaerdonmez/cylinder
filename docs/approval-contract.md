@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.12, frozen for milestone 1** (2026-12-23). Owner: the `remote-approval` protocol planner.
+Status: **1.15, frozen for milestone 1** (2026-12-23). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -306,7 +306,7 @@ Every non-2xx response:
 | 410 | `expired` | the request, command or pairing ran out of time |
 | 403 | `pairing_rejected` | the owner said no on the Mac |
 | 429 | `rate_limited` | wait `retry_after_ms` |
-| 501 | `push_unavailable` | this hub has no push sender yet |
+| 501 | `push_unavailable` | this hub cannot push to this device (5.3, "Push target") |
 | 405 | `invalid` | this path has no such method (a bug) |
 | 500 | `internal` | the hub failed; its log says why |
 
@@ -341,6 +341,7 @@ List paging is the same everywhere: results are newest first by `seq` (a number 
 ```
 
 `owner_key_fingerprint` is `null` before the hub has its first roster.
+`features.push` is `true` only while the hub holds a push key that Apple takes.
 A hub without `features.scope` is older than 1.9 and refuses a decision with a scope as `invalid`. A hub without `features.partial` is older than 1.11 and refuses a decision with `constraints.capabilities` the same way.
 
 #### Pairing
@@ -574,13 +575,15 @@ data: {"time_ms":1797175400000}
 
 #### Push target: `PUT /v1/devices/self/push`, `DELETE /v1/devices/self/push`
 
-Not built in milestone 1: the hub answers `501 push_unavailable` and `features.push` is `false`. The shape is fixed now so push can follow without a contract change. An app can ship the registration code and gate it on `features.push`.
+A hub without a push key answers `501 push_unavailable`, and `features.push` is `false`. An app registers only while `features.push` is `true`, and at every connection: the hub may have lost what it held.
 
 ```json
 { "kind": "apns", "token": "<APNs device token, hex>", "topic": "<bundle id>", "environment": "production" }
 ```
 
-- `PUT` replaces the device's one push target (`204`). `DELETE` removes it (`204`). `environment`: `production` or `sandbox`.
+- `PUT` replaces the device's one push target (`204`). `DELETE` removes it (`204`). `environment`: `sandbox` for an app with development signing, else `production`.
+- `PUT` answers `501 push_unavailable` also when the hub has no key for that environment, and when Apple refused exactly this registration. The app then says that push does not work.
+- The hub drops the target when Apple says that the token is gone, and when the device leaves or is no longer on the roster.
 - The hub (on the Mac) sends to APNs itself with the team's APNs key; there is no other server.
 - **A push never carries request content.** When a request becomes pending for a tier the device may decide:
 
@@ -591,15 +594,15 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
     "cy": { "v": 1, "topic": "request", "id": "ar_5h2k9q0v7c3m1x8d4b6n", "seq": 10230 } }
   ```
 
-  Headers: `apns-collapse-id` = the request id, `apns-expiration` = the request's `expires_at`, priority 10.
+  Headers: `apns-collapse-id` = the request id, `apns-expiration` = the request's `expires_at` (in seconds, as Apple wants it), priority 10.
   The notification service extension fetches `GET /v1/requests/{id}` over the tailnet and, after the checks of section 2, replaces the text (box, title, tier). If it cannot reach the hub, the generic text stays.
-- When the request is resolved elsewhere, a background push (`"content-available": 1`, same `cy` object with `"state"`, same collapse id, priority 5) lets the app remove the notification.
-- At most one alert per request. Nothing else pushes in the first push version (no activity pushes).
+- When the request is resolved elsewhere, expires or is withdrawn, a background push (`"content-available": 1`, same `cy` object with `"state"`, same collapse id, priority 5) lets the app remove the notification. It is not kept for a phone that is away (`apns-expiration` 0), because Apple keeps one push per app and an alert about another request may be waiting there.
+- At most one alert per request, and none for what waited already when the device registered. Nothing else pushes in the first push version (no activity pushes).
 - Tapping opens `cylinder-approver://request/<id>`; `cylinder-approver://pending` opens the list.
 
 ## 6. What milestone 1 does not give an app
 
-- **No push** (5.3 has its place). A phone learns of a request while the app is open (events), by background refresh, or through the nudge hook: the hub can run a command of the owner's choosing when a request arrives, which can send a content-free nudge through an app he already has, with the link `cylinder-approver://pending`.
+- **No push from a hub without a key** (5.3). A phone then learns of a request while the app is open (events), by background refresh, or through the nudge hook: the hub can run a command of the owner's choosing when a request arrives, which can send a content-free nudge through an app he already has, with the link `cylinder-approver://pending`.
 - **The hub must be reachable.** If the Mac sleeps, the phone sees nothing and remote boxes cannot deliver requests; they stay pending on the box and can still be approved there.
 - **No end-to-end envelope** (see section 1).
 - **Activity and grant lists are reports, not signed by boxes.** On a Mac where agents run as the owner's user, an agent could fake them. Decisions do not depend on them. The box-signed summary (reserved in `GET /v1/roster`) is the later fix.
@@ -651,9 +654,9 @@ Not built in milestone 1: the hub answers `501 push_unavailable` and `features.p
 | 27 | `GET /v1/roster`: `boxes[]` with `kind`, `enforced`, fingerprint, `last_seen_at`, counts, `fresh`. The hub cannot probe a box; `fresh` is the honest signal. |
 | 28 | `GET /v1/devices`. Removing itself: `DELETE /v1/devices/self`. Removing another device: `cy device remove` on the Mac only. |
 | 29 | `resolution.signed` in the request detail, plus the request's own `signed`. |
-| 30 | `GET /v1/summary` and paged lists; no push. |
+| 30 | `GET /v1/summary` and paged lists; push needs a key on the hub (5.3). |
 | 31 | `GET /v1/summary?since=&wait=` with `Cy-Valid-Until`: a plain signed `GET` with no body. |
-| 32 | 5.3 "Push target": fixed now, answers `501` until built. |
+| 32 | 5.3 "Push target": built since 1.15; `501` from a hub without a key. |
 | 33 | The hub's `on_pending` hook (section 6); `cylinder-approver://pending` and `cylinder-approver://request/<id>` are the links it and push use. |
 | 34 | Section 7. No sealed-envelope vector. |
 | 35 | Yes (section 7). |
@@ -751,3 +754,6 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - `decided_by: "plugin"` on grants and events, `plugin` on grants (5.3); a box says it so that an older hub takes it (appendix).
   - A kubeconfig that a guard refused is an event of its own (`k8s.view.refused`, `k8s.role.refused`), `notable`; an older hub lists it as `routine`.
   - What a guard raised or shortened stands in `prompt.risk` as one line per plugin, so an older app shows it.
+- 2026-12-23, 1.15: the hub pushes. No new field, path or code; the text of 5.3 "Push target" says what is true now.
+  - `features.push` is `true` while the hub holds a key that Apple takes. `501 push_unavailable` also names a missing key for the environment and a registration that Apple refused (5.2, 5.3).
+  - The unit of `apns-expiration`; the background push also for expired and withdrawn requests, and not kept for a phone that is away (5.3).
