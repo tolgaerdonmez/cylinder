@@ -32,7 +32,7 @@ modules = [
 
 [[layer]]
 name = "flows"
-modules = ["approval", "grant", "privileged::approvals", "privileged::carry", "privileged::worker", "tries"]
+modules = ["approval", "grant", "plugins::guards", "privileged::approvals", "privileged::carry", "privileged::worker", "tries"]
 
 [[layer]]
 name = "commands"

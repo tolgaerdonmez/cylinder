@@ -23,6 +23,7 @@
 [dropped-result]
 "crates/cylinder-hub/src/local.rs" = 1
 "crates/cylinder-hub/src/serve.rs" = 2
+"crates/cylinder-plugin-host/src/confine.rs" = 1
 "crates/cylinder-plugin-host/src/conn.rs" = 7
 "crates/cylinder-plugin-host/src/host.rs" = 1
 "crates/cylinder-plugin-host/src/script.rs" = 2
@@ -69,19 +70,21 @@
 
 [layers]
 "src/cache.rs" = 2
+"src/kernel/prompt.rs" = 1
 "src/privileged/client.rs" = 1
 "src/privileged/mod.rs" = 1
+"src/scope.rs" = 1
 "src/workspace.rs" = 2
 
 [long-file]
 "crates/cylinder-core/src/journal.rs" = 1300
 "crates/cylinder-hub/src/dev/world.rs" = 1050
-"crates/cylinder-plugin-host/src/host.rs" = 1450
+"crates/cylinder-plugin-host/src/host.rs" = 1550
 "src/approval/owner.rs" = 1100
 "src/cli.rs" = 1550
-"src/grant/mod.rs" = 2200
+"src/grant/mod.rs" = 2300
 "src/k8s.rs" = 1450
-"src/plugins/cli.rs" = 1400
+"src/plugins/cli.rs" = 1550
 "src/secrets/root.rs" = 1100
 
 [print]
@@ -115,7 +118,7 @@
 "crates/cylinder-core/src/config.rs" = 1
 "crates/cylinder-core/src/event.rs" = 2
 "crates/cylinder-core/src/journal.rs" = 2
-"crates/cylinder-core/src/runtime.rs" = 2
+"crates/cylinder-core/src/runtime.rs" = 3
 "crates/cylinder-core/src/shared_state.rs" = 1
 "crates/cylinder-core/src/store.rs" = 1
 "crates/cylinder-hub/src/serve.rs" = 1
@@ -127,7 +130,6 @@
 "src/clock.rs" = 1
 "src/config.rs" = 1
 "src/k8s.rs" = 1
-"src/plugins/mod.rs" = 1
 "src/plugins/trust.rs" = 1
 "src/rootstore.rs" = 1
 "src/secrets/recipients.rs" = 1

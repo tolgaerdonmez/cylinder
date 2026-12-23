@@ -58,7 +58,7 @@ pub(crate) fn resolve(dir: &Path, script: &str) -> Option<PathBuf> {
 /// bytes, and is stopped with everything it started when this is dropped.
 #[expect(
     clippy::too_many_arguments,
-    reason = "all that a run needs, from one caller"
+    reason = "all that one run of a script needs"
 )]
 pub(crate) async fn run(
     plugin: &str,
