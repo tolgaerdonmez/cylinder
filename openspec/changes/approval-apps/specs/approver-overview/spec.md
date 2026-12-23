@@ -22,7 +22,7 @@ The Mac app SHALL open on the list of waiting requests, on the request the owner
 - **THEN** the list is shown, with the reason above the request
 
 ### Requirement: Everything else is one step from the first view
-The iPhone app SHALL have one button over the deck that shows how many grants a person or an orchestrator approved and leads to them. Behind it SHALL also be the automatic grants, the earlier requests, the activity, the machines and devices, and the settings. The Mac app SHALL lead to the same from quiet words below its list, inside the same panel, with one way back; its settings are a window.
+The iPhone app SHALL have one button over the deck that shows how many grants a person or an orchestrator approved and leads to them. Behind it SHALL also be, each as a row of its own, the automatic grants, the earlier requests, the activity, the machines and devices, and the settings. The Mac app SHALL lead to the same from quiet words below its list, inside the same panel, with one way back; its settings are a window.
 
 #### Scenario: Two agents have access
 - **WHEN** two approved grants are active

@@ -150,7 +150,7 @@ Every screen of both apps. An app makes the session, and the Mac app one `Inbox(
 `Deck` decides what happens to the cards, `DeckView` only draws it, and the core decides what may be signed.
 
 - **A card draws a snapshot, `Card.drawn`, and an answer names exactly that**: the request, and what it shows as refused. The core signs nothing when it holds something else.
-- **The top card stays** until it is answered, put off or put away. New requests go behind it. When its request ends or changes under the thumb, the card goes back and the finger does nothing until it is lifted.
+- **The top card stays** until it is answered, put off or put away. New requests go behind it. Only one that somebody else answered, or that ended, goes by itself after `Pace.over`; it stays when he touches it (`reads`), with VoiceOver, and when a link opened it. For `Pace.safe` after that no touch counts, because it was meant for the card that went. When its request ends or changes under the thumb, the card goes back and the finger does nothing until it is lifted.
 - **`approve(isHeld:)`**: while a Face ID is remembered (`willAsk` is `false`) nothing is approved without `isHeld: true`, whatever button was on screen. Only the button that has to be held, a card held at the far end, and an action picked with VoiceOver pass it.
 - **A denial is signed when the undo is over.** The app calls `deck.appLeaves()` before `session.setForeground(false)`: open denials go out then, and the task it returns ends when they are sent.
 - **An answer that came to nothing** brings its card back, behind the top one, and the bar says so.

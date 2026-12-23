@@ -140,7 +140,7 @@ struct Shot {
         case "grant", "grant-long": pages = grant.map { [.grant($0)] }
         case "automatic": pages = [.automatic]
         case "earlier": pages = [.earlier]
-        case "activity": pages = [.earlier, .activity]
+        case "activity": pages = [.activity]
         case "machines": pages = [.machines]
         case "settings": pages = [.settings]
         default: break

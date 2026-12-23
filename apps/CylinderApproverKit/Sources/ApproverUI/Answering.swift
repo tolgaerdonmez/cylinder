@@ -9,14 +9,12 @@ import SwiftUI
 
 @MainActor @Observable
 public class Answering {
-    /// The waits. Tests set shorter ones.
+    /// The waits both apps have. Tests set shorter ones.
     struct Pace {
         /// How long a denial can be taken back. Nothing is sent in that time.
         var undo: Duration = .seconds(6)
         /// How long an approval can be ended from where it was given.
         var told: Duration = .seconds(9)
-        /// How long a card has to be held at the far end when no Face ID follows. iPhone only.
-        var hold: Duration = .milliseconds(400)
         /// Long enough to read what was allowed before the request goes.
         var done: Duration = .milliseconds(480)
         var short: Duration = .milliseconds(120)

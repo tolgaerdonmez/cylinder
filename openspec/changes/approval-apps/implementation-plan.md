@@ -210,13 +210,13 @@ apps/
                                     ActivityStore, RosterStore, SnapshotCache, NotificationPolicy, PushRegistrar,
                                     NotificationRewriter, LaunchRoute, MenuBarState, WidgetEntry, CyDeviceCommand,
                                     TailnetCheck
-    Sources/ApproverUI/             Wording, Requests, Grants, Activity (facts for both), SettingsView, PairingView,
-                                    SessionGate, SignedRequestView, Parts, Style (colours with dark and high-contrast values)
-    Sources/ApproverUI/Phone/       PhoneView, PhoneNavigation, Deck (order, swipes, answers, undo), Card, DeckView,
-                                    CardParts, Answers, OutcomeBar, DeckBar, SideSwipe, AccessPages, LookupPages, Words, Look
-    Sources/ApproverUI/Mac/         MacViews (panel, window), Pages, RequestsView, RequestRows, RequestView, RequestPlan,
-                                    RequestSections, ScopeSection, DecisionBar, AgentWords, AccessView, ActivityView,
-                                    BoxesView, AddDeviceView, Connection
+    Sources/ApproverUI/             Answering (what becomes of an answer, for both), Card, CardParts, Words, Look, Lookup,
+                                    GrantParts, SessionNotes, Wording, Requests, Grants, Activity, SettingsView, PairingView,
+                                    SessionGate, SignedRequestView, Parts, Style
+    Sources/ApproverUI/Phone/       PhoneView, PhoneNavigation, Deck (order, swipes, a card that goes by itself), DeckView,
+                                    Answers, OutcomeBar, DeckBar, SideSwipe, AccessPages, LookupPages
+    Sources/ApproverUI/Mac/         PanelView, Inbox (the list, the open request, the pointer), RequestList, RequestPage,
+                                    MacPages, MacWords, MacLook, Choices
     Sources/FakeHub/                FakeHub (state machine), Scenes, FakeBox, FakeHubTransport, FakeHubServer
     Sources/fake-hub/main.swift     the loopback server as a command
     Tests/ApprovalProtocolTests/    VectorTests, VerificationTests, AgentTextTests
@@ -227,13 +227,13 @@ apps/
                                     ActivityTests, RosterTests, CacheTests, NotificationPolicyTests, PushTests,
                                     LaunchRouteTests, MenuBarStateTests, WidgetEntryTests, CyDeviceCommandTests,
                                     DevicesModelTests, DeckOnTheHubTests
-    Tests/ApproverUITests/          DeckTests, DeckRenderTests, RequestScreenModelTests, RenderSmokeTests
+    Tests/ApproverUITests/          DeckTests, DeckRenderTests, PanelTests (clicks), PanelRenderTests, RequestModelTests
     Tests/Vectors/provisional/      vectors made by the Swift side until the shared ones exist
 
   Gallery/                          the screens with made-up content, a package of its own; scripts/gallery.sh
 
-  ApproverMac/                      ApproverMacApp, MenuBarLabel, PanelView, MainWindow, DevicesPane, MacNotifications,
-                                    Info.plist, ApproverMac.entitlements
+  ApproverMac/                      ApproverMacApp, MacApp, MenuBarItem, MacNotifications, LoginItem, MacSettings,
+                                    DebugOptions, BackgroundMode, Info.plist, ApproverMac.entitlements
   ApproverIOSTouch/                 TouchTests: real touches on the app in a simulator, against the fake hub
   ApproverIOS/                      ApproverIOSApp, AppModel, QRScanner, PhoneLock, BackgroundTasks, Notifications,
                                     Info.plist, ApproverIOS.entitlements
@@ -355,35 +355,41 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Scenario | Test |
 |---|---|
 | Order | `ApproverCoreTests/PendingStoreTests` |
-| Fixed order; Long capability; Observed and claimed | `ApproverUITests/RequestScreenModelTests`; Manual at the largest text size |
+| Fixed order; Long capability; Observed and claimed; What stands with a capability; Where it runs | `ApproverUITests/PanelRenderTests`; Manual at the largest text size |
+| Eight requests waiting, one of them strong; When to look closely; An agent's friendly title | `PanelTests.whatAClosedLineSays`, `PanelRenderTests.theList` |
+| Double click on the yes; Double click on the no | `PanelTests.aStrongOneFromTheListToTheYes`, `.aNoItsUndoAndItsNote`, `.allOfThemWithoutMovingThePointer` |
+| Denied from its line | `PanelTests.denyingFromALine` |
+| A strong request arrives while the pointer is on the list | Manual, with the real pointer |
+| Long request | `PanelTests.everyRequest` at three sizes of text and on a small screen |
 | Forged request from a local program | `ApproverCoreTests/HostileHubTests` |
-| Strong request; Harmless request | `RequestScreenModelTests`, `DecisionFlowTests` |
-| Two requests waiting; A name that speaks for cylinder | `ApproverUITests/RenderSmokeTests` (what VoiceOver finds) |
-| Earlier request of a box that is gone | `ApproverCoreTests/EarlierRequestsTests`, `RenderSmokeTests.earlierRequests` |
-| Friendly words for an admin permission | `HostileHubTests`; the marking in `RequestScreenModelTests` |
+| Strong request; Harmless request | `RequestModelTests`, `DecisionFlowTests` |
+| A name that speaks for cylinder | `PanelRenderTests.onlyAnAgentSpeaksInABubble` (what VoiceOver finds) |
+| Earlier request of a box that is gone | `ApproverCoreTests/EarlierRequestsTests`, `PanelRenderTests.earlierRequests` |
+| Friendly words for an admin permission | `HostileHubTests`; the marking in `PanelRenderTests`, `DeckRenderTests` |
 | Changed before the tap; Changed under the prompt | `DecisionFlowTests` |
 | Face ID cancelled | `ApproverCoreTests/DecisionFlowTests.testPresenceCancelled` |
-| A strong request arrives while a harmless one is on top; Back in the app; Over while the card is under the thumb | `ApproverUITests/DeckTests` |
+| A strong request arrives while a harmless one is on top; Back in the app; Over while the card is under the thumb; He taps "Next" as the card goes | `ApproverUITests/DeckTests` |
+| The orchestrator answers the card on top | `DeckTests`, `ApproverIOSTouch/TouchTests` |
 | Not far enough; Nothing ticked; Tap and flick while remembered | `DeckTests`, `ApproverIOSTouch/TouchTests` |
 | Two quick swipes; An orchestrator was faster; Left in between | `ApproverCoreTests/DeckOnTheHubTests` |
 | Undo | `DeckTests`, `TouchTests` |
 | VoiceOver; A risk that no capability shows; Friendly words over an admin permission | `ApproverUITests/DeckRenderTests` |
-| Double tap from the list; One tick missing | `RenderSmokeTests.testApproveInactiveForFirstSecond`, `.approveIsOffUntilEveryTick` |
+| Double tap from the list; One tick missing | `PanelTests.aStrongOneFromTheListToTheYes`, `RequestModelTests.noStrongRequestIsApprovedWithoutTicks` |
 | Deny with a note; Preset above the request's maximum | `DecisionFlowTests` |
 | Strong request on a word-only device | `DecisionFlowTests.testNotDecidable` |
 | Decided elsewhere; Waiting for a remote box; Expired while open; Request changed; Box refused | `DecisionFlowTests` with the fake hub's scenes |
 | Timeout after signing | `DecisionFlowTests.testRetrySendsSameBytes` |
-| Request from the Mac's own box | `RenderSmokeTests.testAdvisoryLabel` |
+| Request from the Mac's own box | `PanelRenderTests.whatSpeaksAgainstIt` |
 | Approved on the Mac while open on the phone | `DecisionFlowTests.testLiveResolution` |
 
 **approver-overview**
 
 | Scenario | Test |
 |---|---|
-| Quiet day; Opened from a link; One request pending | `ApproverCoreTests/LaunchRouteTests`, `PendingStoreTests` |
+| Quiet day; Opened from a link; One request pending; One request pending and no connection | `ApproverCoreTests/LaunchRouteTests`, `PendingStoreTests`, `PanelTests.whatIsSeenFirst` |
 | Two hundred automatic grants; Open a rollup | `ApproverCoreTests/ActivityTests` |
-| Report note | `ApproverUITests/RenderSmokeTests.testReportNote` |
-| Quiet, and the hub does not answer | `ApproverUITests/RenderSmokeTests.theFirstScreen` |
+| Report note | `ApproverUITests/PanelRenderTests.everyPage` |
+| Quiet, and the hub does not answer | `ApproverUITests/PanelRenderTests.withoutTheHub` |
 | The earlier requests cannot be loaded | `ApproverCoreTests/EarlierRequestsTests` |
 | Thirty-one read-only grants; Remote box not yet reached; Refused | `ApproverCoreTests/GrantsTests` |
 | Stale box | `ApproverCoreTests/RosterTests` |
@@ -411,8 +417,8 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Scenario | Test |
 |---|---|
 | Source check; Custom glass outside the allowlist; Deployment target | `apps/scripts/check-appearance.sh` (and its self-test with a planted file) |
-| Danger header; Colour removed | `ApproverUITests/RequestScreenModelTests`, `RenderSmokeTests` |
-| Largest text size; VoiceOver order; Reduce Motion | `RenderSmokeTests.voiceOverOrder` on the Mac; Manual (step 12) on the iPhone and the Mac |
+| Strong request over any background; Colour removed | `ApproverUITests/PanelRenderTests`, `DeckRenderTests` |
+| Largest text size; VoiceOver order; Reduce Motion | `PanelRenderTests.aStrongRequestIsReadInItsOrder` on the Mac; Manual (step 12) on the iPhone and the Mac |
 
 **approver-build**
 
