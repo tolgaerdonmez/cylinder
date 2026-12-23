@@ -166,8 +166,9 @@ struct LastAnswer: View {
         if let outcome = inbox.outcome, inbox.writing == nil {
             Live(every: 1) { now in
                 HStack(spacing: Space.s) {
+                    // Two lines for a long name of a box, or larger text: the head is high enough for them.
                     Text(verbatim: inbox.text(outcome, now: now)).font(Letters.small).foregroundStyle(Ink.quiet)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.trailing)
                     Group {
                         if inbox.canShow(outcome) {
                             Button("Show") { inbox.open(outcome.card.id) }

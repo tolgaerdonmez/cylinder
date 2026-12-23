@@ -65,6 +65,24 @@ import Testing
         }
     }
 
+    /// The last line says and offers exactly what the owner confirmed, on a request and over the list.
+    @Test(arguments: BarState.all) func theLastLine(_ state: BarState) async {
+        let session = FixtureSession(fixtures, pending: [state.request, fixtures.advisoryRequest])
+        let inbox = Inbox(
+            session: session,
+            pace: .init(told: .seconds(60), rest: .seconds(60), quiet: .zero, done: .milliseconds(1), look: .milliseconds(3)))
+        inbox.reduceMotion = true
+        inbox.hasVoiceOver = { false }
+        inbox.opens()
+        inbox.open(state.request.id)
+        await state.play(inbox, session.decision(for: state.request.id) as! FixtureDecision)
+        #expect(inbox.current?.id == fixtures.advisoryRequest.id)
+        state.check(screen(inbox).spoken)
+        inbox.show(nil)
+        state.check(screen(inbox, scale: 1.4).spoken)
+        await letOthersRun()
+    }
+
     @Test func eachStateSaysWhatHappened() async {
         for (name, phase) in fixtures.allDecisionPhases {
             let screen = page(fixtures.wordRequest) { $0.phase = phase }, spoken = screen.spoken

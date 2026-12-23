@@ -46,7 +46,7 @@ struct Content {
             shorterLifetimes: [.seconds(3600), .seconds(4 * 3600), .seconds(24 * 3600)].filter {
                 $0 < .seconds(maxHours * 3600)
             }, lastRefusal: nil, rawJSON: fixtures.strongRequest.rawJSON, digest: fixtures.strongRequest.digest,
-            boxKeyFingerprint: "41c07a2e51f39b1d")
+            boxKeyFingerprint: "41c07a2e51f39b1d", undoTime: .seconds(6))
     }
 
     static let normal = request(
