@@ -122,7 +122,7 @@ extension Refused {
             case .expired: (410, .expired)
             case .time: (401, .clockSkew)
             case .replayed: (401, .replayed)
-            case .malformed, .box, .request, .constraints, .stale: (400, .invalid)
+            case .malformed, .box, .request, .constraints, .hold, .stale: (400, .invalid)
             }
         self.init(status, code, "refused: \(refusal)")
     }
@@ -183,9 +183,12 @@ extension FakeHub {
         return HubInfo(
             protocols: ["cylinder-hub/\(version)"], approval: ["cylinder-approval/\(version)"], hubId: hubID,
             ownerKeyFingerprint: ownerKey.fingerprint!, timeMs: now,
-            features: .init(events: true, push: false, scope: scene != .jobAsksOldHub, partial: scene != .jobAsksOldHub),
+            features: .init(events: true, push: false, scope: !isOld, partial: !isOld, undo: !isOld),
             limits: .init(maxBodyBytes: 65_536, maxWaitS: 300, maxPage: 200, maxSkewMs: Self.maxSkewMs))
     }
+
+    /// A hub of before contract 1.9.
+    private var isOld: Bool { scene == .jobAsksOldHub }
 
     private func refuseIfTooOld() throws {
         if scene == .tooOld {
@@ -312,7 +315,8 @@ extension FakeHub {
                 decision: found.decision, decidedBy: found.decidedBy, device: found.device,
                 deviceName: found.device.flatMap(name),
                 at: found.at, note: found.note, confirmedByBox: found.confirmedByBox,
-                signed: signed ? found.signed : nil)
+                signed: signed ? found.signed : nil,
+                held: isOld ? nil : request.held.map { .init(leftMs: max(0, $0.until.rawValue - now.rawValue)) })
         }
         return row.with(
             decidable: me?.entry.mayDecide(row.tier) ?? true, resolution: .some(resolution),
@@ -352,22 +356,28 @@ extension FakeHub {
         let index = try find(id)
         let request = requests[index]
         if request.decision == posted { return view(request, for: caller, signed: true) }
+        if let body = posted.body, request.undone.contains(DecisionRef.digest(ofBody: body)) {
+            return view(request, for: caller, signed: true)
+        }
 
         let roster = try verifiedRoster()
         let checked = Verifier.request(request.signed, expectedID: id, roster: roster)
         let state = request.row.state
-        if scene == .jobAsksOldHub, let body = posted.body,
+        if isOld, let body = posted.body,
             let limits = (try? ContractJSON.decoder().decode(Decision.self, from: body))?.constraints,
             limits.scope != nil || limits.capabilities != nil
         {
             throw Refused.invalid("a constraint is not known")
         }
         let decision: Decision
+        let replaces = !isOld && isLaterDenial(posted, of: request)
         if case .verified = checked.trust {
             do {
+                // The deadline counted when the first denial came.
                 decision = try Verifier.decision(
                     posted, for: checked, box: request.row.box, roster: roster,
-                    isPending: state == .pending || state == .expired, now: now)
+                    isPending: state == .pending || state == .expired || replaces,
+                    now: replaces ? request.row.createdAt : now)
             } catch {
                 // Not `catch .decided`: Swift 6.3 crashes on the rest it would have to throw again.
                 if error == .decided { throw decided(index, for: caller) }
@@ -381,7 +391,7 @@ extension FakeHub {
             guard let read = try? ContractJSON.decoder().decode(Decision.self, from: body) else {
                 throw Refused.invalid("not a decision")
             }
-            guard state == .pending || state == .expired else { throw decided(index, for: caller) }
+            guard state == .pending || state == .expired || replaces else { throw decided(index, for: caller) }
             decision = read
         }
         guard let signer = roster.roster.device(id: caller), decision.device == caller,
@@ -417,6 +427,16 @@ extension FakeHub {
         return view(requests[index], for: caller, signed: true)
     }
 
+    /// The one decision that may follow one its box holds: the same device's second denial, with the note
+    /// (contract 4.2).
+    private func isLaterDenial(_ posted: SignedObject, of request: Request) -> Bool {
+        guard request.row.state == .submitted, request.body?.holdMs != nil,
+            let first = request.decision.flatMap(Self.read), let second = Self.read(posted)
+        else { return false }
+        return first.decision == .deny && second.decision == .deny && first.device == second.device
+            && second.decidedAt > first.decidedAt
+    }
+
     private func decided(_ index: Int, for caller: String) -> Refused {
         let seen = view(requests[index], for: caller, signed: true)
         let who = seen.resolution?.deviceName ?? seen.resolution?.decidedBy.rawValue ?? "someone"
@@ -443,15 +463,42 @@ extension FakeHub {
                 posted, box: named.box, roster: verifiedRoster(), now: now, wasHandled: { commands[$0] != nil })
         } catch Refusal.time { throw Refused.invalid("a command lives at most 24 hours") }
         guard command.device == caller else { throw Refused.invalid("a device posts its own commands") }
-        let ref = GrantRef(box: command.box, id: command.grant)
+        if let about = command.about {
+            try checkDecision(command, about, by: caller)
+            return handOver(command, posted, by: caller, "\(command.command) \(about.request)")
+        }
+        let ref = GrantRef(box: command.box, id: command.grant ?? "")
         guard let index = grants.firstIndex(where: { $0.ref == ref }) else { throw Refused.notFound("grant") }
+        grants[index].seq = emit(.grant, ref.box, ref.id, grants[index].state.rawValue)
+        return handOver(command, posted, by: caller, "end \(ref.id)")
+    }
+
+    private func handOver(_ command: Command, _ posted: SignedObject, by caller: String, _ what: String) -> CommandStatus {
         commands[command.id] = SentCommand(
             body: command, signed: posted, status: CommandStatus(id: command.id, state: .queued, at: now))
-        emit(.command, ref.box, command.id, "queued")
-        grants[index].seq = emit(.grant, ref.box, ref.id, grants[index].state.rawValue)
-        notice("end \(ref.id) on \(ref.box) by \(name(of: caller) ?? caller)")
-        passOn(.boxEnds(command: command.id), to: ref.box)
+        emit(.command, command.box, command.id, "queued")
+        notice("\(what) on \(command.box) by \(name(of: caller) ?? caller)")
+        passOn(.boxObeys(command: command.id), to: command.box)
         return commands[command.id]!.status
+    }
+
+    /// A command about a decision needs one that waits for its box or is held by it (contract 5.3).
+    private func checkDecision(_ command: Command, _ about: DecisionRef, by caller: String) throws {
+        if isOld { throw Refusal.unsupportedKind(command.command) }
+        let index = try find(about.request)
+        guard requests[index].body?.holdMs != nil else {
+            throw Refused.invalid("\(command.box) does not hold decisions")
+        }
+        guard requests[index].row.state == .submitted, let held = requests[index].decision,
+            held.body.map(DecisionRef.digest) == about.digest
+        else {
+            throw Refused(
+                409, .notHeld, "no such answer waits or is held",
+                request: view(requests[index], for: caller, signed: true))
+        }
+        let roster = try verifiedRoster()
+        let checked = Verifier.request(requests[index].signed, expectedID: about.request, roster: roster)
+        try Verifier.command(command, about: held, for: checked, roster: roster)
     }
 
     // MARK: Reports

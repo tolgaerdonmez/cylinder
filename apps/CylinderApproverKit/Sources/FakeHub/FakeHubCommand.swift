@@ -10,6 +10,7 @@ public enum FakeHubCommand {
           --port <n>           the port on 127.0.0.1 (7727); 0 picks a free one
           --hub <address>      the address for the pairing link, if the app reaches the hub under another one
           --tiers <list>       what a paired device may decide (word,strong)
+          --hold-ms <n>        how long the boxes hold an answer (6000), 1000 to 30000; 0 for boxes that do not
           --yes                confirm every pairing without asking
           --help               this text
 
@@ -22,7 +23,8 @@ public enum FakeHubCommand {
         Type a scene to change to it, or:
           request <name>   a new request arrives        pair       a new pairing link
           yes, no          answer a waiting device      remove     remove the paired devices
-          decisions        what the devices answered    help, quit
+          decisions        what the devices answered    commands   what else they sent
+          help, quit
           orchestrator <request id>                     the orchestrator approves it
         """
 
@@ -32,6 +34,7 @@ public enum FakeHubCommand {
         var hub: String?
         var tiers: [Tier] = [.word, .strong]
         var confirms = false
+        var holdMs: Int64 = 6000
     }
 
     struct BadArgument: Error, Equatable { let message: String }
@@ -57,6 +60,12 @@ public enum FakeHubCommand {
                 let text = try value()
                 guard let port = UInt16(text) else { throw BadArgument(message: "'\(text)' is not a port") }
                 options.port = port
+            case "--hold-ms":
+                let text = try value()
+                guard let ms = Int64(text), ms == 0 || ApprovalRequest.holdRange.contains(ms) else {
+                    throw BadArgument(message: "'\(text)' is not 0 or 1000 to 30000")
+                }
+                options.holdMs = ms
             case "--tiers":
                 let text = try value()
                 options.tiers = text.split(separator: ",").map { Tier(rawValue: String($0)) }
@@ -76,7 +85,7 @@ public enum FakeHubCommand {
                 say(usage)
                 return 0
             }
-            let hub = FakeHub(scene: options.scene, now: UnixMs(Date()))
+            let hub = FakeHub(scene: options.scene, now: UnixMs(Date()), holdMs: options.holdMs)
             let session = Session(hub: hub, options: options)
             await hub.onNotice { notice in Task { await session.show(notice) } }
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -155,6 +164,14 @@ public enum FakeHubCommand {
             } catch { say("\(error)") }
         }
 
+        private static func words(_ signed: [SignedObject], _ field: String) -> String {
+            signed.compactMap { one -> String? in
+                guard let body = one.body, let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+                else { return nil }
+                return fields[field] as? String
+            }.joined(separator: " ")
+        }
+
         /// `false` for `quit`.
         func obey(_ line: String) async -> Bool {
             let words = line.split(separator: " ").map(String.init)
@@ -171,18 +188,17 @@ public enum FakeHubCommand {
                     say("removed \(device.entry.name)")
                 }
             case "decisions":
-                let answers = await hub.receivedDecisions.compactMap { signed -> String? in
-                    guard let body = signed.body, let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
-                    else { return nil }
-                    return fields["decision"] as? String
-                }
-                say("decisions: \(answers.joined(separator: " "))")
+                say("decisions: \(Self.words(await hub.receivedDecisions, "decision"))")
+            case "commands":
+                say("commands: \(Self.words(await hub.receivedCommands, "command"))")
             case "request":
                 guard words.count == 2, let sample = SampleRequest(rawValue: words[1]) else {
                     say("requests: \(SampleRequest.allCases.map(\.rawValue).joined(separator: ", "))")
                     break
                 }
-                if let row = try? await hub.addRequest(sample.request(now: hub.now)) { say("\(row.id): \(row.title)") }
+                if let row = try? await hub.addRequest(sample.request(now: hub.now, holdMs: hub.holdMs)) {
+                    say("\(row.id): \(row.title)")
+                }
             case "orchestrator":
                 guard words.count == 2 else {
                     say("which request? orchestrator <id>")

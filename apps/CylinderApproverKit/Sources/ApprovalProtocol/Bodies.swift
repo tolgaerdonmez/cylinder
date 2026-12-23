@@ -38,6 +38,20 @@ private func readable(_ text: String, _ name: String) throws(Refusal) -> String 
     return text
 }
 
+/// A capability in plain words. Behind one with a `plugin` stands an installed plugin, which wrote them:
+/// then cylinder has to have put `Plugin <name>: ` before them (contract 1.13).
+private func words(of capability: JSONFields) throws(Refusal) -> String {
+    let text = try readable(try capability.string("text"), "text")
+    guard capability.optional("plugin") != nil else { return text }
+    let plugin = try capability.fields("plugin")
+    let name = try plugin.string("name"), version = try plugin.string("version")
+    let mark = "Plugin \(name): ".utf8
+    guard !name.isBlank, !version.isBlank, text.utf8.starts(with: mark),
+        !String(decoding: text.utf8.dropFirst(mark.count), as: UTF8.self).isBlank
+    else { throw .malformed("a capability's `text` does not say that it is its plugin's") }
+    return text
+}
+
 extension ApprovalRequest: SignedBody {
     static var domain: SigningDomain { .request }
 
@@ -110,7 +124,7 @@ extension ApprovalRequest: SignedBody {
         for one in try shown.objects("capabilities") {
             capabilities.append(
                 RequestedCapability(
-                    capability: try one.string("capability"), text: try readable(try one.string("text"), "text"),
+                    capability: try one.string("capability"), text: try words(of: one),
                     verdict: try one.code("verdict", known([.auto, .word, .strong, .deny])),
                     labels: try one.strings("labels"), access: try one.code("access", known([.read, .write, .admin])),
                     severity: try one.code("severity", severities)))
@@ -132,6 +146,7 @@ extension ApprovalRequest: SignedBody {
         expiresAt = try fields.time("expires_at")
         nonce = try fields.string("nonce")
         rosterVersion = try fields.count("roster_version")
+        holdMs = fields.optional("hold_ms") == nil ? nil : try fields.integer("hold_ms")
 
         guard explanation.what.unicodeScalars.count <= 160, explanation.why.unicodeScalars.count <= 400 else {
             throw .malformed("the explanation is too long")
@@ -145,6 +160,7 @@ extension ApprovalRequest: SignedBody {
         guard createdAt.rawValue >= 0, expiresAt > createdAt else {
             throw .malformed("`expires_at` is not after `created_at`")
         }
+        guard holdMs.map(Self.holdRange.contains) ?? true else { throw .malformed("`hold_ms` is not 1000 to 30000") }
         guard subject?.partial?.fits(capabilities.map(\.capability)) ?? true else {
             throw .malformed("`partial.required` does not fit the capabilities")
         }
@@ -274,18 +290,31 @@ extension Command: SignedBody {
 
     static func checkKind(_ fields: JSONFields) throws(Refusal) {
         let command = try fields.string("command")
-        guard command.isExactly("grant.end") else { throw .unsupportedKind(command) }
+        guard [endsGrant, takesBack, holdsLonger].contains(where: command.isExactly) else {
+            throw .unsupportedKind(command)
+        }
     }
 
     init(strict fields: JSONFields) throws(Refusal) {
         try fields.refuseUnknown(besides: [
-            "v", "id", "command", "box", "grant", "device", "issued_at", "expires_at",
+            "v", "id", "command", "box", "grant", "request", "decision", "hold_ms", "device", "issued_at",
+            "expires_at",
         ])
         self.init(
             v: 1, id: try fields.string("id"), command: try fields.string("command"), box: try fields.string("box"),
-            grant: try fields.string("grant"), device: try fields.string("device"),
-            issuedAt: try fields.time("issued_at"), expiresAt: try fields.time("expires_at"))
+            grant: try fields.optionalString("grant"), request: try fields.optionalString("request"),
+            decision: try fields.optionalString("decision"),
+            holdMs: fields.optional("hold_ms") == nil ? nil : try fields.integer("hold_ms"),
+            device: try fields.string("device"), issuedAt: try fields.time("issued_at"),
+            expiresAt: try fields.time("expires_at"))
         guard id.isID("cm_") else { throw .malformed("`id` is not a command id") }
+        let isAboutADecision = !command.isExactly(Self.endsGrant)
+        guard (grant == nil) == isAboutADecision, (request != nil) == isAboutADecision,
+            (decision != nil) == isAboutADecision, (holdMs != nil) == command.isExactly(Self.holdsLonger)
+        else { throw .malformed("a field is missing or belongs to another command") }
+        guard request?.isID("ar_") ?? true else { throw .malformed("`request` is not a request id") }
+        guard decision?.isDigest ?? true else { throw .malformed("`decision` is not a digest") }
+        guard holdMs.map(Self.holdRange.contains) ?? true else { throw .malformed("`hold_ms` is not 1000 to 120000") }
         guard issuedAt.rawValue >= 0, expiresAt > issuedAt,
             expiresAt.rawValue - issuedAt.rawValue <= Self.longestLifeMs
         else { throw .time }

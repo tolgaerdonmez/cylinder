@@ -26,6 +26,8 @@ public enum Refusal: Error, Hashable, Sendable {
     case expired
     case time
     case constraints
+    /// Only a denial can be held longer.
+    case hold
     case replayed
     /// The claim was not made with the secret of the offer.
     case mac
@@ -47,6 +49,7 @@ public enum Refusal: Error, Hashable, Sendable {
         case .expired: "expired"
         case .time: "time"
         case .constraints: "constraints"
+        case .hold: "hold"
         case .replayed: "replayed"
         case .mac: "mac"
         }
@@ -180,6 +183,21 @@ extension Verifier {
         guard !wasHandled(command.id) else { throw .replayed }
         guard now < command.expiresAt else { throw .expired }
         return command
+    }
+
+    /// Whether a command about a decision, which passed the check above, counts for `checked`, whose
+    /// decision `held` its box holds or has yet to fetch. Whether its time is over is the box's to say.
+    public static func command(
+        _ command: Command, about held: SignedObject, for checked: CheckedRequest, roster: VerifiedRoster
+    ) throws(Refusal) {
+        guard let about = command.about else { throw .malformed("the command is not about a decision") }
+        guard let request = checked.request, request.box.isExactly(command.box) else { throw .box }
+        guard about.request.isExactly(request.id) else { throw .request }
+        guard roster.roster.device(id: command.device)?.mayDecide(request.tier) ?? false else { throw .tier }
+        guard let body = held.body, about.digest.isExactly(DecisionRef.digest(ofBody: body)) else { throw .digest }
+        if command.command.isExactly(Command.holdsLonger) {
+            guard try Decision.parse(body).decision == .deny else { throw .hold }
+        }
     }
 
     /// Whether a claim was made from the offer with this id and secret (contract 5.3).
