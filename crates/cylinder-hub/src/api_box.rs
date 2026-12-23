@@ -20,7 +20,7 @@ use crate::auth::{Call, refused, take_box_nonce};
 use crate::error::{ApiError, ApiResult};
 use crate::serve::{Hub, MAX_BODY, Shared, owner_key};
 use crate::store::{Tx, set_meta, sweep};
-use crate::{api_client, feed, grants, hook};
+use crate::{api_client, feed, grants, hook, push};
 
 /// How many open requests one box may have.
 const MAX_PENDING: i64 = 50;
@@ -598,6 +598,7 @@ fn publish(
             conn.execute("UPDATE devices SET left_self = 0 WHERE id = ?1", [&d.id])?;
         }
     }
+    push::forget_gone(tx)?;
     tx.event("roster", None, &new.version.to_string(), "published")?;
     let Some(at) = local.or_else(|| new.boxes.first().map(|b| b.name.as_str())) else {
         return Ok(());

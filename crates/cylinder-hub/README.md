@@ -12,11 +12,22 @@ cy-hub serve                                   # http://127.0.0.1:7717, its own 
 cy-hub serve --socket ~/hub/hub.sock           # also on a socket only you can open
 cy-hub serve --local-box mac                   # run `cy approvals sync` when something waits for the box `mac`
 cy-hub serve --on-pending 'my-nudge'           # run a command for each new request; it reads one JSON object
+cy-hub serve --push-team <team id> --push-sandbox-key <dir>/AuthKey_<key id>.p8       # push to iPhones
 ```
 
 It listens on loopback only. Other machines reach it through Tailscale Serve.
 The first roster it gets pins the owner key; `--owner-key ed25519:…` pins it beforehand.
-Its folder holds copies of what boxes and devices handed in and is safe to delete, except that it then has to be given the roster again.
+Its folder holds copies of what boxes and devices handed in and is safe to delete, except that it then has to be given the roster again. If you keep your push key there, move it out first: Apple gives it out once.
+
+## Push
+
+The hub tells an iPhone about a request while the app is closed, through Apple's push service. It sends the request's id and a fixed sentence, never what the request is about.
+
+- **Keys:** `--push-sandbox-key` for an app with development signing, `--push-production-key` for every other. One file can be given for both if Apple made it for both. How to get one: [the guide](../../docs/guide.md#push-to-your-iphone).
+- **The file** has to be yours with mode 0600 and to keep Apple's name `AuthKey_<key id>.p8`, because the key id is read from it.
+- **A key that cannot be used does not stop the hub.** It says why in its log and runs without push. `GET /v1/info` and `cy approvals status` say whether push is on.
+- Its log never names a device token or a request.
+- After changing a key, restart the hub.
 
 ## Try it without cylinder
 
@@ -70,3 +81,17 @@ For a phone or a simulator that reaches the hub under another address, start wit
 | `device_revoked` | `remove-device "dev phone"` |
 
 `dev device call GET '/v1/summary?since=0'` sends any signed call and prints the raw answer.
+
+### Push without Apple
+
+`cy-hub dev apns` plays Apple's service: it makes a key, checks each push as Apple does and prints it. Nothing leaves your machine.
+
+```sh
+cy-hub dev apns --dir $T/apple      # leave it running; its first line has the server, the team and the key
+cy-hub serve --dev --dir $T/hub --listen 127.0.0.1:7718 \
+  --push-team <team> --push-sandbox-key <key> --push-server <server>
+cy-hub dev device --dir $T/device call PUT /v1/devices/self/push \
+  --body '{"kind":"apns","token":"cafe","topic":"dev.example.approver","environment":"sandbox"}'
+```
+
+`--push-server` takes a loopback address only.

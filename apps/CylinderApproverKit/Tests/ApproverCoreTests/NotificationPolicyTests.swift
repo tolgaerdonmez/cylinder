@@ -101,11 +101,10 @@ extension CoreTests {
 
         @Test func detailsAreRemembered() async throws {
             let rig = try await Rig.live(.quiet)
-            #expect(!rig.session.notifications.showsDetails && rig.session.notifications.canArriveLate)
+            #expect(!rig.session.notifications.showsDetails)
             rig.session.notifications.showsDetails = true
             rig.session = rig.newSession()
             #expect(rig.session.notifications.showsDetails)
-            #expect(!Rig(platform: .macos).session.notifications.canArriveLate)
         }
     }
 }

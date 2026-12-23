@@ -53,17 +53,16 @@ enum NotificationPolicy {
 @MainActor
 @Observable
 final class NotificationCenterModel: NotificationsProviding {
+    private(set) var isAllowed: Bool?
     private var memory: NotificationMemory
     @ObservationIgnored private let cache: SnapshotCache
     @ObservationIgnored private let configuration: SessionConfiguration
-    @ObservationIgnored private let push: PushRegistrar
     /// Deliveries in the order they were decided.
     @ObservationIgnored private var delivery: Task<Void, Never>?
 
-    init(_ configuration: SessionConfiguration, cache: SnapshotCache, push: PushRegistrar) {
+    init(_ configuration: SessionConfiguration, cache: SnapshotCache) {
         self.configuration = configuration
         self.cache = cache
-        self.push = push
         memory = cache.notifications()
     }
 
@@ -76,8 +75,7 @@ final class NotificationCenterModel: NotificationsProviding {
         }
     }
 
-    /// The Mac app is always connected; the phone only while it is open.
-    var canArriveLate: Bool { configuration.platform != .macos && !push.isRegistered }
+    func refreshPermission() async { isAllowed = await configuration.notifier?.isAllowed() }
 
     func update(requests: [RequestModel], notices: [DeviceNotice], badge: Int) {
         // The extension may have written since.
@@ -108,75 +106,4 @@ final class NotificationCenterModel: NotificationsProviding {
 
     /// For the background, where the process may be stopped right after.
     func delivered() async { await delivery?.value }
-}
-
-// MARK: - Push
-
-@MainActor
-@Observable
-final class PushRegistrar: PushProviding {
-    private(set) var isOffered = false
-    private(set) var isRegistered = false
-    @ObservationIgnored private let link: HubLink
-    @ObservationIgnored private var token: Data?
-    @ObservationIgnored private var registered: Data?
-
-    init(_ link: HubLink) { self.link = link }
-
-    /// Asks the hub only when this build could use push at all.
-    func check() async {
-        guard link.configuration.push != nil, link.pairing != nil,
-            let info = try? await link.call({ try await $0.info() })
-        else { return }
-        isOffered = info.features.push
-        if !isOffered {
-            isRegistered = false
-            registered = nil
-        }
-        await register()
-    }
-
-    func setToken(_ token: Data) async {
-        self.token = token
-        await register()
-    }
-
-    private func register() async {
-        guard isOffered, let push = link.configuration.push, let token, token != registered else { return }
-        let target = PushTarget(token: Hex.encode(token), topic: push.topic, environment: push.environment)
-        do {
-            try await link.call { try await $0.setPushTarget(target) }
-            registered = token
-            isRegistered = true
-        } catch {
-            if error.refusal?.code == .pushUnavailable { isOffered = false }
-        }
-    }
-
-    func clear() {
-        isOffered = false
-        isRegistered = false
-        registered = nil
-    }
-}
-
-enum PushTextImplementation {
-    @MainActor
-    static func rewrite(_ message: PushMessage, _ configuration: SessionConfiguration) async -> OwnerNotification? {
-        let id = message.requestID
-        guard message.state == nil, let link = await HubLink.opened(configuration),
-            let row = try? await link.call({ try await $0.request(id) }), row.id == id, row.state == .pending,
-            let checked = Verifier.check(row, link)
-        else { return nil }
-        let cache = SnapshotCache(directory: configuration.cacheDirectory)
-        var memory = cache.notifications()
-        guard
-            let notification = NotificationPolicy.about(
-                RequestModel(checked, row: row, link: link), details: memory.showsDetails)
-        else { return nil }
-        // The app does not post it a second time.
-        memory.posted.insert(id)
-        cache.save(memory)
-        return notification
-    }
 }

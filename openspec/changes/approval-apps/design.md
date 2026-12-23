@@ -212,12 +212,12 @@ Apple's guidance ("Adopting Liquid Glass", the Human Interface Guidelines page o
 
 Accessibility: semantic text styles on the iPhone, and on the Mac, which has no text size for all apps, three sizes in the app's settings; the iPhone's rows and action bar stack vertically at accessibility sizes; capability and risk text wraps and is never truncated; colours with a meaning have light, dark and high-contrast values in code, so that a test measures their contrast; Reduce Transparency and Increase Contrast are handled by the system components (and checked for the widget); with Reduce Motion states change at once and a card neither leans nor flies; every swipe is also a button and an action of the card; VoiceOver reads the fixed order with one element per capability; danger is also a symbol and a word.
 
-### Before push, and where push plugs in
+### Without push, and with it
 
 | Situation | What happens | How fast |
 |---|---|---|
 | App open | Event stream | At once |
-| App in the background or closed | Background app refresh fetches the summary; a local notification and the badge for a new request | When iOS chooses: often 15 minutes to hours, never if the app was force-quit |
+| App in the background or closed, without push | Background app refresh fetches the summary; a local notification and the badge for a new request | When iOS chooses: often 15 minutes to hours, never if the app was force-quit |
 | Home or Lock Screen widget | Count, nearest expiry, "as of" time | About every 15 to 60 minutes |
 | Owner at the Mac | The Mac app is live while it runs, with a notification | At once |
 | Optional | The hub's `on_pending` hook sends a content-free nudge through an app the owner already has, with the link `cylinder-approver://pending` | As that app delivers |
@@ -226,7 +226,7 @@ One thing to try, not to rely on: a background `URLSession` task that holds `GET
 
 Live Activities are left out: one must be started in the foreground, lives 8 hours, and without push it is updated only when iOS runs the app.
 
-Push later: `ApproverCore` already has the registrar. When `GET /v1/info` reports `features.push` and the build has the push entitlement, the app registers its token with `PUT /v1/devices/self/push`. A notification service extension fetches and verifies the request and only then replaces the generic text. The hub sends to APNs with the team's key. No app screen changes.
+With push (change `push-notifications`): when `GET /v1/info` reports `features.push` and the build has the push entitlement, the app registers its token with `PUT /v1/devices/self/push`. A notification service extension fetches and verifies the request and only then replaces the generic text. The hub sends to APNs with the owner's key. The settings say which of the two applies.
 
 ### Reaching the Mac over Tailscale
 
@@ -271,7 +271,7 @@ What follows from the taller window: AppKit puts an alert in the middle of its w
 
 ## Risks / Trade-offs
 
-- [The phone hears about a request late, or not at all after a force-quit] → stated in the app; the Mac app is the live notifier; the nudge hook exists; push follows when a paid team is confirmed.
+- [The phone hears about a request late, or not at all after a force-quit] → stated in the app; the Mac app is the live notifier; the nudge hook exists; with a paid team and a key on the hub, push.
 - [The Mac is asleep or off the tailnet, so the phone sees nothing] → distinct screens; the Mac app's own tailnet check; requests stay pending on the box and can still be approved there.
 - [An unlocked iPhone in someone else's hand can approve for up to five minutes after a Face ID] → accepted by the owner for his iPhone. It ends with the lock, with leaving the app for about half a minute, and with one tap; the screen says that it runs, and a yes takes a held touch.
 - [The owner ticks the lines without reading] → cannot be excluded. The step is short, different from the harmless path, and happens at most a few times a week.

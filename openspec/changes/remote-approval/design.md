@@ -28,7 +28,7 @@ Checked on `main` at `f219e4b`.
 - Request kinds other than grants (D9 lists them and why).
 - Teams and several owners (R7; nothing here blocks them: decisions are independent signed objects, and the roster can gain roles).
 - `cy audit` and `cy axi audit` (the second half of issue 15), a plugin seam for other carriers, a veto event for listeners, k-of-n approvals.
-- Sending push notifications (the contract fixes the place; the sender is a follow-up).
+- Sending push notifications (the contract fixes the place; the sender is the change `push-notifications`).
 - The apps.
 
 ## Approach
@@ -216,7 +216,7 @@ Compatibility with real separation on macOS: the design needs three things from 
 
 ### D11: Push later, sent by the hub itself
 
-The contract fixes registration, payload and links now. The sender is a follow-up of about an hour: the hub posts to APNs with the team's key (`jsonwebtoken` and `reqwest` with HTTP/2 are already dependencies), so no other server is needed. A push carries only "a request is waiting" and the request id; the app's notification extension fetches and verifies the request over the tailnet. Until then: the Mac app while it runs, the `on_pending` hook, and background refresh.
+Built by the change `push-notifications`, whose design says how. The contract fixed registration, payload and links first: the hub posts to APNs with the team's key (`jsonwebtoken` and `reqwest` with HTTP/2 are already dependencies), so no other server is needed. A push carries only "a request is waiting" and the request id; the app's notification extension fetches and verifies the request over the tailnet. Without a key: the Mac app while it runs, the `on_pending` hook, and background refresh.
 
 ## Risks / Trade-offs
 

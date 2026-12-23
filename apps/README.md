@@ -118,7 +118,8 @@ The state and the actions of both apps, without layout. An app makes one `Sessio
 - **Badge and menu bar** come from the hub's counts (`badge`, `menuBar`), never from counting rows.
 - **Notifications**: the app implements `NotificationDelivery`; the core decides what is posted and removed, each once. Requests that fail a check share one notification.
 - **Background refresh**: in the `BGAppRefreshTask`, ask for the next one after `BackgroundRefresh.earliest` and call `refreshInBackground()`. `backgroundWait()` is the call for the long-poll experiment.
-- **Push**: pass a `PushConfiguration` only in a build with the entitlement. When `push.isOffered` turns true, ask the system for a token and call `setToken`. The extension calls `PushText.rewrite`, and keeps the generic text on `nil`.
+- **Push**: pass the `PushConfiguration` that `init(info:profile:)` makes; it is `nil` in a build without push. When `push.needsToken` turns true, ask the system for a token and call `setToken` or `tokenFailed`. The token goes to the hub at every connection. `push.reach` says whether a request arrives at once, and what is missing when not: say it in the settings, and never "within seconds" for anything but `.on`.
+- **The extension** gives its push to a `PushAnswer`, which fetches and checks the request and keeps the generic text when anything fails. It also sets the badge, and takes the sound away from what the owner knows already or what is over.
 - **Set up** from the Info.plist with `AppIdentity(info: Bundle.main.infoDictionary)`: the key store's names and `cacheDirectory()`, the same for the iPhone app, its widget and its extension.
 - **Widget**: it reads what the app writes. Reload its timelines (kind `pending`) when `badge` or `pending.state` changes.
 - **Mac only**: `DeviceAdmins.live()` runs `cy device pair` and `cy device remove`. `phoneAccess` says when phones cannot reach this Mac. The Mac keeps the address it paired with first and tries the roster's after it.
@@ -212,7 +213,7 @@ Nothing in it is real: software keys in memory, a dialog that plays Touch ID, a 
 
 ## iPhone app
 
-`ApproverIOS/` puts the deck around a live session: `AppModel` holds both and tells them when the app is in front, `PhoneLock` ends a remembered Face ID with the lock, `Notifications` posts what the core decides, `BackgroundTasks` asks for the next refresh, `QRScanner` reads the pairing code.
+`ApproverIOS/` puts the deck around a live session: `AppModel` holds both and tells them when the app is in front, `AppDelegate` hears about push, `PhoneLock` ends a remembered Face ID with the lock, `Notifications` posts what the core decides, `BackgroundTasks` asks for the next refresh, `QRScanner` reads the pairing code.
 
 **In the simulator**, against the fake hub. The app takes only `https` addresses, so the script puts a TLS proxy before the hub; its certificate is made for the run and only the simulator trusts it.
 
@@ -234,7 +235,7 @@ Choose "Paste a link" in the app, compare the six words, type `yes` in the hub's
 - **Background refresh** is `<bundle id>.refresh`, asked for when the app leaves the screen and again in each refresh. On an iPhone, a debugger can start it: `_simulateLaunchForTaskWithIdentifier:`.
 - **Widget**: reloaded when a count, the nearest end or the pairing changes, and when the app leaves the screen.
 - **App icon**: `Assets.xcassets/AppIcon.appiconset`, each size as default, dark and tinted. Keep the single sizes: 1024 px is a different drawing, and its maze is unreadable on the phone.
-- **Push** is not connected in the app: it passes no `PushConfiguration` and asks for no token. That is to be added with the hub's push.
+- **Push**: `AppDelegate` gets the token and the silent push that a request is over; a tap on a push opens its card. To see what a push does, without Apple and without a hub that pushes: `apps/scripts/ios-simulator.sh push <request id>`. The extension has no keys in a simulator, so there the generic text stays.
 
 ## Fake hub
 
@@ -279,18 +280,19 @@ apps/scripts/real-hub.sh                 # builds both from this checkout
 apps/scripts/real-hub.sh --bin <folder>  # uses the ones in a folder
 ```
 
-`ApproverCore` pairs through `cy device pair --json`, approves, denies, ends a grant and is removed again. With a `cy` that knows scopes, a running job also asks for more: for one run, until it ends, and behind a hub without scopes. Everything is in a temporary folder with a made-up owner passphrase and software keys: no Touch ID, no Keychain, nothing of your own cylinder. Not part of `test.sh` or CI.
+`ApproverCore` pairs through `cy device pair --json`, approves, denies, ends a grant and is removed again. With a `cy` that knows scopes, a running job also asks for more: for one run, until it ends, and behind a hub without scopes. A hub that can push sends to a stand-in for Apple, from the request to the text on the lock screen. Everything is in a temporary folder with a made-up owner passphrase and software keys: no Touch ID, no Keychain, nothing of your own cylinder. Not part of `test.sh` or CI.
 
-## Before and after push
+## Without push, and with it
 
-| | Without push (today) | With push |
+| | Without push | With push |
 |---|---|---|
 | App open | At once, by the event stream | The same |
-| App in the background or closed | Background refresh: one notification per new request, when iOS allows it, often after 15 minutes to hours. Never after a force-quit | At once |
+| App in the background or closed | Background refresh: one notification per new request, when iOS allows it, often after 15 minutes to hours. Never after a force-quit | Within seconds, also after a force-quit. The text names the box and whether the request is strong; "A request is waiting" when the hub cannot be reached |
+| A request is over | Its notification goes at the next refresh | Within seconds, when iOS lets the app do it; not after a force-quit |
 | Widget | Count, nearest end and "as of" time; it asks the hub itself about every 30 minutes | The same |
 | Mac app | At once while it runs | The same |
 
-To switch push on later: set `APPROVER_PUSH = YES` in the local signing file (needs a paid team), run `gen.sh`, and have a hub that reports `features.push`, and connect the app ("iPhone app"). The build then contains `ApproverNotificationService`, which fetches and checks a request before it changes the push's text. Until the hub offers push, the app makes no push call and asks for nothing.
+To switch it on: [docs/signing.md](docs/signing.md#push). The build then contains `ApproverNotificationService`, which fetches and checks a request before it changes the push's text. Until the hub offers push, the app makes no push call and asks for no token. The app's settings say which of the two applies.
 
 The widget and the extension read their keys through the shared keychain group. A debug or unsigned build has none, so there the widget only shows the app's last file, or "Not paired".
 

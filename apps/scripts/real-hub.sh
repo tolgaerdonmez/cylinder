@@ -3,7 +3,8 @@
 # approves, denies, ends a grant and removes the device. When this cy knows scopes, a running job also
 # asks for more, for one run and until it ends, and once behind a hub without scopes. Not part of
 # test.sh or CI, because it needs the two programs. An orchestrator decides too, and a request is
-# approved in part, when this cy lets them.
+# approved in part, when this cy lets them. A hub that can push does, to a stand-in for Apple on this
+# Mac (`cy-hub dev apns`) with a key made for the run: nothing goes to Apple.
 #
 #   apps/scripts/real-hub.sh                 build them from this checkout (cargo build)
 #   apps/scripts/real-hub.sh --bin <folder>  use the `cy` and `cy-hub` in this folder
@@ -19,7 +20,7 @@ BIN=
 case ${1:-} in
   '') ;;
   --bin) BIN=$(cd "${2:?--bin needs a folder}" && pwd) ;;
-  -h | --help) sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  -h | --help) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 0 ;;
   *) die "unknown option '$1': --bin <folder>" ;;
 esac
 if [ -z "$BIN" ]; then
@@ -33,7 +34,9 @@ fi
 T=$(cd "$(mktemp -d /tmp/cy-real.XXXXXX)" && pwd -P)
 HUB=
 GITHUB=
+APPLE=
 cleanup() {
+  [ -z "$APPLE" ] || kill "$APPLE" 2>/dev/null || true
   [ -z "$GITHUB" ] || kill "$GITHUB" 2>/dev/null || true
   [ -z "$HUB" ] || kill "$HUB" 2>/dev/null || true
   [ -z "$HUB" ] || wait "$HUB" 2>/dev/null || true
@@ -157,9 +160,25 @@ cat >"$T/user.json" <<JSON
 JSON
 "$T/cy" github import --box mac --metadata "$T/app.json" --key "$T/app.pem" --user-token "$T/user.json" >/dev/null
 
+# Its first line says how to reach it, each further one is a push it took.
+push=()
+if "$BIN/cy-hub" serve --help | grep -q -- --push-team; then
+  "$BIN/cy-hub" dev apns --dir "$T/apple" >"$T/pushes" 2>/dev/null &
+  APPLE=$!
+  for _ in $(seq 100); do
+    [ -s "$T/pushes" ] && break
+    sleep 0.1
+  done
+  [ -s "$T/pushes" ] || die "the stand-in for Apple did not start"
+  about() { head -1 "$T/pushes" | plutil -extract "$1" raw -o - -; }
+  push=(--push-team "$(about team)" --push-sandbox-key "$(about key)" --push-server "$(about server)")
+else
+  say "this hub cannot push: that part is left out"
+fi
+
 say "starting the hub in $T"
 env -i HOME="$T/home" PATH=/usr/bin:/bin "$BIN/cy-hub" serve --listen 127.0.0.1:0 --socket "$T/hub.sock" \
-  --dir "$T/hub" --local-box mac --cy "$T/cy" >"$T/hub.log" 2>&1 &
+  --dir "$T/hub" --local-box mac --cy "$T/cy" ${push[@]+"${push[@]}"} >"$T/hub.log" 2>&1 &
 HUB=$!
 for _ in $(seq 100); do
   [ -S "$T/hub.sock" ] && break
@@ -179,7 +198,7 @@ ORCHESTRATOR=0
 if "$T/cy" approve --help | grep -q -- --reason; then ORCHESTRATOR=1; else say "with this cy only the owner decides: that part is left out"; fi
 
 say "ApproverCore against the real hub"
-APPROVER_REAL_HUB="$T" APPROVER_REAL_SCOPES="$SCOPES" APPROVER_REAL_PARTIAL="$PARTIAL" APPROVER_REAL_ORCHESTRATOR="$ORCHESTRATOR" \
+APPROVER_REAL_HUB="$T" APPROVER_REAL_PUSH="${#push[@]}" APPROVER_REAL_SCOPES="$SCOPES" APPROVER_REAL_PARTIAL="$PARTIAL" APPROVER_REAL_ORCHESTRATOR="$ORCHESTRATOR" \
   swift test --package-path "$PACKAGE" --filter RealHubTests || {
   cat "$T/hub.log" >&2
   die "the run failed"

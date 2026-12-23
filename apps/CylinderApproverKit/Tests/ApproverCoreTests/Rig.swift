@@ -149,17 +149,28 @@ extension TransportResponse {
 
 /// Keeps what the app would show in the notification centre.
 final class Notifier: NotificationDelivery {
-    private let state = Mutex<(shown: [String: OwnerNotification], posts: [OwnerNotification], badge: Int)>(
-        ([:], [], 0))
+    private struct State {
+        var shown: [String: OwnerNotification] = [:]
+        var posts: [OwnerNotification] = []
+        var removed: Set<String> = []
+        var badge = 0
+        var isAllowed: Bool?
+    }
+    private let state = Mutex(State())
     var shown: [String: OwnerNotification] { state.withLock { $0.shown } }
     var posts: [OwnerNotification] { state.withLock { $0.posts } }
+    var removed: Set<String> { state.withLock { $0.removed } }
     var badge: Int { state.withLock { $0.badge } }
+    func allows(_ isAllowed: Bool) { state.withLock { $0.isAllowed = isAllowed } }
+
+    func isAllowed() async -> Bool? { state.withLock { $0.isAllowed } }
 
     func deliver(_ changes: NotificationChanges) async {
         state.withLock { state in
             for id in changes.remove { state.shown[id] = nil }
             for post in changes.post { state.shown[post.id] = post }
             state.posts += changes.post
+            state.removed.formUnion(changes.remove)
             state.badge = changes.badge
         }
     }

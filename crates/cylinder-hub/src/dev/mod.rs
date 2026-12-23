@@ -1,6 +1,7 @@
-//! Development tools: a box and a device with software keys, to try and test the hub and the
-//! apps without cylinder. Their folders hold private keys in clear: use throwaway folders.
+//! Development tools: a box and a device with software keys and a stand-in for Apple's push
+//! service, to try and test the hub and the apps without cylinder. Their folders hold private keys in clear: use throwaway folders.
 
+pub mod apns;
 pub mod box_;
 pub mod device;
 mod scenarios;

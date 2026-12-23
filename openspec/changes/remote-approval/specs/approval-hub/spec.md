@@ -132,10 +132,10 @@ When `on_pending` is configured, the hub SHALL run that command once per new pen
 - **THEN** the hook runs once and its input holds the request id and no requester text
 
 ### Requirement: The push target is reserved
-The hub SHALL expose the push registration calls of the app contract and SHALL answer them with `501 push_unavailable` and report `push: false` in its info until a push sender is built.
+The hub SHALL expose the push registration calls of the app contract and SHALL answer them with `501 push_unavailable` and report `push: false` in its info while it has no push key. With one, the change `push-notifications` applies.
 
 #### Scenario: Registering a push target
-- **WHEN** a device registers a push target
+- **WHEN** a device registers a push target at a hub without a push key
 - **THEN** the hub answers `501` with code `push_unavailable`
 
 ### Requirement: A development mode stands in for boxes and devices

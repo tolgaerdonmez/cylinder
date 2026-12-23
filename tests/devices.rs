@@ -21,6 +21,8 @@ use cylinder::grant::{self, DecidedBy, State};
 use cylinder_approval::pairing::{Claim, Offer, RejectReason, Secret};
 use cylinder_approval::soft::ed25519_from_seed;
 use cylinder_approval::{Platform, Presence, Roster, Signer as _, Tier, b64_encode};
+use cylinder_hub::dev::apns::StandIn;
+use cylinder_hub::serve::{Options, start};
 use serde_json::{Value, json};
 
 fn roster(w: &World) -> Roster {
@@ -194,6 +196,32 @@ async fn status_says_advisory_without_separation() {
     }
     assert_eq!(on.json["enforced"], false);
     assert_eq!(on.json["reachable_by_others"], false);
+}
+
+#[tokio::test]
+async fn status_says_whether_the_hub_pushes() {
+    let dir = tempfile::tempdir().unwrap();
+    let apple = StandIn::start(&dir.path().join("apple"), false)
+        .await
+        .unwrap();
+    for (push, line) in [
+        (None, "answers, push is off"),
+        (Some(apple.config()), "answers, push is on"),
+    ] {
+        let is_on = push.is_some();
+        let mut options = Options::new(&dir.path().join(format!("hub {is_on}")));
+        options.push = push;
+        let hub = start(options).await.unwrap();
+        let w = World::plain();
+        let options = InitOptions {
+            hub_urls: vec![hub.url()],
+            local_url: None,
+        };
+        owner::init(&w.app, &w.owner, &options).unwrap();
+        let status = approvals_cli::status(&w.app).await.unwrap();
+        assert!(status.text.contains(line), "{}", status.text);
+        assert_eq!(status.json["hub"][0]["push"], is_on);
+    }
 }
 
 // Pairing

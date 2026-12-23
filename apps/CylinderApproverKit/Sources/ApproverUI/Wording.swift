@@ -16,6 +16,25 @@ struct Message: Hashable {
 }
 
 enum Wording {
+    // MARK: Notifications
+
+    /// Whether a request reaches a closed app at once or late, and why late. `nil`: nothing to say yet.
+    static func reach(_ reach: PushReach) -> String? {
+        switch reach {
+        case .notNeeded, .unknown: return nil
+        case .on:
+            return "A new request reaches this iPhone within seconds, also when the app is closed. It comes through Apple, which learns that a request waits, not what it is about."
+        case .off(let gap):
+            let why =
+                switch gap {
+                case .build: "this app was built without push"
+                case .hub: "your hub cannot push to it"
+                case .system: "iOS gave the app no address for push"
+                }
+            return "A new request can reach this iPhone late, or not at all after you force this app to quit: \(why)."
+        }
+    }
+
     // MARK: Times
 
     /// English like the rest of the app, with the hours as the owner's region writes them.

@@ -22,6 +22,17 @@ import Testing
         #expect(Wording.span(.seconds(300)) == "5 minutes" && Wording.span(.seconds(24 * 3600)) == "24 hours")
     }
 
+    /// "Within seconds" only while the hub has the token; else what is missing.
+    @Test func whetherARequestArrivesAtOnce() throws {
+        let on = try #require(Wording.reach(.on))
+        #expect(on.contains("within seconds") && on.contains("not what it is about"))
+        let gaps: [PushGap] = [.build, .hub, .system]
+        let late = gaps.compactMap { Wording.reach(.off($0)) }
+        #expect(late.count == 3 && Set(late).count == 3)
+        #expect(late.allSatisfy { $0.contains("late") && !$0.contains("within seconds") })
+        #expect(Wording.reach(.unknown) == nil && Wording.reach(.notNeeded) == nil)
+    }
+
     @Test func theLifetime() {
         func grant(idle: Int64, most: Int64) -> GrantSubject {
             GrantSubject(
