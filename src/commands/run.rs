@@ -113,6 +113,10 @@ async fn start_local(
     // Before anything changes the grant: a secret that cannot be delivered starts nothing.
     let mut delivered = deliver(app, &journal, &grant).await?;
     let env = child_env(app, &grant)?;
+    // The same for the files of plugins, so that none hands out what this box cannot deliver.
+    if delivered.dir.is_none() && grant.offered().iter().any(|o| !o.files.is_empty()) {
+        delivered.dir = Some(delivery::Dir::create(&app.workspace_dir(&grant.id))?);
+    }
     let access = match kinds::for_run(app, &journal, &grant).await? {
         Some((access, given)) => {
             delivered.given = given.variables;
@@ -122,11 +126,8 @@ async fn start_local(
     };
     let ready = (|| {
         for (name, value) in access.iter().flat_map(|(_, files)| files) {
-            let workspace = app.workspace_dir(&grant.id);
-            let dir = match &delivered.dir {
-                Some(dir) => dir,
-                None => delivered.dir.insert(delivery::Dir::create(&workspace)?),
-            };
+            let dir = delivered.dir.as_ref();
+            let dir = dir.ok_or_else(|| CyError::internal("no directory for a plugin's file"))?;
             dir.write_plain(name, value.expose().as_bytes())?;
         }
         // Starting a worker is a privileged call: it slides the grant.

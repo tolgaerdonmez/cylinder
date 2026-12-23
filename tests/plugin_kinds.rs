@@ -753,21 +753,42 @@ fn command_lines() -> String {
             .map(|line| String::from_utf8_lossy(&line).into_owned())
             .collect();
     }
-    let ps = std::process::Command::new("ps")
+    // By its path: it is not on `PATH` in the build on macOS.
+    let ps = std::process::Command::new("/bin/ps")
         .args(["-Ao", "args="])
         .output()
         .unwrap();
     String::from_utf8_lossy(&ps.stdout).into_owned()
 }
 
-#[test]
-fn run_leaves_the_credential_nowhere() {
-    let env = Env::new();
+/// The manifest of `tailscale` 1.0.0, whose access also hands a file to a run.
+fn with_a_file() -> String {
     let access = ACCESS.replace(
         "[\"TS_AUTHKEY\"]",
         "[\"TS_AUTHKEY\"]\nfiles = [\"state.json\"]",
     );
-    let text = manifest("tailscale", "1.0.0", "", &access);
+    manifest("tailscale", "1.0.0", "", &access)
+}
+
+/// Moves the workspaces to memory where there is `/dev/shm`: on Linux a run gets secret files only
+/// there. They stay as long as what this returns.
+fn in_memory(env: &mut Env) -> Option<tempfile::TempDir> {
+    let shm = Path::new("/dev/shm");
+    let dir = shm.is_dir().then(|| tempfile::tempdir_in(shm).unwrap())?;
+    let file = env.config.join("cylinder.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let moved = text.replace(env.ws.to_str().unwrap(), dir.path().to_str().unwrap());
+    assert_ne!(moved, text);
+    std::fs::write(file, moved).unwrap();
+    env.ws = dir.path().to_path_buf();
+    Some(dir)
+}
+
+#[test]
+fn run_leaves_the_credential_nowhere() {
+    let mut env = Env::new();
+    let memory = in_memory(&mut env);
+    let text = with_a_file();
     let both = "printf '{\"variables\":{\"TS_AUTHKEY\":\"not-a-key-auth-%s\"},\"files\":\
                 {\"state.json\":\"not-a-key-auth-%s\"},\"handle\":{\"key_id\":\"k1\"}}' PLANTED PLANTED";
     // Of this run only: another process of the machine may name the value the other tests use.
@@ -790,7 +811,14 @@ fn run_leaves_the_credential_nowhere() {
     let secrets = env.ws.join(&id).join("secrets");
     let state_file = secrets.join("state.json");
     let root = std::fs::canonicalize(env.dir.path()).unwrap();
-    assert_eq!(holding(&root, &key), std::slice::from_ref(&state_file));
+    let found = || {
+        let mut found = holding(&root, &key);
+        if memory.is_some() {
+            found.extend(holding(&env.ws, &key));
+        }
+        found
+    };
+    assert_eq!(found(), std::slice::from_ref(&state_file));
     let args = command_lines();
     assert!(
         args.contains("CYLINDER_SECRETS_DIR"),
@@ -801,8 +829,30 @@ fn run_leaves_the_credential_nowhere() {
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     child.wait().unwrap();
     assert!(!secrets.exists());
-    assert_eq!(holding(&root, &key), Vec::<PathBuf>::new());
+    assert_eq!(found(), Vec::<PathBuf>::new());
     assert_eq!(revoked(&env).len(), 1);
+}
+
+/// Where a file cannot be delivered, the plugin makes nothing that would have to be taken back.
+#[test]
+fn run_asks_for_nothing_it_cannot_deliver() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut env = Env::new();
+    let _memory = in_memory(&mut env);
+    let src = env.dir.path().join("src");
+    install(&env, &plugin(&src, "tailscale", &with_a_file(), HANDS_OUT));
+    configure(&env, PROFILE);
+    rules(&env, &rule("tailscale:*#join", "auto"));
+    let id = active(&env);
+    let workspace = env.ws.join(&id);
+    let mode = |mode| {
+        std::fs::set_permissions(&workspace, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o500);
+    let (code, said) = run(&env, &id, "true");
+    mode(0o700);
+    assert_eq!(code, Some(1), "{said}");
+    assert_eq!(issued(&env), Vec::<Value>::new(), "{said}");
 }
 
 #[test]
