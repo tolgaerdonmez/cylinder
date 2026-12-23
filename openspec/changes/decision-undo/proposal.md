@@ -13,7 +13,7 @@ The owner asked (2026-12-23) that every answer, yes or no, goes to cylinder at o
 - **A note after a denial still works:** `decision.hold` keeps a held denial for up to two minutes while the note is written, and the same device may send the denial again with the note.
 - **The signed request says that its box holds decisions** (`hold_ms`), and the hub says that it passes take-backs on (`features.undo`). An app offers Undo only when both are there.
 - **The agent waits six seconds after every approval from a device** and sees the grant as waiting until then.
-- **Decisions made at the box count at once, as today:** `cy approve` and `cy deny` by the owner, and an orchestrator's decision with a reason. Automatic grants have no request and do not change. (The owner's terminal is asked on the card `cylinder-undo-terminal`; this is the recommended answer.)
+- **Decisions made at the box count at once, as today:** `cy approve` and `cy deny` by the owner, and an orchestrator's decision with a reason. Automatic grants have no request and do not change. The owner confirmed this for his terminal (card `cylinder-undo-terminal`, 2026-12-23).
 - **Both apps:** every answer is signed and sent at once. Undo with the ring, six seconds, now after a yes too; `End it` follows it. "Taken back" is said only after the box confirmed it.
 - **Contract 1.14**, additions only, with vectors. The proposed text is `contract.md` in this change; the contract files change when the code does.
 - **`[grants] hold`** sets the time (default `6s`, `0` turns holding off, at most `30s`).

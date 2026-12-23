@@ -2,7 +2,7 @@
 
 Each numbered group is one piece of implementation-plan.md. Times are agent time. Group 1 comes first. Groups 2, 3 and tasks 5.1 to 5.4 can then run in parallel (they share only `crates/cylinder-approval`). Group 4 needs 2 and 3; tasks 5.5 and 5.6 need 3; group 6 needs 4 and 5. Groups 1 to 4 are one pull request; group 5 is one of its own on top of the branch `apps-mac-calm`.
 
-The card `cylinder-undo-terminal` asks whether `cy approve` and `cy deny` at the owner's terminal are held too. These tasks are written for "no". If the answer is "yes", update design.md (point 3) and the requirement "Decisions made at the box count at once" before group 2 starts.
+The owner's choices are answered (design.md, Open Questions): nothing here waits for him before group 6.
 
 ## 1. Contract and objects (45 min)
 
@@ -46,7 +46,7 @@ The card `cylinder-undo-terminal` asks whether `cy approve` and `cy deny` at the
 - [ ] 5.3 `FakeHub`: hold decisions, take them back, answer too late on request; verify `FakeHubTests` pass
 - [ ] 5.4 `ApproverCore` and `ApproverUI`: send every answer at once, remove the sending on leave, the stages `undo`, `takingBack` and `sent`, Undo after a yes followed by `End it`, the texts of design.md point 7, "Say why" with `decision.hold` and the second denial, thirty seconds with VoiceOver on the Mac, no Undo without `hold_ms` or `features.undo`; verify the tests of `DeckTests`, `PanelTests`, `DecisionFlowTests` and `WordingTests` named in implementation-plan.md pass
 - [ ] 5.5 Run the apps' tests against the real hub with a box that holds for one second; verify `anApprovalCountsWithoutTheApp` and the existing `RealHubTests` pass
-- [ ] 5.6 Take the pictures of both bars (after a yes, taking back, too late) with `DeckRenderTests` and `PanelRenderTests` and put the small choices that are the owner's (the three "too late" and "taking back" texts) on one review card, with what was built selected; verify the card is answered and the pictures match
+- [ ] 5.6 Take the pictures of both bars (after a yes, taking back, too late, the note that came too late) with `DeckRenderTests` and `PanelRenderTests`, with the texts the owner confirmed (design.md, point 7); verify the pictures show exactly those texts and nothing is cut off at the largest text size
 
 ## 6. With the owner
 
