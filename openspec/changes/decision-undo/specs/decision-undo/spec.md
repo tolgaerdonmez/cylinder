@@ -114,7 +114,7 @@ The command `decision.undo` SHALL name the request and the digest of the decisio
 - **THEN** it is not held and never applied, the request keeps waiting, and the box reports again that it was taken back
 
 #### Scenario: A box that was away
-- **WHEN** a decision and its `decision.undo` lie at the hub for an hour and the box then syncs
+- **WHEN** a decision and its `decision.undo` lie at the hub for fifty minutes and the box then syncs, before the request runs out
 - **THEN** the command is still valid and the request waits again
 
 #### Scenario: A key that is no device's

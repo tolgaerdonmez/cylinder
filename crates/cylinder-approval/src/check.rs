@@ -279,7 +279,7 @@ pub fn check_command(
 
 /// Decides whether an accepted command about a decision counts for `request`, whose decision
 /// `held` is held by its box or waits for it (contract 4.3). Whether the hold has ended is the
-/// box's to say.
+/// box's to say. Without `held` only who sent it for which request is checked.
 ///
 /// # Errors
 /// The first [`Refusal`] in this order: a command that is not about a decision, box, request,
@@ -288,7 +288,7 @@ pub fn check_decision_command(
     accepted: &AcceptedCommand,
     roster: &Roster,
     request: &Request,
-    held: &Verified<Decision>,
+    held: Option<&Verified<Decision>>,
 ) -> Result<(), Refusal> {
     let command = &accepted.command;
     let Some((about, digest)) = command.about_decision() else {
@@ -306,6 +306,9 @@ pub fn check_decision_command(
     {
         return Err(Refusal::Tier);
     }
+    let Some(held) = held else {
+        return Ok(());
+    };
     if digest != held.digest() {
         return Err(Refusal::Digest);
     }
@@ -779,7 +782,7 @@ mod tests {
             now: T,
         };
         let accepted = check_command(Signed::seal(&body, key)?.signed(), &context, |_| false)?;
-        check_decision_command(&accepted, &w.roster, &w.request, held)
+        check_decision_command(&accepted, &w.roster, &w.request, Some(held))
     }
 
     fn held(w: &World, verb: Verb) -> Verified<Decision> {

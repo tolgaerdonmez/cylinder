@@ -14,8 +14,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{
-    Choice, DecidedBy, Scope, State, audit_decision, clean_note, decide_pending, get, not_pending,
-    object, partial, reason_missing, result, scope, summary,
+    Choice, DecidedBy, Hold, Scope, State, audit_decision, clean_note, decide_pending, get,
+    not_held, not_pending, object, partial, reason_missing, result, scope, summary,
 };
 use crate::app::App;
 use crate::kernel::{Approval, FactorRecord, Kernel, Requester, Verdict};
@@ -261,6 +261,7 @@ pub fn deny_here(app: &App, id: &str, note: Option<&str>) -> CyResult<Report> {
     super::sweep(app)?;
     let note = clean_note(note)?;
     let g = get(&*app.journal()?, id)?;
+    not_held(app, id)?;
     let Some(SignHere::Yes(key, request)) = signed_here(app, &g, "deny", &Choice::default())?
     else {
         return super::deny(app, id, DecidedBy::Orchestrator, note.as_deref());
@@ -360,6 +361,7 @@ pub fn approve_here(app: &App, id: &str, choice: Choice) -> CyResult<Report> {
     if g.state != State::Pending {
         return Err(not_pending(&g));
     }
+    not_held(app, id)?;
     let only = partial::picked(&g, only.as_deref())?;
     if g.request.parent.is_some() && scope.is_none() {
         scope = Some(ask_scope(&g, only.as_deref())?);
@@ -451,6 +453,7 @@ pub fn approve_with(app: &App, id: &str, evidence: &Evidence, choice: Choice) ->
                 scope,
                 only,
                 note: None,
+                held: None,
                 audit: Value::Null,
             },
         ),
@@ -469,6 +472,7 @@ pub fn approve_with(app: &App, id: &str, evidence: &Evidence, choice: Choice) ->
                 scope,
                 only,
                 note: None,
+                held: None,
                 audit: Value::Null,
             },
         ),
@@ -492,6 +496,8 @@ pub struct Applied {
     pub only: Option<Vec<String>>,
     /// The owner's note to the requester, one line of at most 200 characters.
     pub note: Option<String>,
+    /// The hold that ended, for a device's decision this box held.
+    pub held: Option<Hold>,
     /// More fields for the audit record (an object), such as the signed decision.
     pub audit: Value,
 }
@@ -519,13 +525,14 @@ fn commit(app: &App, id: &str, reason: Option<&str>, applied: Applied) -> CyResu
         scope,
         only,
         note,
+        held,
         audit,
     } = applied;
     let factor = reason.is_none().then_some(factor);
     let note = clean_note(reason.or(note.as_deref()))?;
     let approved_ttl = app.config.approved_ttl()?;
     let once_ttl = app.config.once_ttl()?;
-    let grant = decide_pending(app, id, |tx, grant, now| {
+    let grant = decide_pending(app, id, held.as_ref(), |tx, grant, now| {
         let approval = Approval {
             factor: factor.clone().map(|factor| FactorRecord {
                 factor,

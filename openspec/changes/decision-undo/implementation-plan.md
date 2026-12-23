@@ -152,7 +152,7 @@ Unit and vector tests in `crates/cylinder-approval`; box tests with the fake clo
 | | An approval taken back; A denial taken back | `tests/approvals.rs`: `an_approval_taken_back_waits_again`, `a_denial_taken_back_waits_again` |
 | | Signed without presence; Another device takes it back; A device that may not decide this tier; A key that is no device's | `crates/cylinder-approval/src/check.rs` unit tests `an_undo_*`; `tests/approvals.rs`: `any_device_that_may_decide_takes_back`, `a_word_device_cannot_take_back_strong`, `a_strangers_undo_is_refused_once` |
 | | Too late; It names another decision; The same command twice | `tests/approvals.rs`: `an_undo_after_the_end_is_expired`, `an_undo_names_its_decision`, `an_undo_applies_once` |
-| | The decision is handed over again; A box that was away | `tests/approvals.rs`: `a_decision_taken_back_never_counts_again`, `an_undo_an_hour_later_still_counts` |
+| | The decision is handed over again; A box that was away | `tests/approvals.rs`: `a_decision_taken_back_never_counts_again`, `an_undo_of_a_box_that_was_away_still_counts` |
 | | Taken back after the request ran out | `tests/approvals.rs`: `taken_back_after_the_deadline_expires` |
 | | Approved two seconds before the end; An answer after the end | `tests/approvals.rs`: `a_held_request_does_not_run_out`, and the existing `an_expired_request_is_not_decided` |
 | | Only this run | `tests/approvals.rs`: `once_counts_from_the_end_of_the_hold` |

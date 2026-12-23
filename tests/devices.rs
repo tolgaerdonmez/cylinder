@@ -352,6 +352,7 @@ async fn a_device_is_paired() {
     w.hub
         .deliver(&request.id, &new.approve(&request, w.clock.now_ms()));
     w.sync().await;
+    w.settle().await;
     assert_eq!(w.grant(&g).state, State::Approved);
 }
 

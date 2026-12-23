@@ -8,7 +8,7 @@ use cylinder_approval::b64_encode;
 use super::client::Client;
 use super::request::{Op, WaitOn};
 use crate::approval::carrier::{Carrier, Http, HubError, TOTAL, WAIT_EXTRA};
-use crate::approval::sync::sync_call;
+use crate::approval::sync::{Heard, stay, sync_call};
 use crate::approval::{SyncOut, SyncReport};
 use crate::grant::wait::Syncer;
 use crate::output::{CyError, CyResult, errln};
@@ -35,7 +35,9 @@ impl<'a> Carry<'a> {
         Ok(Self { client, job })
     }
 
-    /// One sync, and a second one when the hub should hear what became of what it handed over.
+    /// One sync, and a second one when the hub should hear what became of what it handed over. When
+    /// it took an answer that can still be taken back, it stays until that counts
+    /// ([`crate::approval::sync::stay`]).
     /// `None` when there was nothing to call for: approvals are off here, or the hub was away
     /// just now, nothing waits and `retry` is not set.
     ///
@@ -48,19 +50,28 @@ impl<'a> Carry<'a> {
         retry: bool,
     ) -> CyResult<Option<SyncReport>> {
         let started = Instant::now();
-        let Some(mut report) = self.once(wait, retry, TOTAL).await? else {
+        let Some(Heard { mut report, news }) = self.once(wait, retry, TOTAL).await? else {
             return Ok(None);
         };
-        if report.reached && report.has_news() {
+        if news {
             let left = if wait.is_some() {
                 TOTAL
             } else {
                 TOTAL.saturating_sub(started.elapsed())
             };
             if let Some(second) = self.once(None, false, left).await? {
-                report.merge(second);
+                report.merge(second.report);
             }
         }
+        stay(&mut report, |wait| {
+            Box::pin(async move {
+                let wait = wait
+                    .as_ref()
+                    .map(|(request, seconds)| (request.as_str(), *seconds));
+                self.once(wait, false, TOTAL).await
+            })
+        })
+        .await?;
         Ok(Some(report))
     }
 
@@ -69,7 +80,7 @@ impl<'a> Carry<'a> {
         wait: Option<(&str, u32)>,
         retry: bool,
         left: Duration,
-    ) -> CyResult<Option<SyncReport>> {
+    ) -> CyResult<Option<Heard>> {
         let (parent, lease) = self.job.clone().unzip();
         let answer = self.client.report(&Op::SyncOut {
             parent: parent.clone(),
@@ -101,21 +112,18 @@ impl<'a> Carry<'a> {
             sent: out.signed,
             answer: called.as_ref().ok().map(|a| b64_encode(a)),
         });
-        let failed = |away: bool, why: String| {
-            Some(SyncReport {
-                away,
-                hub_error: Some(why),
-                ..SyncReport::default()
-            })
+        let failed = |away: bool, why: String| SyncReport {
+            away,
+            hub_error: Some(why),
+            ..SyncReport::default()
         };
-        match (called, taken) {
-            (Err(e), Ok(_)) => Ok(failed(matches!(e, HubError::Away(_)), e.to_string())),
-            (Ok(_), Err(e)) if e.code == "approval.hub_answer" => Ok(failed(false, e.message)),
-            (Ok(_), Ok(report)) => serde_json::from_value(report.json)
-                .map(Some)
-                .map_err(malformed),
-            (_, Err(e)) => Err(e),
-        }
+        let brought = match (called, taken) {
+            (Err(e), Ok(_)) => failed(matches!(e, HubError::Away(_)), e.to_string()),
+            (Ok(_), Err(e)) if e.code == "approval.hub_answer" => failed(false, e.message),
+            (Ok(_), Ok(report)) => serde_json::from_value(report.json).map_err(malformed)?,
+            (_, Err(e)) => return Err(e),
+        };
+        Ok(Some(Heard::new(out.settled, brought)))
     }
 
     /// The sync after another command; it never fails that command.

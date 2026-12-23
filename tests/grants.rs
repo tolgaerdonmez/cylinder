@@ -498,6 +498,7 @@ fn later(env: &Env, ms: i64) -> cylinder::app::App {
 
 fn device(max_ttl_ms: Option<i64>) -> grant::approve::Applied {
     grant::approve::Applied {
+        held: None,
         factor: "approver-device".into(),
         decided_by: DecidedBy::Device,
         device: Some("dv_1".into()),

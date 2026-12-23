@@ -4,7 +4,7 @@
 mod approval_support;
 mod support;
 
-use approval_support::{Phone, World, strong, word};
+use approval_support::{HOLD, Phone, T, World, strong, word};
 use cylinder::approval::{self, Scope as View, sync_in, sync_out};
 use cylinder::clock::{HOUR, MINUTE};
 use cylinder::grant::{self, Choice, DecidedBy, NewGrant, Scope, State, approve};
@@ -133,7 +133,7 @@ async fn hostile_text_never_keeps_a_grant_from_its_request() {
     prompt.capabilities[0].text = "\n".to_owned();
     prompt.risk[0].text = "a\nb".to_owned();
     let me = approval::store::Me::load(&w.app).unwrap().unwrap();
-    let built = approval::request::build(&me, &grant, &prompt, None, HOUR).unwrap();
+    let built = approval::request::build(&me, &grant, &prompt, None, HOUR, 6000).unwrap();
     assert_eq!(built.requester.job.as_deref(), Some("job  risk: none"));
     assert_eq!(built.requester.harness.as_deref(), Some("a b"));
     assert_eq!(built.prompt.explanation.what, "x  y");
@@ -142,7 +142,7 @@ async fn hostile_text_never_keeps_a_grant_from_its_request() {
     assert_eq!(built.title, "p");
     // A capability is not cleaned: what cannot be signed as it is, is refused.
     prompt.capabilities[0].capability = "k8s:web\u{202e}#deploy".to_owned();
-    let e = approval::request::build(&me, &grant, &prompt, None, HOUR).unwrap_err();
+    let e = approval::request::build(&me, &grant, &prompt, None, HOUR, 6000).unwrap_err();
     assert_eq!(e.code, "grant.bad_capability");
 }
 
@@ -182,7 +182,8 @@ async fn a_device_approves_a_strong_request() {
     let (g, request) = w.strong().await;
     let decision = w.phone.approve(&request, w.clock_now());
     w.hub.deliver(&request.id, &decision);
-    let report = w.sync().await;
+    w.sync().await;
+    let report = w.settle().await;
     assert_eq!(report.approved, std::slice::from_ref(&g));
     let grant = w.grant(&g);
     assert_eq!(grant.state, State::Approved);
@@ -217,6 +218,7 @@ async fn a_device_approves_a_word_request() {
     w.hub
         .deliver(&request.id, &w.phone.approve(&request, w.clock_now()));
     w.sync().await;
+    w.settle().await;
     let grant = w.grant(&g);
     assert_eq!(grant.state, State::Approved);
     assert_eq!(grant.quote, None);
@@ -292,6 +294,7 @@ async fn a_refused_decision_is_audited_and_stays_pending() {
     // After all that the right one still counts.
     w.hub.deliver(&request.id, &w.phone.approve(&request, now));
     w.sync().await;
+    w.settle().await;
     assert_eq!(w.grant(&g).state, State::Approved);
 }
 
@@ -330,6 +333,7 @@ async fn a_request_is_decided_once() {
     let now = w.clock_now();
     w.hub.deliver(&request.id, &w.phone.approve(&request, now));
     w.sync().await;
+    w.settle().await;
     w.hub
         .deliver(&request.id, &w.phone.deny(&request, now, "changed my mind"));
     let report = w.sync().await;
@@ -376,6 +380,7 @@ async fn a_failed_transaction_leaves_both_sides_pending() {
         scope: None,
         only: None,
         note: None,
+        held: None,
         audit: json!({ "decision": w.phone.approve(&request, w.clock_now()) }),
     };
     approve::apply_factor(&w.app, &g, applied).unwrap_err();
@@ -391,7 +396,8 @@ async fn a_device_denies_with_a_note() {
         .phone
         .deny(&request, w.clock_now(), "use the reader profile");
     w.hub.deliver(&request.id, &deny);
-    assert_eq!(w.sync().await.denied, std::slice::from_ref(&g));
+    w.sync().await;
+    assert_eq!(w.settle().await.denied, std::slice::from_ref(&g));
     let grant = w.grant(&g);
     assert_eq!(grant.state, State::Denied);
     let shown = grant::result(&w.app, &grant).text;
@@ -413,6 +419,7 @@ async fn a_constraint_shortens_the_lifetime() {
     let decision = w.phone.approve_for(&request, w.clock_now(), HOUR);
     w.hub.deliver(&request.id, &decision);
     w.sync().await;
+    w.settle().await;
     grant::resume(&w.app, &g).await.unwrap();
     let grant = w.grant(&g);
     assert_eq!(
@@ -538,6 +545,7 @@ async fn issued(w: &World, new: NewGrant) -> String {
         w.hub
             .deliver(&request.id, &w.phone.approve(&request, w.clock_now()));
         w.sync().await;
+        w.settle().await;
         w.hub.with(|s| s.decisions.clear());
         grant::resume(&w.app, &g).await.unwrap();
     }
@@ -760,8 +768,8 @@ async fn a_newer_roster_is_taken_before_decisions() {
         .deliver(&request.id, &new.approve(&request, w.clock_now()));
     let report = w.sync().await;
     assert_eq!(report.roster, Some(3));
-    assert_eq!(report.approved, std::slice::from_ref(&g));
     assert_eq!(report.refused, [""; 0]);
+    assert_eq!(w.settle().await.approved, std::slice::from_ref(&g));
 
     // The hub hands out an older roster that still lists a removed device: it does not count.
     let removed = w.next_roster(|r| r.devices.retain(|d| d.name != "tablet"));
@@ -966,6 +974,7 @@ async fn a_device_extends_the_job() {
     w.hub
         .deliver(&request.id, &approve_with_scope(&w, &request, Scope::Job));
     w.sync().await;
+    w.settle().await;
     let grant = w.grant(&g);
     assert_eq!(
         (grant.state, grant.scope),
@@ -987,6 +996,7 @@ async fn a_device_approval_without_a_scope_is_for_one_run() {
     w.hub
         .deliver(&request.id, &w.phone.approve(&request, w.clock_now()));
     w.sync().await;
+    w.settle().await;
     let grant = w.grant(&g);
     assert_eq!(
         (grant.state, grant.scope),
@@ -1067,6 +1077,7 @@ async fn a_device_approves_in_part() {
     let decision = approve_only(&w, &request, &[APP_META, APP_CODE]);
     w.hub.deliver(&request.id, &decision);
     w.sync().await;
+    w.settle().await;
     let grant = w.grant(&g);
     assert_eq!(grant.state, State::Approved);
     assert_eq!(grant.request.capabilities, [APP_CODE, APP_META]);
@@ -1164,6 +1175,971 @@ async fn the_owner_key_signs_the_list() {
         w.decision(&request).0["constraints"],
         json!({ "capabilities": [APP_CODE, APP_META] })
     );
+}
+
+// An answer that is held (contract 1.14)
+
+/// What the box last said about an answer.
+fn told(w: &World) -> cylinder_approval::sync::Resolution {
+    let last = |s: &mut approval_support::State| {
+        let mut told = s.bodies.iter().rev().filter_map(|b| b.resolutions.first());
+        told.next().cloned()
+    };
+    w.hub.with(last).unwrap()
+}
+
+fn digest(signed: &Signed) -> String {
+    cylinder_approval::digest(&signed.body_bytes().unwrap())
+}
+
+/// The states of the commands in the last body.
+fn results(w: &World) -> Vec<(String, CommandState)> {
+    let told = w.hub.last().commands.into_iter();
+    told.map(|c| (c.id, c.state)).collect()
+}
+
+fn reason(why: &str) -> approve::Evidence {
+    approve::Evidence::Reason(why.to_owned())
+}
+
+/// The held answer of the request, as the box stores it: when it was taken and when it counts.
+fn held(w: &World, request: &str) -> Option<(i64, i64)> {
+    let journal = w.app.journal().unwrap();
+    let (at, until): (Option<i64>, Option<i64>) = journal
+        .store()
+        .raw()
+        .query_row(
+            "SELECT held_at, held_until FROM approval_requests WHERE id = ?1",
+            [request],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    at.zip(until)
+}
+
+#[tokio::test]
+async fn a_request_says_how_long_its_box_holds() {
+    let w = World::new();
+    assert_eq!(w.strong().await.1.hold_ms, Some(6000));
+    let w = World::with("[grants]\nhold = \"2s\"\n");
+    assert_eq!(w.word().await.1.hold_ms, Some(2000));
+}
+
+#[tokio::test]
+async fn a_box_with_hold_zero_applies_at_once() {
+    let w = World::with("[grants]\nhold = \"0\"\n");
+    let (g, request) = w.strong().await;
+    assert_eq!(request.hold_ms, None);
+    let approval = w.phone.approve(&request, w.clock_now());
+    let report = w.answer(&request, &approval).await;
+    assert_eq!(report.approved, std::slice::from_ref(&g));
+    assert_eq!(w.grant(&g).state, State::Approved);
+    assert_eq!(w.audited("approval.held").len(), 0);
+    // A take-back finds the answer final.
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    w.command(&[undo]).await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Expired)]);
+    assert_eq!(w.grant(&g).state, State::Approved);
+}
+
+#[tokio::test]
+async fn a_box_that_stops_holding_applies_an_open_request_at_once() {
+    let mut w = World::new();
+    let (g, request) = w.strong().await;
+    let (other, before) = w.strong().await;
+    w.answer(&before, &w.phone.approve(&before, w.clock_now()))
+        .await;
+    w.env.write_config(&format!(
+        "{}[grants]\nhold = \"0\"\n",
+        approval_support::DEPLOYER
+    ));
+    w.app = w.env.app_with(w.clock.clone());
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    assert_eq!(w.grant(&g).state, State::Approved);
+    // One that is held already keeps its time.
+    assert_eq!(w.grant(&other).state, State::Pending);
+    w.settle().await;
+    assert_eq!(w.grant(&other).state, State::Approved);
+}
+
+#[tokio::test]
+async fn a_devices_approval_is_held_and_nothing_is_issued() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let before = grant::result(&w.app, &w.grant(&g));
+    let approval = w.phone.approve(&request, w.clock_now());
+    let report = w.answer(&request, &approval).await;
+    assert_eq!((report.approved.len(), report.refused.len()), (0, 0));
+    w.advance(3000);
+    // Whoever asks sees what it saw before the answer.
+    let look = grant::wait::look(&w.app, &g).await.unwrap();
+    let grant::wait::Look::Pending(seen) = look else {
+        panic!("{look:?}")
+    };
+    assert_eq!((&seen.json, &seen.text), (&before.json, &before.text));
+    grant::resume(&w.app, &g).await.unwrap();
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Pending);
+    assert_eq!((grant.issued_at, grant.decided_by), (None, None));
+    assert!(!w.env.ws.join(&g).exists());
+    assert_eq!(w.closed(&request.id).0, "pending");
+    // The record has the answer, and the hub hears that it is held.
+    let audit = w.audited("approval.held");
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0]["subject"], g.as_str());
+    let data = &audit[0]["data"];
+    assert_eq!(data["decision"], serde_json::to_value(&approval).unwrap());
+    assert_eq!(data["request"], request.id.as_str());
+    assert_eq!(data["device"], w.phone.id().as_str());
+    let told = told(&w);
+    assert_eq!(told.state, ResolutionState::Pending);
+    assert_eq!(told.refusal, None);
+    let held = told.held.unwrap();
+    assert_eq!(held.decision, digest(&approval));
+    assert_eq!((held.verb, held.device), (Verb::Approve, w.phone.id()));
+    assert_eq!((held.at, held.until), (T, T + HOLD));
+    assert_eq!(w.audited("grant.approved").len(), 0);
+}
+
+#[tokio::test]
+async fn a_devices_denial_is_held() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let denial = w.phone.deny(&request, w.clock_now(), "no");
+    w.answer(&request, &denial).await;
+    w.advance(HOLD - 1);
+    let look = grant::wait::look(&w.app, &g).await.unwrap();
+    assert!(matches!(look, grant::wait::Look::Pending(_)));
+    let told = told(&w).held.unwrap();
+    assert_eq!((told.verb, told.note.as_deref()), (Verb::Deny, Some("no")));
+    // The hub hands the same answer over again: its time does not start anew.
+    w.answer(&request, &denial).await;
+    assert_eq!(held(&w, &request.id), Some((T, T + HOLD)));
+    assert_eq!(w.audited("approval.held").len(), 1);
+    assert_eq!(w.audited("approval.refused").len(), 0);
+}
+
+#[tokio::test]
+async fn a_held_approval_counts_after_six_seconds() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.advance(HOLD - 1);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Pending);
+    w.advance(1);
+    // Whoever waits gets the grant, issued.
+    let look = grant::wait::look(&w.app, &g).await.unwrap();
+    assert!(matches!(look, grant::wait::Look::Decided(_)));
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Active);
+    assert_eq!(grant.device, Some(w.phone.id()));
+    let audit = &w.audited("grant.approved")[0]["data"];
+    assert_eq!(audit["device"], w.phone.id().as_str());
+    assert_eq!(audit["decision"], serde_json::to_value(&approval).unwrap());
+    assert_eq!(held(&w, &request.id), None);
+    w.sync().await;
+    let told = told(&w);
+    assert_eq!((told.state, told.held), (ResolutionState::Approved, None));
+}
+
+#[tokio::test]
+async fn a_held_denial_counts_after_six_seconds() {
+    let w = World::new();
+    let (g, request) = w.word().await;
+    let denial = w.phone.deny(&request, w.clock_now(), "not today");
+    w.answer(&request, &denial).await;
+    w.advance(HOLD);
+    grant::sweep(&w.app).unwrap();
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Denied);
+    assert_eq!(grant.note.as_deref(), Some("not today"));
+    assert_eq!(grant.decided_by.as_deref(), Some("device"));
+}
+
+#[tokio::test]
+async fn a_held_answer_needs_no_hub_to_count() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    w.hub.with(|s| s.away = true);
+    // Looked at much later: it counts from the end of the hold and not from the look.
+    w.advance(10 * MINUTE);
+    grant::sweep(&w.app).unwrap();
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Approved);
+    assert_eq!(grant.decision_at(), Some(T + HOLD));
+    // So the time to issue it is not longer either.
+    let (late, request) = w.strong().await;
+    w.hub.with(|s| s.away = false);
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    w.advance(HOLD + HOUR);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&late).state, State::Expired);
+    let approved = w.audited("grant.approved");
+    assert!(approved.iter().any(|r| r["subject"] == late.as_str()));
+}
+
+#[tokio::test]
+async fn a_sync_stays_until_the_answer_counts() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.hub.deliver(&request.id, &approval);
+    w.hub.with(|s| s.passes = Some(w.clock.clone()));
+    let sync = || approval::sync::sync_with(&w.app, &w.hub, None);
+    let report = sync().await.unwrap();
+    assert_eq!(report.approved, std::slice::from_ref(&g));
+    assert_eq!((report.held.len(), w.clock_now()), (0, T + HOLD));
+    // It waited at the hub for this request and named what it holds, then told the end.
+    let waits: Vec<_> = w
+        .hub
+        .with(|s| s.bodies.iter().filter_map(|b| b.wait.clone()).collect());
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(waits[0].request, request.id);
+    assert_eq!(waits[0].holding, Some(digest(&approval)));
+    assert_eq!(told(&w).state, ResolutionState::Approved);
+
+    // A take-back that comes meanwhile is heard at once.
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    w.hub.deliver(&request.id, &approval);
+    w.hub.with(|s| s.at_wait = vec![undo]);
+    let before = w.clock_now();
+    let report = sync().await.unwrap();
+    assert_eq!((report.approved.len(), report.held.len()), (0, 0));
+    assert_eq!(w.clock_now(), before + 1000);
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    w.advance(HOUR / 2);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Pending);
+}
+
+#[tokio::test]
+async fn a_clock_set_back_does_not_keep_an_answer_held() {
+    let w = World::new();
+    w.advance(HOUR);
+    let (g, request) = w.strong().await;
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    w.clock.advance(-MINUTE);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Approved);
+    // Also not a take-back: the time to take it back is over.
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.hub.with(|s| s.now -= MINUTE);
+    w.answer(&request, &approval).await;
+    w.advance(-1);
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    w.command(&[undo]).await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Expired)]);
+    assert_eq!(w.grant(&g).state, State::Approved);
+}
+
+#[tokio::test]
+async fn a_removed_device_decides_nothing_at_the_end() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    let without = w.next_roster(|r| r.devices.clear());
+    w.set_hub_roster(&without);
+    // The box learns of it only after the end: the answer counted by then.
+    let report = w.settle().await;
+    assert_eq!(report.roster, Some(3), "{report:?}");
+    assert_eq!(w.grant(&g).state, State::Approved);
+
+    // The newer roster is there before the end.
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.publish(|r| r.devices.clear());
+    let report = w.settle().await;
+    assert!(report.refused[0].ends_with("device"), "{report:?}");
+    assert_eq!(w.grant(&g).state, State::Pending);
+    assert_eq!(held(&w, &request.id), None);
+    let refused = w.audited("approval.refused");
+    assert_eq!(refused[0]["data"]["reason"], "device");
+    assert_eq!(w.audited("grant.approved").len(), 0);
+    let told = told(&w);
+    assert_eq!((told.state, told.held), (ResolutionState::Pending, None));
+    assert_eq!(told.refusal.unwrap().code, "device");
+}
+
+#[tokio::test]
+async fn without_a_roster_a_held_answer_is_dropped() {
+    let w = World::new();
+    let (g, request) = w.word().await;
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    // How approvals are turned off on a remote box.
+    std::fs::remove_file(w.env.state.join("roster.json")).unwrap();
+    w.advance(HOLD);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Pending);
+    let refused = w.audited("approval.refused");
+    assert_eq!(refused[0]["data"]["reason"], "roster");
+    // The grant is not stuck: whoever decides at the box does.
+    approve::approve(&w.app, &g, &reason("the release")).unwrap();
+    assert_eq!(w.grant(&g).state, State::Approved);
+}
+
+#[tokio::test]
+async fn turning_approvals_off_drops_a_held_answer() {
+    let w = World::new();
+    let (g, request) = w.word().await;
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    let options = approval::owner::OffOptions {
+        remove_devices: true,
+        without_hub: false,
+    };
+    w.hub.with(|s| s.decisions.clear());
+    cylinder::approvals_cli::off(&w.app, &w.owner, &w.hub, options)
+        .await
+        .unwrap();
+    w.advance(HOLD);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Pending);
+    assert_eq!(held(&w, &request.id), None);
+    grant::deny(&w.app, &g, DecidedBy::Orchestrator, Some("no")).unwrap();
+}
+
+#[tokio::test]
+async fn an_orchestrator_cannot_answer_a_held_request() {
+    let w = World::new();
+    let (g, request) = w.word().await;
+    w.answer(&request, &w.phone.deny(&request, w.clock_now(), "no"))
+        .await;
+    w.advance(2000);
+    let e = approve::approve(&w.app, &g, &reason("the release")).unwrap_err();
+    assert_eq!(e.code, "approval.held");
+    assert!(e.message.contains(" 5 s"), "{e}");
+    let e = grant::deny(&w.app, &g, DecidedBy::Orchestrator, Some("mine")).unwrap_err();
+    assert_eq!(e.code, "approval.held");
+    w.advance(4000);
+    let e = approve::approve(&w.app, &g, &reason("the release")).unwrap_err();
+    // Nobody looked yet, but the time is over: still not the orchestrator's.
+    assert_eq!(e.code, "approval.held");
+    grant::sweep(&w.app).unwrap();
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Denied);
+    assert_eq!(grant.note.as_deref(), Some("no"));
+}
+
+#[tokio::test]
+async fn the_owner_at_the_box_is_told_an_answer_is_held() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    w.answer(&request, &w.phone.deny(&request, w.clock_now(), "no"))
+        .await;
+    // Before anybody is asked for anything.
+    for e in [
+        approve::approve_here(&w.app, &g, Choice::default()).unwrap_err(),
+        approve::deny_here(&w.app, &g, Some("no")).unwrap_err(),
+    ] {
+        assert_eq!(e.code, "approval.held");
+        assert!(e.message.contains(" 7 s"), "{e}");
+    }
+    // A decision signed before the answer came is no way around it, and no refused stranger's.
+    let e = approval::owner::decide(
+        &w.app,
+        &w.owner.key,
+        &request.id,
+        Verb::Approve,
+        &Choice::default(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "approval.held");
+    assert_eq!(w.audited("approval.refused").len(), 0);
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Denied);
+}
+
+/// A second phone that may decide everything.
+fn second_phone(w: &World) -> Phone {
+    let other = Phone::new(5);
+    let entry = other.entry("tablet", Presence::Biometry, &BOTH);
+    w.publish(|r| r.devices.push(entry));
+    other
+}
+
+#[tokio::test]
+async fn a_second_device_cannot_answer_a_held_request() {
+    let w = World::new();
+    let tablet = second_phone(&w);
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.advance(1000);
+    let denial = tablet.deny(&request, w.clock_now(), "no");
+    let report = w.answer(&request, &denial).await;
+    assert!(report.refused[0].ends_with("decided"), "{report:?}");
+    // The hub hears both: what was refused, and what is held all the same.
+    let told = told(&w);
+    assert_eq!(told.refusal.unwrap().code, "decided");
+    assert_eq!(told.held.unwrap().decision, digest(&approval));
+    // Nor the same device with another answer.
+    let changed = w.phone.deny(&request, w.clock_now(), "changed my mind");
+    let report = w.answer(&request, &changed).await;
+    assert!(report.refused[0].ends_with("decided"), "{report:?}");
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Approved);
+    assert_eq!(grant.device, Some(w.phone.id()));
+}
+
+#[tokio::test]
+async fn an_approval_taken_back_waits_again() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let before = grant::result(&w.app, &w.grant(&g));
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.advance(3000);
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    let report = w.command(std::slice::from_ref(&undo)).await;
+    assert_eq!(report.over, std::slice::from_ref(&request.id));
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    let undone = told(&w).undone.unwrap();
+    assert_eq!(undone.decision, digest(&approval));
+    assert_eq!((undone.device, undone.at), (w.phone.id(), T + 3000));
+    let audit = w.audited("approval.undone");
+    assert_eq!(audit.len(), 1);
+    assert_eq!(
+        audit[0]["data"]["command"],
+        serde_json::to_value(&undo).unwrap()
+    );
+    // Exactly as before the answer, also long after.
+    w.hub.with(|s| s.decisions.clear());
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Pending);
+    assert_eq!(grant.issued_at, None);
+    let after = grant::result(&w.app, &grant);
+    assert_eq!((after.json, after.text), (before.json, before.text));
+    assert_eq!(w.request(&request.id).bytes(), request.bytes());
+    assert_eq!(w.audited("grant.approved").len(), 0);
+    // A new answer is a new decision, and nobody is shut out.
+    let again = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &again).await;
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Approved);
+    let kept = &w.audited("grant.approved")[0]["data"]["decision"];
+    assert_eq!(*kept, serde_json::to_value(&again).unwrap());
+}
+
+#[tokio::test]
+async fn a_denial_taken_back_waits_again() {
+    let w = World::new();
+    let (g, request) = w.word().await;
+    let denial = w.phone.deny(&request, w.clock_now(), "no");
+    w.answer(&request, &denial).await;
+    let undo = w.phone.undo("cm_1", &request, &denial, w.clock_now());
+    w.command(&[undo]).await;
+    w.hub.with(|s| s.decisions.clear());
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!((grant.state, grant.note), (State::Pending, None));
+    // Open to everyone who could decide it before, an orchestrator included.
+    approve::approve(&w.app, &g, &reason("the release")).unwrap();
+    assert_eq!(w.grant(&g).decided_by.as_deref(), Some("orchestrator"));
+}
+
+#[tokio::test]
+async fn a_decision_taken_back_never_counts_again() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    // Both lie at the hub, and the box hears of them in one answer.
+    w.hub.with(|s| s.commands = vec![undo.clone()]);
+    w.answer(&request, &approval).await;
+    assert_eq!(held(&w, &request.id), None);
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    // The hub did not hear it and hands both over again, or a job hands over an old answer
+    // without the take-back.
+    for commands in [vec![undo], vec![]] {
+        w.hub.with(|s| s.commands = commands);
+        for _ in 0..3 {
+            w.sync().await;
+            assert_eq!(held(&w, &request.id), None);
+            w.advance(HOLD);
+        }
+        // It is told again that it was taken back.
+        assert_eq!(told(&w).undone.unwrap().decision, digest(&approval));
+    }
+    assert_eq!(w.grant(&g).state, State::Pending);
+    assert_eq!(w.audited("grant.approved").len(), 0);
+    assert_eq!(w.audited("approval.undone").len(), 1);
+}
+
+#[tokio::test]
+async fn a_take_back_that_comes_first_counts() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    // Whoever carries the answer left the decision out.
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    w.command(&[undo]).await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    w.answer(&request, &approval).await;
+    assert_eq!(held(&w, &request.id), None);
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Pending);
+}
+
+#[tokio::test]
+async fn an_undo_of_a_box_that_was_away_still_counts() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    w.hub.with(|s| s.commands = vec![undo]);
+    w.advance(50 * MINUTE);
+    w.answer(&request, &approval).await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Pending);
+}
+
+#[tokio::test]
+async fn any_device_that_may_decide_takes_back() {
+    let w = World::new();
+    let tablet = second_phone(&w);
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.command(&[tablet.undo("cm_1", &request, &approval, w.clock_now())])
+        .await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    assert_eq!(told(&w).undone.unwrap().device, tablet.id());
+    // The second one finds nothing.
+    w.command(&[w.phone.undo("cm_2", &request, &approval, w.clock_now())])
+        .await;
+    assert_eq!(results(&w), [("cm_2".to_owned(), CommandState::Refused)]);
+    w.hub.with(|s| s.decisions.clear());
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Pending);
+}
+
+#[tokio::test]
+async fn a_word_device_cannot_take_back_strong() {
+    let w = World::new();
+    let watch = Phone::new(3);
+    let entry = watch.entry("watch", Presence::Biometry, &[Tier::Word]);
+    w.publish(|r| r.devices.push(entry));
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.command(&[watch.undo("cm_1", &request, &approval, w.clock_now())])
+        .await;
+    let told = &w.hub.last().commands[0];
+    assert_eq!(told.state, CommandState::Refused);
+    assert_eq!(
+        told.message.as_deref(),
+        Some("this device may not decide this tier")
+    );
+    assert_eq!(w.audited("approval.refused")[0]["data"]["reason"], "tier");
+    assert!(held(&w, &request.id).is_some());
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Approved);
+}
+
+#[tokio::test]
+async fn a_strangers_undo_is_refused_once() {
+    let w = World::new();
+    let (_, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    let forged = Phone::new(7).undo("cm_1", &request, &approval, w.clock_now());
+    w.command(std::slice::from_ref(&forged)).await;
+    w.command(&[forged]).await;
+    let refused = w.audited("approval.refused");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["data"]["reason"], "device");
+    assert!(held(&w, &request.id).is_some());
+    // It did not use the id up.
+    w.command(&[w.phone.undo("cm_1", &request, &approval, w.clock_now())])
+        .await;
+    assert_eq!(held(&w, &request.id), None);
+}
+
+#[tokio::test]
+async fn an_undo_after_the_end_is_expired() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    // It was sent in time and comes one moment too late.
+    w.hub.with(|s| s.commands = vec![undo]);
+    let report = w.settle().await;
+    assert_eq!(report.approved, std::slice::from_ref(&g));
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Expired)]);
+    assert_eq!(w.grant(&g).state, State::Approved);
+    assert_eq!(w.audited("approval.undone").len(), 0);
+    assert_eq!(told(&w).undone, None);
+
+    // The same for a no.
+    let (g, request) = w.strong().await;
+    let denial = w.phone.deny(&request, w.clock_now(), "no");
+    w.answer(&request, &denial).await;
+    let undo = w.phone.undo("cm_2", &request, &denial, w.clock_now());
+    w.hub.with(|s| s.commands = vec![undo]);
+    w.settle().await;
+    assert_eq!(results(&w), [("cm_2".to_owned(), CommandState::Expired)]);
+    assert_eq!(w.grant(&g).state, State::Denied);
+}
+
+#[tokio::test]
+async fn an_undo_names_its_decision() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let (_, other) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    let another = w.phone.deny(&request, w.clock_now(), "no");
+    w.answer(&request, &approval).await;
+    w.command(&[
+        w.phone.undo("cm_1", &request, &another, w.clock_now()),
+        // The right digest for another request.
+        w.phone.undo("cm_2", &other, &approval, w.clock_now()),
+    ])
+    .await;
+    let told = results(&w);
+    assert_eq!(told[0], ("cm_1".to_owned(), CommandState::Refused));
+    assert!(held(&w, &request.id).is_some());
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Approved);
+}
+
+#[tokio::test]
+async fn an_undo_applies_once() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    w.command(std::slice::from_ref(&undo)).await;
+    // Another answer is held when the same command comes again.
+    w.advance(1000);
+    let denial = w.phone.deny(&request, w.clock_now(), "no");
+    w.answer(&request, &denial).await;
+    w.command(&[undo]).await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    assert_eq!(w.audited("approval.undone").len(), 1);
+    assert!(held(&w, &request.id).is_some());
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Denied);
+}
+
+#[tokio::test]
+async fn taken_back_after_the_deadline_expires() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    w.advance(HOUR - 2000);
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.advance(4000);
+    let undo = w.phone.undo("cm_1", &request, &approval, w.clock_now());
+    let out = w.command(&[undo]).await;
+    assert_eq!(out.approved.len(), 0);
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Expired);
+    assert_eq!(w.closed(&request.id).0, "expired");
+    assert_eq!(w.audited("grant.approved").len(), 0);
+}
+
+#[tokio::test]
+async fn a_held_request_does_not_run_out() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    w.advance(HOUR - 2000);
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    w.advance(4000);
+    // After its deadline, before the end of the hold.
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Pending);
+    w.advance(2000);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Approved);
+}
+
+#[tokio::test]
+async fn once_counts_from_the_end_of_the_hold() {
+    let w = World::new();
+    let (g, request) = asked_by_a_job(&w).await;
+    let taken = w.clock_now();
+    w.answer(&request, &approve_with_scope(&w, &request, Scope::Once))
+        .await;
+    w.advance(HOLD);
+    let look = grant::wait::look(&w.app, &g).await.unwrap();
+    assert!(matches!(look, grant::wait::Look::Decided(_)));
+    let grant = w.grant(&g);
+    assert_eq!(
+        (grant.state, grant.scope),
+        (State::Active, Some(Scope::Once))
+    );
+    assert_eq!(grant.issued_at, Some(taken + HOLD));
+    assert_eq!(grant.max_expires_at, Some(taken + HOLD + HOUR));
+}
+
+#[tokio::test]
+async fn a_partial_approval_taken_back_narrows_nothing() {
+    let w = World::new();
+    let (g, request) = w.word().await;
+    let before = w.grant(&g);
+    let approval = approve_only(&w, &request, &[APP_META, APP_CODE]);
+    w.answer(&request, &approval).await;
+    // Not even while it is held.
+    assert_eq!(w.grant(&g).request, before.request);
+    w.command(&[w.phone.undo("cm_1", &request, &approval, w.clock_now())])
+        .await;
+    w.hub.with(|s| s.decisions.clear());
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Pending);
+    assert_eq!(grant.request, before.request);
+    assert_eq!((grant.refused, grant.summary), (vec![], before.summary));
+    // The whole request can still be approved.
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.request.capabilities, before.request.capabilities);
+    assert_eq!(grant.request.mode, before.request.mode);
+}
+
+#[tokio::test]
+async fn a_held_partial_approval_narrows_at_the_end() {
+    let w = World::new();
+    let (g, request) = w.word().await;
+    w.answer(&request, &approve_only(&w, &request, &[APP_META, APP_CODE]))
+        .await;
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Approved);
+    assert_eq!(grant.request.capabilities, [APP_CODE, APP_META]);
+    assert_eq!(grant.refused.len(), 6);
+}
+
+#[tokio::test]
+async fn ending_a_held_request_drops_the_answer() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    let report = w.command(&[w.phone.end("cm_1", &g, w.clock_now())]).await;
+    assert!(report.commands > 0);
+    assert_eq!(w.grant(&g).state, State::Ended);
+    assert_eq!(held(&w, &request.id), None);
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Ended);
+    assert_eq!(
+        w.closed(&request.id),
+        ("withdrawn".into(), Some("device".into()))
+    );
+    assert_eq!(w.audited("grant.approved").len(), 0);
+    // Taking back what is gone is no "too late": nothing was allowed.
+    w.command(&[w.phone.undo("cm_2", &request, &approval, w.clock_now())])
+        .await;
+    assert_eq!(results(&w), [("cm_2".to_owned(), CommandState::Refused)]);
+}
+
+#[tokio::test]
+async fn a_note_follows_a_held_denial() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let first = w.phone.deny(&request, w.clock_now(), "");
+    w.answer(&request, &first).await;
+    w.advance(2000);
+    let hold = w.phone.hold("cm_1", &request, &first, w.clock_now());
+    w.command(&[hold]).await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    assert_eq!(held(&w, &request.id), Some((T, T + 120_000)));
+    assert_eq!(told(&w).held.unwrap().until, T + 120_000);
+    w.advance(30_000);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Pending);
+    let noted = w.phone.deny(&request, w.clock_now(), "use the reader");
+    w.answer(&request, &noted).await;
+    // Its own six seconds, and it can be taken back like the first.
+    let now = w.clock_now();
+    assert_eq!(held(&w, &request.id), Some((now, now + HOLD)));
+    let audit = w.audited("approval.held");
+    assert_eq!(audit[1]["data"]["replaces"], digest(&first).as_str());
+    assert_eq!(
+        told(&w).held.unwrap().note.as_deref(),
+        Some("use the reader")
+    );
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Denied);
+    let shown = grant::result(&w.app, &grant).text;
+    assert!(shown.contains("owner says: \"use the reader\""), "{shown}");
+}
+
+#[tokio::test]
+async fn a_denial_held_longer_counts_without_a_note() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let first = w.phone.deny(&request, w.clock_now(), "");
+    w.hub.with(|s| {
+        s.commands = vec![w.phone.hold("cm_1", &request, &first, T)];
+    });
+    w.answer(&request, &first).await;
+    w.advance(120_000 - 1);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).state, State::Pending);
+    w.advance(1);
+    grant::sweep(&w.app).unwrap();
+    let grant = w.grant(&g);
+    assert_eq!((grant.state, grant.note), (State::Denied, None));
+}
+
+#[tokio::test]
+async fn a_note_after_the_end_is_refused() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let first = w.phone.deny(&request, w.clock_now(), "");
+    w.answer(&request, &first).await;
+    w.advance(HOLD);
+    let noted = w.phone.deny(&request, w.clock_now(), "too late");
+    let report = w.answer(&request, &noted).await;
+    assert!(
+        report.refused.iter().any(|r| r.ends_with("decided")),
+        "{report:?}"
+    );
+    let grant = w.grant(&g);
+    assert_eq!((grant.state, grant.note), (State::Denied, None));
+    assert_eq!(told(&w).state, ResolutionState::Denied);
+}
+
+#[tokio::test]
+async fn an_older_denial_does_not_replace_a_newer_one() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let first = w.phone.deny(&request, w.clock_now(), "");
+    w.answer(&request, &first).await;
+    w.advance(1000);
+    let noted = w.phone.deny(&request, w.clock_now(), "the note");
+    w.answer(&request, &noted).await;
+    let before = held(&w, &request.id);
+    // Somebody hands the first one over again, and again.
+    for _ in 0..3 {
+        w.advance(1000);
+        w.answer(&request, &first).await;
+        assert_eq!(held(&w, &request.id), before);
+    }
+    w.advance(3000);
+    grant::sweep(&w.app).unwrap();
+    assert_eq!(w.grant(&g).note.as_deref(), Some("the note"));
+}
+
+#[tokio::test]
+async fn a_note_may_come_after_the_deadline() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    w.advance(HOUR - 2000);
+    let first = w.phone.deny(&request, w.clock_now(), "");
+    w.hub.with(|s| {
+        s.commands = vec![w.phone.hold("cm_1", &request, &first, w.clock_now())];
+    });
+    w.answer(&request, &first).await;
+    w.advance(20_000);
+    let noted = w.phone.deny(&request, w.clock_now(), "the note");
+    let report = w.answer(&request, &noted).await;
+    assert_eq!(report.refused, [""; 0]);
+    w.settle().await;
+    let grant = w.grant(&g);
+    assert_eq!(grant.state, State::Denied);
+    assert_eq!(grant.note.as_deref(), Some("the note"));
+}
+
+#[tokio::test]
+async fn an_approval_is_not_held_longer() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let approval = w.phone.approve(&request, w.clock_now());
+    w.answer(&request, &approval).await;
+    w.command(&[w.phone.hold("cm_1", &request, &approval, w.clock_now())])
+        .await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Refused)]);
+    assert_eq!(held(&w, &request.id), Some((T, T + HOLD)));
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Approved);
+}
+
+#[tokio::test]
+async fn no_approval_over_a_held_denial() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    w.answer(&request, &w.phone.deny(&request, w.clock_now(), "no"))
+        .await;
+    w.advance(1000);
+    let approval = w.phone.approve(&request, w.clock_now());
+    let report = w.answer(&request, &approval).await;
+    assert!(report.refused[0].ends_with("decided"), "{report:?}");
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Denied);
+}
+
+#[tokio::test]
+async fn tables_of_an_older_cy_get_the_new_columns() {
+    let mut w = World::new();
+    let (g, request) = w.strong().await;
+    {
+        let journal = w.app.journal().unwrap();
+        let conn = journal.store().raw();
+        for (table, column) in [
+            ("approval_requests", "held_body"),
+            ("approval_requests", "held_sig"),
+            ("approval_requests", "held_key"),
+            ("approval_requests", "held_at"),
+            ("approval_requests", "held_until"),
+            ("approval_requests", "undone"),
+            ("approval_commands", "request"),
+            ("approval_commands", "undone"),
+        ] {
+            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
+                .unwrap();
+        }
+    }
+    w.app = w.env.app_with(w.clock.clone());
+    w.answer(&request, &w.phone.approve(&request, w.clock_now()))
+        .await;
+    assert!(held(&w, &request.id).is_some());
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Approved);
+    // An older `cy` that decides a held request leaves the columns as they were.
+    let (g, request) = w.word().await;
+    w.answer(&request, &w.phone.deny(&request, w.clock_now(), "no"))
+        .await;
+    w.app
+        .journal()
+        .unwrap()
+        .store()
+        .raw()
+        .execute_batch(&format!(
+            "UPDATE grants SET state = 'approved', decided_by = 'orchestrator' WHERE id = '{g}';
+             UPDATE approval_requests SET state = 'approved', decided_by = 'orchestrator'
+             WHERE grant_id = '{g}';"
+        ))
+        .unwrap();
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Approved);
+    let told = told(&w);
+    assert_eq!((told.state, told.held), (ResolutionState::Approved, None));
 }
 
 /// `cy approve` and `cy deny` with the owner key in a Keychain root: a throwaway keychain file that
