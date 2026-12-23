@@ -246,6 +246,74 @@ extension CoreTests.DecisionFlowTests {
         #expect(isFinal(flow))
     }
 
+    /// The box was away for longer than the hub waits: the hub took the note, and the first denial had counted. It then
+    /// says that this device denied, without a note and without a signature.
+    @Test(arguments: [200, 409])
+    func aNoteThatTheHubFoundTooLate(status: Int) async throws {
+        let rig = try await Rig.live(.quiet)
+        let flow = try await rig.open(rig.request(.parserFix, holdMs: 6000))
+        await flow.deny(try #require(flow.request), note: nil)
+        let isRefused = Mutex(false)
+        rig.wire.handle { (call, hub) async throws(TransportError) in
+            let isNote = call.method == "POST" && call.path.hasSuffix("/decision")
+            guard isNote || call.path.hasPrefix("/v1/requests/") else { return nil }
+            // As the hub writes it: what the box said, and neither the note nor a signature.
+            func firstOne(_ row: [String: Any]) -> [String: Any] {
+                var row = row, resolution = row["resolution"] as? [String: Any] ?? [:]
+                resolution["signed"] = NSNull()
+                resolution["note"] = nil
+                resolution["held"] = nil
+                (row["resolution"], row["state"]) = (resolution, "denied")
+                return row
+            }
+            if isNote, status == 409 {
+                isRefused.withLock { $0 = true }
+                rig.clock.advance(by: .seconds(7))
+                return .refusal(409, .alreadyDecided)
+            }
+            let answer = try await hub.send(call)
+            guard let row = (try? JSONSerialization.jsonObject(with: answer.body)) as? [String: Any],
+                isRefused.withLock({ $0 }) || row["state"] as? String == "denied",
+                let data = try? JSONSerialization.data(withJSONObject: firstOne(row))
+            else { return answer }
+            return TransportResponse(status: 200, headers: answer.headers, body: data)
+        }
+        #expect(await flow.denyAgain(note: "ask for less") == (status == 409 ? .tooLate : .taken))
+        await rig.advance(by: .seconds(7))
+        await until("it counts") { isFinal(flow) }
+        guard case .decidedHere(let receipt) = flow.phase else { return #expect(Bool(false), "\(flow.phase)") }
+        #expect(receipt.decision == .deny && (receipt.noteIsLost || status == 409), "nobody else denied it")
+        // The same again, now that nothing is under way any more.
+        await flow.reload()
+        #expect(flow.phase == .decidedHere(receipt))
+    }
+
+    /// Only a denial is taken from the hub's word, and only one that was given here.
+    @Test func anApprovalWithoutItsSignatureIsNotOurs() async throws {
+        for verdict in [DecisionVerdict.approve, .deny] {
+            let rig = try await Rig.live(.quiet)
+            let flow = try await rig.open(rig.request(.readPulls, holdMs: 6000))
+            if verdict == .approve { try await flow.tickAndApprove() }
+            rig.wire.handle { (call, hub) async throws(TransportError) in
+                guard call.path.hasPrefix("/v1/requests/"), call.method == "GET" else { return nil }
+                let answer = try await hub.send(call)
+                guard var row = (try? JSONSerialization.jsonObject(with: answer.body)) as? [String: Any] else { return answer }
+                row["state"] = verdict == .approve ? "approved" : "denied"
+                var resolution: [String: Any] = row["resolution"] as? [String: Any] ?? [
+                    "decided_by": "device", "device": "dv_000000", "device_name": "phone", "at": 1_797_175_400_000,
+                ]
+                resolution["signed"] = NSNull()
+                resolution["held"] = nil
+                resolution["decision"] = verdict == .approve ? "approve" : "deny"
+                row["resolution"] = resolution
+                guard let data = try? JSONSerialization.data(withJSONObject: row) else { return answer }
+                return TransportResponse(status: 200, headers: answer.headers, body: data)
+            }
+            await flow.reload()
+            guard case .decidedElsewhere = flow.phase else { return #expect(Bool(false), "\(verdict) \(flow.phase)") }
+        }
+    }
+
     @Test func anApprovalIsNotHeldLongerAndNotDenied() async throws {
         let rig = try await Rig.live(.quiet)
         let flow = try await rig.open(rig.request(.readPulls, holdMs: 6000))

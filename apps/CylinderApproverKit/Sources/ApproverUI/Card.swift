@@ -103,6 +103,8 @@ final class Card: Identifiable {
     @ObservationIgnored var askedBackAt = Date.distantPast
     /// As it was before his answer: the box's last refusal, to tell a new one from it, and his note.
     @ObservationIgnored var before: (refusal: BoxRefusal?, note: String) = (nil, "")
+    /// He was told that his note came too late.
+    @ObservationIgnored var knowsOfItsNote = false
     /// It waits again, and the hub's list does not have it yet.
     var isAhead = false
     /// It lay on top and could be decided. One that was over when a link opened it was asked for, and stays.

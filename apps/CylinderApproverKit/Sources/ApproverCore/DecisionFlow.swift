@@ -286,7 +286,8 @@ final class DecisionFlow: DecisionProviding {
 
     /// The receipt, when the hub's answer holds a decision this device signed for these bytes.
     private func receipt(for resolution: Resolution) -> DecisionReceipt? {
-        guard let checked, let me = link.me, let signed = resolution.signed, let body = signed.body else { return nil }
+        guard let checked, let me = link.me else { return nil }
+        guard let signed = resolution.signed, let body = signed.body else { return firstDenial(resolution) }
         var mine: Decision?
         if signed == sent?.signed {
             mine = sent?.decision
@@ -311,6 +312,19 @@ final class DecisionFlow: DecisionProviding {
             grant: (subject?.grant).map { GrantRef(box: checked.request?.box ?? "", id: $0) }, scope: scope,
             allowed: capabilities.filter { allowed.contains($0.offset) }.map(\.element),
             refused: capabilities.filter { !allowed.contains($0.offset) }.map(\.element))
+    }
+
+    /// Of two denials the first one counted, and the hub no longer has it: it says only that this device denied.
+    /// That is taken as it is, because a denial was signed here. An approval never is.
+    private func firstDenial(_ resolution: Resolution) -> DecisionReceipt? {
+        guard resolution.decision == .deny, resolution.decidedBy == .device, let device = resolution.device,
+            device == link.deviceID
+        else { return nil }
+        if case .decidedHere(let known) = phase, known.decision == .deny { return known }
+        guard let sent, sent.verdict == .deny, let body = sent.signed.body else { return nil }
+        return DecisionReceipt(
+            decision: .deny, at: resolution.at.date, digest: DecisionRef.digest(ofBody: body), grant: nil,
+            noteIsLost: sent.decision.note != nil && resolution.note == nil)
     }
 
     private func model(_ resolution: Resolution, _ state: RequestState) -> ResolutionModel {

@@ -355,7 +355,8 @@ enum Wording {
                     lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now))."] + refused)
                 : Message(
                     look: .neutral, symbol: "xmark.circle.fill", title: "Denied",
-                    lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now)). \(nothing)"])
+                    lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now)). \(nothing)"]
+                        + (receipt.noteIsLost ? ["Your note came too late. The agent did not get it."] : []))
         case .waitingForBox(let receipt, let seen):
             return Message(
                 look: .neutral, symbol: "hourglass", title: "Sent, waiting for \(box)",
