@@ -134,10 +134,14 @@ enum Film {
         guard isAway(behind) else { return print("the grey would have been on a screen") }
         behind.orderBack(nil)
 
-        // The panel takes the setting of this Mac when it comes, so this is for afterwards.
+        // The panel takes the setting of this Mac when it comes, so this is for afterwards. A page that is there already
+        // would still fade: it gives way to one that knows.
         if UserDefaults.standard.bool(forKey: "still") {
             try? await Task.sleep(for: .seconds(0.2))
             inbox.reduceMotion = true
+            inbox.go(to: .machines)
+            try? await Task.sleep(for: .seconds(0.3))
+            inbox.back()
         }
 
         let all = session.fixturePending.requests
