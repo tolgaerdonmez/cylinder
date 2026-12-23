@@ -170,14 +170,11 @@ fn sections_are_read_typed_and_located() {
     #[derive(Debug, Deserialize)]
     #[allow(dead_code)]
     struct Kernel {
-        allow_policy_replacement: bool,
+        strict: bool,
     }
     let set = ConfigSet::from_sources(&[
-        ("builtin", "[kernel]\nallow_policy_replacement = false\n"),
-        (
-            "owner.toml",
-            "\n[kernel]\nallow_policy_replacement = \"yes\"\n",
-        ),
+        ("builtin", "[kernel]\nstrict = false\n"),
+        ("owner.toml", "\n[kernel]\nstrict = \"yes\"\n"),
     ])
     .unwrap();
     let err = set.get::<Kernel>("kernel").unwrap_err();

@@ -5,12 +5,23 @@ mod fixture;
 
 use std::collections::BTreeMap;
 
-use cylinder::kernel::Verdict;
+use cylinder::kernel::{Kernel, Layers, Verdict, builtin};
 use cylinder::policy::{Owner, ProjectView};
 use cylinder::project::git::{GitSource, redact};
 use cylinder::project::{ProjectId, ProjectSource};
-use cylinder_core::Runtime;
 use fixture::{CAP, Project, git, rule};
+
+/// The kernel over the locked built-in rules and the owner's, without a requester's table.
+fn kernel(owner: &Owner) -> Kernel {
+    Kernel::new(
+        owner.kernel.clone(),
+        Layers {
+            builtin: builtin::rules(),
+            owner: owner.rules.clone(),
+            project: None,
+        },
+    )
+}
 
 fn id() -> ProjectId {
     ProjectId::parse("acme/app").unwrap()
@@ -28,13 +39,7 @@ async fn decide(source: &GitSource, owner_policy: &str) -> Verdict {
     let view = ProjectView::resolve(source, None, &id(), false)
         .await
         .unwrap();
-    let rt = Runtime::new();
-    owner
-        .kernel()
-        .with_project(view.layer)
-        .decide(&rt.ctx(), CAP)
-        .await
-        .verdict
+    kernel(&owner).with_project(view.layer).decide(CAP).verdict
 }
 
 #[tokio::test]
@@ -100,12 +105,7 @@ async fn symlinked_policy_file_is_refused() {
         .await
         .unwrap();
     let owner = Owner::from_sources(None, Some(("policy.toml", &rule(CAP, "auto")))).unwrap();
-    let rt = Runtime::new();
-    let d = owner
-        .kernel()
-        .with_project(view.layer)
-        .decide(&rt.ctx(), CAP)
-        .await;
+    let d = kernel(&owner).with_project(view.layer).decide(CAP);
     assert_eq!(d.verdict, Verdict::Deny);
 }
 
@@ -149,4 +149,79 @@ fn canonical_url_and_redaction() {
         "https://***@example.com/acme/app.git"
     );
     assert_eq!(redact("/plain/path"), "/plain/path");
+}
+
+/// A remote that takes the connection and never says anything.
+fn silent() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let open: Vec<_> = listener.incoming().collect();
+        drop(open);
+    });
+    url
+}
+
+/// Several projects are asked at the same time, and none longer than the limit: then what was
+/// fetched last counts, and a project that was never fetched is unresolved.
+#[tokio::test]
+async fn a_remote_that_hangs_costs_one_limit() {
+    use cylinder::project::git::ANSWER_WITHIN;
+    let project = Project::new("main", &rule(CAP, "deny"));
+    let before = source(&project, &project.url())
+        .resolve(&id(), false)
+        .await
+        .unwrap();
+    let silent = silent();
+    let others = ["acme/one", "acme/two", "acme/three"].map(|n| ProjectId::parse(n).unwrap());
+    let urls = others
+        .iter()
+        .chain([&id()])
+        .map(|id| (id.clone(), format!("{silent}/{id}.git")))
+        .collect();
+    let hanging = GitSource::new(project.state().join("projects"), urls);
+    let start = std::time::Instant::now();
+    let (known, unknown) = futures::future::join(
+        hanging.resolve(&id(), false),
+        futures::future::join_all(others.iter().map(|id| hanging.resolve(id, false))),
+    )
+    .await;
+    let took = start.elapsed();
+    assert!(took >= ANSWER_WITHIN, "{took:?}");
+    assert!(took < ANSWER_WITHIN * 2, "one after another: {took:?}");
+    let known = known.unwrap();
+    assert_eq!(known.commit, before.commit);
+    assert_eq!(known.policy, before.policy);
+    assert!(known.stale.unwrap().contains("no answer within 5 s"));
+    for result in unknown {
+        let why = result.unwrap_err();
+        assert!(why.contains("no earlier commit"), "{why}");
+    }
+}
+
+/// The first fetch leaves out the history; later ones follow the branch, also when it is rewritten,
+/// and nothing is downloaded while it stays.
+#[tokio::test]
+async fn later_fetches_follow_the_default_branch() {
+    let project = Project::new("main", &rule(CAP, "word"));
+    project.commit_policy(&rule(CAP, "strong"), "second");
+    git(&project.work, &["push", "--quiet", "origin", "main"]);
+    let source = source(&project, &project.url());
+    let read = async || source.resolve(&id(), false).await.unwrap();
+    let first = read().await;
+    assert_eq!(first.policy.as_deref(), Some(&*rule(CAP, "strong")));
+    assert_eq!(read().await, first);
+    for verdict in ["deny", "auto"] {
+        project.commit_policy(&rule(CAP, verdict), verdict);
+        git(&project.work, &["push", "--quiet", "origin", "main"]);
+        let next = read().await;
+        assert_eq!(next.policy.as_deref(), Some(&*rule(CAP, verdict)));
+        assert_eq!(next.stale, None);
+    }
+    git(&project.work, &["reset", "--quiet", "--hard", "HEAD~3"]);
+    git(
+        &project.work,
+        &["push", "--quiet", "--force", "origin", "main"],
+    );
+    assert_eq!(read().await.policy.as_deref(), Some(&*rule(CAP, "word")));
 }

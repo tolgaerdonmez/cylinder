@@ -5,9 +5,10 @@ use serde_json::{Map, Value, json};
 use crate::manifest::{Change, Manifest};
 use crate::protocol::{
     CommandRunParams, CommandRunResult, CompensateParams, DispatchParams, EventParams,
-    InitializeParams, InitializeResult, JournalCommitParams, JournalIntentParams, LogParams, Mode,
-    NextInvokeParams, PROTOCOL_VERSION, ProviderIssueParams, ProviderIssueResult, RegisterParams,
-    SUPPORTED, ServiceCallParams, WaterfallParams, code, method,
+    GuardReviewParams, GuardReviewResult, InitializeParams, InitializeResult, JournalCommitParams,
+    JournalIntentParams, LogParams, Mode, NextInvokeParams, PROTOCOL_VERSION, ProviderIssueParams,
+    ProviderIssueResult, RegisterParams, SUPPORTED, ServiceCallParams, WaterfallParams, code,
+    method,
 };
 use crate::rpc::RpcError;
 
@@ -43,6 +44,8 @@ pub fn schema() -> Value {
         ProviderIssueParams,
         ProviderIssueResult,
         CompensateParams,
+        GuardReviewParams,
+        GuardReviewResult,
         RegisterParams,
         LogParams,
         JournalIntentParams,
@@ -61,6 +64,7 @@ pub fn schema() -> Value {
         method::COMMAND_RUN: { "direction": "to_plugin", "params": "CommandRunParams", "result": "CommandRunResult" },
         method::PROVIDER_ISSUE: { "direction": "to_plugin", "params": "ProviderIssueParams", "result": "ProviderIssueResult" },
         method::COMPENSATE: { "direction": "to_plugin", "params": "CompensateParams", "result": null },
+        method::GUARD_REVIEW: { "direction": "to_plugin", "params": "GuardReviewParams", "result": "GuardReviewResult" },
         method::HOST_CALL: { "direction": "to_host", "params": "ServiceCallParams", "result": "any" },
         method::NEXT_INVOKE: { "direction": "to_host", "params": "NextInvokeParams", "result": "any" },
         method::EVENT_DISPATCH: { "direction": "to_host", "params": "DispatchParams", "result": "any" },

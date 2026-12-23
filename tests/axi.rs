@@ -4,6 +4,7 @@
 //! only, the session hooks (Claude Code, Codex, `OpenCode`) and the skill. The TOON encoder's
 //! reference vectors are checked in the plugin crate (`plugins/axi/tests/toon.rs`).
 
+mod plugin_support;
 mod secret_fixture;
 mod support;
 
@@ -555,6 +556,44 @@ fn a_request_shows_who_denied_it_and_why() {
         out.contains("orchestrator says: read the docs instead"),
         "{out}"
     );
+}
+
+/// A refusal by a plugin is told apart from a rule's, and a broken plugin from both.
+#[test]
+fn a_refusal_by_a_plugin_names_it() {
+    for (name, body, code, says) in [
+        (
+            "office-hours",
+            r#"printf '{"levels":{"github:acme/app#contents=write":"deny"},"reason":"not now"}'"#,
+            "grant.denied_by_plugin",
+            "refused by plugin office-hours: ",
+        ),
+        (
+            "broken-one",
+            "exit 1",
+            "grant.plugin_failed",
+            "cy plugin disable broken-one",
+        ),
+    ] {
+        let env = axi_box();
+        let dir = env.dir.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = format!(
+            "name = \"{name}\"\nversion = \"1\"\nkind = \"script\"\n[guard]\nrun = \"./guard.sh\"\n"
+        );
+        std::fs::write(dir.join("cylinder-plugin.toml"), manifest).unwrap();
+        plugin_support::script(&dir, "guard.sh", &format!("cat > /dev/null\n{body}"));
+        let added = env
+            .cy()
+            .args(["plugin", "add", dir.to_str().unwrap(), "--unsigned"])
+            .output()
+            .unwrap();
+        assert!(added.status.success(), "{}", show(&added));
+        let out = ok(&axi(&env, &["grant", "w1", "--repo", "acme/app"]), 1);
+        assert!(out.contains(&format!("\ncode: {code}\n")), "{out}");
+        assert!(out.contains(says), "{out}");
+        assert!(!out.contains("cy policy check"), "{out}");
+    }
 }
 
 #[test]

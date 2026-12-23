@@ -324,8 +324,8 @@ fn auto_view_writes_a_private_kubeconfig_without_printing_the_token() {
 }
 
 #[test]
-fn view_is_pending_without_an_auto_rule() {
-    let home = home("");
+fn view_is_pending_when_the_owner_wants_to_be_asked() {
+    let home = home("[[rule]]\ncapability = \"k8s:*#view\"\nverdict = \"strong\"\n");
     assert_eq!(import(&home, "prod-data", MINTER_TOKEN).0, 0);
     let out_file = home.dir.path().join("view");
     let (code, out, _) = run(home.cy().args([
@@ -743,9 +743,324 @@ fn view_is_unchanged_with_roles_declared() {
         assert_eq!(config["contexts"][0]["context"]["namespace"], "cylinder");
         assert_no_tokens(&[&out, &err]);
     }
-    assert!(
-        !audit_actions(&home)
-            .iter()
-            .any(|(a, _)| a == "k8s.role.mint")
+    let minted: Vec<_> = audit_actions(&home)
+        .into_iter()
+        .filter(|(a, _)| ["k8s.view.mint", "k8s.role.mint"].contains(&a.as_str()))
+        .collect();
+    let view = ("k8s.view.mint".to_owned(), "acme-data".to_owned());
+    assert_eq!(minted, [view.clone(), view]);
+}
+
+/// Rules without a requester, as an owner writes them: whoever is not in a grant gets every
+/// kubeconfig they name, a job gets none and is told why.
+#[test]
+fn rules_for_everyone_serve_calls_outside_a_grant() {
+    let second = "agent-pod-runner";
+    let token = "podtokPLANTED0123456789";
+    let roles = format!(
+        "{ROLES}\n[plugins.k8s.config.roles.pod-runner]\nnamespace = \"work\"\nrules = [\n  \
+         {{ api_groups = [\"\"], resources = [\"pods\"], verbs = [\"create\"] }},\n]\n"
     );
+    let names = ["view", "dagster-operator", "pod-runner"];
+    let policy = names
+        .map(|n| format!("[[rule]]\ncapability = \"k8s:acme-data#{n}\"\nverdict = \"auto\"\n"))
+        .concat();
+    let home = role_home(&policy, &roles, &operator_rules());
+    let fix = home.fix();
+    let may_mint = rule(
+        &[""],
+        &["serviceaccounts/token"],
+        &["agent-viewer", OPERATOR, second],
+        &["create"],
+    );
+    std::fs::write(
+        fix.join(format!("rules.{MINTER_TOKEN}.cylinder")),
+        review(&[may_mint]),
+    )
+    .unwrap();
+    std::fs::write(fix.join(format!("token.{second}")), token).unwrap();
+    std::fs::write(
+        fix.join(format!("rules.{token}.work")),
+        review(&[rule(&[""], &["pods"], &[], &["create"])]),
+    )
+    .unwrap();
+    std::fs::write(fix.join(format!("rules.{token}")), review(&[])).unwrap();
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    for name in names {
+        let file = home.dir.path().join(name);
+        let call = |job: bool| {
+            let mut cmd = home.cy();
+            if job {
+                cmd.env("CYLINDER_GRANT", "g_0123456789abcdef");
+            }
+            cmd.args(["k8s", "kubeconfig", "acme-data", "--role", name, "--out"])
+                .arg(&file);
+            run(&mut cmd)
+        };
+        let (code, out, err) = call(true);
+        assert_eq!(code, 3, "{name}: {out}{err}");
+        assert!(out.contains("comes from inside a grant"), "{out}");
+        assert!(out.contains("outside `cy run`"), "{out}");
+        assert!(!file.exists());
+        let (code, out, err) = call(false);
+        assert_eq!(code, 0, "{name}: {out}{err}");
+        assert!(file.exists());
+    }
+}
+
+// The guards of installed plugins: a kubeconfig goes out at once and without a grant.
+
+/// Installs a script guard that runs `body`; what it was asked is in `asked.json`.
+fn guard(home: &Home, name: &str, body: &str) {
+    let dir = home.dir.path().join("src").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = format!(
+        "name = \"{name}\"\nversion = \"1\"\nkind = \"script\"\n[guard]\nrun = \"./guard.sh\"\n"
+    );
+    std::fs::write(dir.join("cylinder-plugin.toml"), manifest).unwrap();
+    let asked = home.dir.path().join("asked.json");
+    let script = dir.join("guard.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\ncat > '{}'\n{body}\n", asked.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let policy = home.config().join("policy.toml");
+    let rules = std::fs::read_to_string(&policy).unwrap();
+    let allow = "[[rule]]\ncapability = \"cylinder:plugins/*#install\"\nverdict = \"auto\"\n";
+    std::fs::write(&policy, format!("{rules}\n{allow}")).unwrap();
+    let (code, out, err) =
+        run(home
+            .cy()
+            .args(["plugin", "add", dir.to_str().unwrap(), "--unsigned"]));
+    assert_eq!(code, 0, "{out}{err}");
+}
+
+fn asked(home: &Home) -> Option<Value> {
+    let text = std::fs::read_to_string(home.dir.path().join("asked.json")).ok()?;
+    Some(serde_json::from_str(&text).unwrap())
+}
+
+fn says(answer: &Value) -> String {
+    format!("printf '%s' '{answer}'")
+}
+
+fn records(home: &Home, action: &str) -> Vec<Value> {
+    let journal = cylinder::state::open(&home.state()).unwrap();
+    cylinder_core::audit::records(journal.store())
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.action == action)
+        .map(|r| serde_json::from_str(&r.data).unwrap())
+        .collect()
+}
+
+const VIEW_CAP: &str = "k8s:acme-data#view";
+const ROLE_CAP: &str = "k8s:acme-data#dagster-operator";
+
+/// A home where policy hands out both kinds, with one guard.
+fn guarded_home(name: &str, body: &str) -> Home {
+    let home = role_home(
+        &format!("{AUTO_VIEW}{AUTO_OPERATOR}"),
+        ROLES,
+        &operator_rules(),
+    );
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    guard(&home, name, body);
+    home
+}
+
+/// The view and the role kubeconfig: capability, arguments and the start of the audit action.
+const KINDS: [(&str, &[&str], &str); 2] = [
+    (VIEW_CAP, &[], "k8s.view"),
+    (ROLE_CAP, &["--role", "dagster-operator"], "k8s.role"),
+];
+
+#[test]
+fn a_guard_refuses_a_kubeconfig_the_rules_allow() {
+    for (capability, args, action) in KINDS {
+        let answer = json!({ "levels": { capability: "deny" }, "reason": "not at night" });
+        let home = guarded_home("office-hours", &says(&answer));
+        let file = home.dir.path().join("kubeconfig");
+        let (code, out, err) = role_kubeconfig(&home, &file, args);
+        assert_eq!(code, 4, "{out}{err}");
+        assert!(
+            out.contains("refused by plugin office-hours: \"not at night\""),
+            "{out}"
+        );
+        let (code, out, _) = role_kubeconfig(&home, &file, &[args, &["--json"]].concat());
+        assert_eq!(code, 4);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["code"], "grant.denied_by_plugin", "{v}");
+        assert_eq!(v["plugin"], "office-hours");
+        assert_eq!(v["reason"], "not at night");
+        assert!(!file.exists());
+        assert!(!home.log("kubectl.log").contains("--duration=3600s"));
+        let audit = records(&home, &format!("{action}.refused"));
+        assert_eq!(audit.len(), 2);
+        assert_eq!(audit[0]["decided_by"], "plugin");
+        assert_eq!(audit[0]["plugin"], "office-hours");
+        assert_eq!(audit[0]["capability"], capability);
+        assert_eq!(
+            records(&home, &format!("{action}.mint")),
+            Vec::<Value>::new()
+        );
+    }
+}
+
+#[test]
+fn a_broken_guard_refuses_a_kubeconfig() {
+    let home = guarded_home("broken-one", "exit 1");
+    let file = home.dir.path().join("kubeconfig");
+    for (_, args, _) in KINDS {
+        let (code, out, err) = role_kubeconfig(&home, &file, args);
+        assert_eq!(code, 4, "{out}{err}");
+        assert!(out.contains("cy plugin disable broken-one"), "{out}");
+        assert!(!file.exists());
+    }
+}
+
+/// Nobody approves a kubeconfig, so one that a guard raises is not minted.
+#[test]
+fn a_kubeconfig_a_guard_raises_is_not_minted() {
+    for (capability, args, action) in KINDS {
+        let answer = json!({ "levels": { capability: "word" }, "reason": "ask first" });
+        let home = guarded_home("careful", &says(&answer));
+        let file = home.dir.path().join("kubeconfig");
+        let (code, out, err) = role_kubeconfig(&home, &file, args);
+        assert_eq!(code, 3, "{out}{err}");
+        assert!(
+            out.contains("raised to word by plugin careful, which says: \"ask first\""),
+            "{out}"
+        );
+        assert!(out.contains("cy plugin disable careful"), "{out}");
+        assert!(!file.exists());
+        let audit = records(&home, &format!("{action}.refused"));
+        assert_eq!(audit[0]["verdict"], "word");
+        assert_eq!(audit[0]["plugin"], "careful");
+    }
+}
+
+#[test]
+fn a_guard_shortens_a_kubeconfig() {
+    let home = guarded_home("short", &says(&json!({ "max_ttl_ms": 900_000 })));
+    let file = home.dir.path().join("kubeconfig");
+    for (_, args, action) in KINDS {
+        let (code, out, err) = role_kubeconfig(&home, &file, args);
+        assert_eq!(code, 0, "{out}{err}");
+        assert!(
+            out.contains("lifetime shortened to 15m by plugin short"),
+            "{out}"
+        );
+        let audit = records(&home, &format!("{action}.mint"));
+        assert_eq!(audit[0]["guards"][0]["max_ttl_ms"], 900_000);
+    }
+    let log = home.log("kubectl.log");
+    for account in ["agent-viewer", OPERATOR] {
+        let minted = format!("create token {account} --duration=900s");
+        assert!(log.contains(&minted), "{log}");
+        assert!(!log.contains(&format!("create token {account} --duration=3600s")));
+    }
+    // It lengthens nothing.
+    let (code, out, _) = role_kubeconfig(&home, &file, &["--duration-secs", "600"]);
+    assert_eq!(code, 0);
+    assert!(!out.contains("shortened"), "{out}");
+    assert!(
+        home.log("kubectl.log")
+            .contains("agent-viewer --duration=600s")
+    );
+}
+
+/// Kubernetes gives no token for less than ten minutes. A guard that wants less gets a refusal, not
+/// a longer token than it allowed.
+#[test]
+fn a_lifetime_kubernetes_cannot_give_is_a_refusal() {
+    let answer = json!({ "max_ttl_ms": 300_000, "reason": "briefly" });
+    let home = guarded_home("short", &says(&answer));
+    let file = home.dir.path().join("kubeconfig");
+    let (code, out, err) = role_kubeconfig(&home, &file, &[]);
+    assert_eq!(code, 4, "{out}{err}");
+    assert!(
+        out.contains("refused by plugin short: \"briefly\""),
+        "{out}"
+    );
+    assert!(
+        out.contains("at most 5m, and this access cannot be given for less than 10m"),
+        "{out}"
+    );
+    assert!(!file.exists());
+    assert_eq!(records(&home, "k8s.view.refused")[0]["plugin"], "short");
+}
+
+#[test]
+fn a_guard_sees_who_wants_a_kubeconfig_and_for_how_long() {
+    let home = guarded_home("watcher", "printf '{}'");
+    let file = home.dir.path().join("kubeconfig");
+    let (code, out, err) = role_kubeconfig(
+        &home,
+        &file,
+        &["--role", "dagster-operator", "--duration-secs", "1200"],
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    let seen = asked(&home).unwrap();
+    assert_eq!(seen["requester"]["role"], "orchestrator");
+    assert_eq!(seen["max_ttl_ms"], 1_200_000);
+    assert_eq!(
+        seen["capabilities"],
+        json!([{ "capability": ROLE_CAP, "level": "auto", "labels": [] }])
+    );
+    // A job, where a rule allows it.
+    let policy = home.config().join("policy.toml");
+    let rules = std::fs::read_to_string(&policy).unwrap();
+    let job = "[[rule]]\ncapability = \"k8s:*#view\"\nverdict = \"auto\"\nrequester = \"job\"\n";
+    std::fs::write(&policy, format!("{rules}\n{job}")).unwrap();
+    let args = ["k8s", "kubeconfig", "acme-data", "--out"];
+    let (code, out, err) = run(home
+        .cy()
+        .env("CYLINDER_GRANT", "g_123")
+        .args(args)
+        .arg(&file));
+    assert_eq!(code, 0, "{out}{err}");
+    let seen = asked(&home).unwrap();
+    assert_eq!(seen["requester"]["role"], "job");
+    assert_eq!(seen["requester"]["parent_grant"], "g_123");
+}
+
+/// Nothing is asked when nothing would be handed out: the rules refuse, or the call is wrong.
+#[test]
+fn no_guard_is_asked_about_a_kubeconfig_nobody_gets() {
+    let home = guarded_home("watcher", "printf '{}'");
+    let file = home.dir.path().join("kubeconfig");
+    assert_eq!(
+        role_kubeconfig(&home, &file, &["--duration-secs", "60"]).0,
+        2
+    );
+    assert_eq!(asked(&home), None);
+    let policy = home.config().join("policy.toml");
+    let rules = std::fs::read_to_string(&policy).unwrap();
+    std::fs::write(&policy, rules.replace("\"auto\"", "\"word\"")).unwrap();
+    for (_, args, _) in KINDS {
+        assert_eq!(role_kubeconfig(&home, &file, args).0, 3);
+    }
+    assert_eq!(asked(&home), None);
+}
+
+/// Scripts call this all day. Without an installed plugin the result, the record and the programs
+/// started are what they were before guards, and settings only a guard would be told are not read.
+#[test]
+fn without_plugins_a_kubeconfig_costs_nothing_more() {
+    let home = home(AUTO_VIEW);
+    assert_eq!(import(&home, "acme-data", MINTER_TOKEN).0, 0);
+    let config = home.config().join("cylinder.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n[grants]\nmax_ttl = \"never\"\n")).unwrap();
+    let before = home.log("kubectl.log").lines().count();
+    let file = home.dir.path().join("kubeconfig");
+    let (code, out, err) = role_kubeconfig(&home, &file, &["--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert!(v.get("guards").is_none(), "{v}");
+    assert!(records(&home, "k8s.view.mint")[0].get("guards").is_none());
+    assert_eq!(home.log("kubectl.log").lines().count(), before + 1);
 }

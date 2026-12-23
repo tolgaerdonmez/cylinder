@@ -223,7 +223,7 @@ impl Inner {
             })?;
         let signed = manifest::verify(&text, &sig, owner_key)
             .map_err(|e| Error::Failed(format!("{project}: {e}")))?;
-        if signed.project != project.as_str() {
+        if !project.is(&signed.project) {
             return Err(Error::Failed(format!(
                 "{project}: the secrets manifest is for `{}`",
                 signed.project
@@ -417,7 +417,7 @@ pub async fn verify(
             .await?
             .ok_or_else(|| Error::Failed("the secrets manifest is not signed".to_owned()))?;
         let m = manifest::verify(&text, &sig, key)?;
-        if m.project == project.as_str() {
+        if project.is(&m.project) {
             Ok(m)
         } else {
             Err(Error::Failed(format!(

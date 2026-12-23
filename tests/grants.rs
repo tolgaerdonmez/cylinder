@@ -1984,10 +1984,10 @@ fn a_partial_grant_never_falls_back_to_the_user_token() {
             "{v}"
         );
         let v = env.json(&["grant", "show", &g]).1;
-        assert_eq!(v["state"], "failed");
+        assert_eq!(v["state"], "approved", "the approval still counts");
         let error = v["error"].as_str().unwrap();
         assert!(error.contains("not issued with the user token"), "{error}");
-        assert!(records(&env, "grant.failed", &g)[0]["error"].is_string());
+        assert!(records(&env, "grant.issue_failed", &g)[0]["error"].is_string());
         assert_eq!(records(&env, "lease.minted", &g).len(), 0);
         assert!(credential(&env, &g, "acme/app").is_err());
         let mut st = env.fake.state();

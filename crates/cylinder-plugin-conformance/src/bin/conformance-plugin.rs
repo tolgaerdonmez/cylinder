@@ -1,7 +1,7 @@
 //! The conformance sample as a prebuilt Rust binary (built with the Rust SDK). Same behaviour as
 //! `plugins/samples/conformance-py` and `conformance-ts`, with the suffix `rs`.
 
-use cylinder_plugin_sdk::protocol::{CommandRunResult, ProviderIssueResult};
+use cylinder_plugin_sdk::protocol::{CommandRunResult, GuardReviewResult, ProviderIssueResult};
 use cylinder_plugin_sdk::rpc::RpcError;
 use cylinder_plugin_sdk::serve::{Context, HandlerResult, Plugin};
 use serde_json::{Value, json};
@@ -136,6 +136,41 @@ fn main() {
             Ok(CommandRunResult {
                 exit: 0,
                 output: format!("hello from {NAME}: {}", args.join(" ")),
+            })
+        })
+        .guard(|_, request| {
+            let names: Vec<String> = request
+                .capabilities
+                .into_iter()
+                .map(|c| c.capability)
+                .collect();
+            let has = |word: &str| names.iter().any(|n| n.contains(word));
+            if has("crash") {
+                std::process::exit(3);
+            }
+            if has("hang") {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3600));
+                }
+            }
+            if has("flood") {
+                let line = "x".repeat(65536);
+                loop {
+                    print!("{line}");
+                }
+            }
+            let levels: std::collections::BTreeMap<String, String> = names
+                .into_iter()
+                .filter(|n| n.contains("forbidden"))
+                .map(|n| (n, "deny".to_owned()))
+                .collect();
+            if levels.is_empty() {
+                return Ok(GuardReviewResult::default());
+            }
+            Ok(GuardReviewResult {
+                levels,
+                max_ttl_ms: Some(600_000),
+                reason: Some(format!("refused by {S}")),
             })
         })
         .provider(&format!("sample-{S}"), |_, params| {

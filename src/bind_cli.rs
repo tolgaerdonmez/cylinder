@@ -169,14 +169,15 @@ fn pin(dir: &Path, project: &str, name: &str, value: Option<Pin>) -> Result<bool
         State::Ready(root) => root,
         _ => root::require(dir)?,
     };
-    let entry = root.bound.entry(project.to_owned()).or_default();
-    match value {
-        Some(p) => {
-            entry.insert(name.to_owned(), p);
+    // One pin per binding, also when the project was named in another case before.
+    for (known, pins) in &mut root.bound {
+        if known.eq_ignore_ascii_case(project) {
+            pins.remove(name);
         }
-        None => {
-            entry.remove(name);
-        }
+    }
+    if let Some(pin) = value {
+        let pins = root.bound.entry(project.to_owned()).or_default();
+        pins.insert(name.to_owned(), pin);
     }
     root.bound.retain(|_, b| !b.is_empty());
     root.save()?;
@@ -347,7 +348,7 @@ async fn default_branch(
         })?;
         let signed = manifest::verify(&text, &sig, owner_key)
             .map_err(|e| Error::Failed(format!("{project}: {e}")))?;
-        if signed.project != project.as_str() {
+        if !project.is(&signed.project) {
             return Err(Error::Failed(format!(
                 "{project}: the secrets manifest is for `{}`",
                 signed.project

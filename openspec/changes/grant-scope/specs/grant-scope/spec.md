@@ -85,7 +85,7 @@ When a `once` grant has a stored command, `cy run --grant <id>` SHALL start that
 - **THEN** it is refused with `run.command_differs` and the grant's one run is not used
 
 ### Requirement: An extension is served through the job's own lease
-When a token for a repository is asked for with a grant's lease, cylinder SHALL mint it under the newest active child of that grant with scope `job` that covers the repository, and under the grant itself when there is none. The `lease.minted` audit record SHALL be the child's and SHALL name the parent. The parent's record SHALL NOT change.
+When a token for a repository is asked for with a grant's lease, cylinder SHALL mint it under the newest active child of that grant with scope `job` that covers the repository, and under the grant itself when there is none. The `lease.minted` audit record SHALL be the child's and SHALL name the parent and the other children. The parent's record SHALL NOT change.
 
 #### Scenario: The job reaches the new repository with its own lease
 - **WHEN** a job whose grant covers `acme/app` has an active `job` child for `acme/lib` and asks for a token for `acme/lib` with its own lease
@@ -98,6 +98,13 @@ When a token for a repository is asked for with a grant's lease, cylinder SHALL 
 #### Scenario: A grant for one run is not an extension
 - **WHEN** a job has an active `once` child for `acme/lib` and asks for a token for `acme/lib` with its own lease
 - **THEN** it is refused as not covered
+
+### Requirement: An extension takes nothing away
+In `app-bot` mode the token of an extension SHALL also carry, for that repository, what the parent and its other live `job` children have there. It SHALL be revoked with the first of these children that ends, and SHALL NOT be served after that.
+
+#### Scenario: More access on the same repository
+- **WHEN** a job that may write contents of `acme/app` gets a `job` child for `workflows=write` there and asks for a token with its own lease
+- **THEN** the token has both permissions, and after the child has ended the job's next token has only the first
 
 ### Requirement: The scope is shown wherever the grant is
 The result of a child grant, `cy grant show`, `cy grant list` and the grant the box reports to the hub SHALL carry its `scope` and its `command`. The result of an approved `once` grant SHALL say how to run it; the result of an approved `job` grant SHALL say that the job's own workspace now covers it.

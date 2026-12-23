@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::project::ProjectState;
 use super::{Capability, Decision, Verdict};
+use crate::plugins::guards::Note;
 
 /// The longest requester reason shown, in characters.
 pub const MAX_REASON: usize = 200;
@@ -421,6 +422,16 @@ impl Prompt {
         if let Some(why) = why {
             self.risk
                 .push(Risk::new(Level::Warn, format!("escalated: {why}")));
+        }
+        self
+    }
+
+    /// The same prompt with what the guards of installed plugins did, one line each. The line is
+    /// cylinder's; the plugin's reason stands in it in quotes, marked as what the plugin says.
+    #[must_use]
+    pub fn guarded(mut self, notes: &[Note]) -> Self {
+        for line in notes.iter().flat_map(Note::lines) {
+            self.risk.push(Risk::new(Level::Warn, one_line(&line)));
         }
         self
     }

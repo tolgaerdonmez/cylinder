@@ -15,6 +15,7 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::kernel::capability::without_git;
 use crate::kernel::{LabelRule, ProjectLayer, ProjectRules, RuleSet};
 
 /// The project's rules, relative to the repository root.
@@ -22,10 +23,39 @@ pub const POLICY_FILE: &str = ".cylinder/policy.toml";
 /// The project's manifest (labels, resources), relative to the repository root.
 pub const MANIFEST_FILE: &str = ".cylinder/cylinder.toml";
 
-/// A project name, `owner/repo`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+/// A project name, `owner/repo`, as it was written. Two names are the same project whatever their
+/// case, as on GitHub.
+#[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 pub struct ProjectId(String);
+
+impl PartialEq for ProjectId {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(&other.0)
+    }
+}
+
+impl Eq for ProjectId {}
+
+impl std::hash::Hash for ProjectId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_ascii_lowercase().hash(state);
+    }
+}
+
+impl PartialOrd for ProjectId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ProjectId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0
+            .to_ascii_lowercase()
+            .cmp(&other.0.to_ascii_lowercase())
+    }
+}
 
 fn segment(s: &str) -> bool {
     !s.is_empty()
@@ -38,14 +68,18 @@ fn segment(s: &str) -> bool {
 }
 
 impl ProjectId {
-    /// Parses `owner/repo` (each part `[A-Za-z0-9._-]+`, not `.`/`..`, not starting with `-`).
+    /// Parses `owner/repo` (each part `[A-Za-z0-9._-]+`, not `.`/`..`, not starting with `-`). A trailing
+    /// `.git` is not part of the name.
     ///
     /// # Errors
     ///
     /// What is wrong with the name.
     pub fn parse(s: &str) -> Result<Self, String> {
-        match s.split_once('/') {
-            Some((owner, repo)) if segment(owner) && segment(repo) => Ok(Self(s.to_owned())),
+        let name = without_git(s);
+        match name.split_once('/') {
+            Some((owner, repo)) if segment(owner) && segment(repo) && without_git(repo) == repo => {
+                Ok(Self(name.to_owned()))
+            }
             _ => Err(format!(
                 "invalid project `{}`: expected owner/repo with [A-Za-z0-9._-] parts",
                 s.chars().take(80).collect::<String>()
@@ -57,6 +91,12 @@ impl ProjectId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether `name` is this project.
+    #[must_use]
+    pub fn is(&self, name: &str) -> bool {
+        self.0.eq_ignore_ascii_case(name)
     }
 
     /// The owner part.
@@ -205,6 +245,10 @@ pub trait ProjectSource: Send + Sync {
         project: &ProjectId,
         offline: bool,
     ) -> BoxFuture<'static, Result<ProjectInputs, String>>;
+
+    /// Whether a commit of `project` was read before, so that its policy can be known without the
+    /// network.
+    fn known(&self, project: &ProjectId) -> bool;
 
     /// The text of `path` (under `.cylinder/`) at `commit`, a commit this source resolved
     /// earlier; `Ok(None)` when the file is absent. The default refuses, so a source that

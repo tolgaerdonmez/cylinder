@@ -126,6 +126,22 @@ def hello(ctx, args):
     return {"exit": 0, "output": "hello from %s: %s" % (NAME, " ".join(args))}
 
 
+@plugin.guard
+def review(ctx, request):
+    names = [c["capability"] for c in request["capabilities"]]
+    if any("crash" in n for n in names):
+        os._exit(3)
+    if any("hang" in n for n in names):
+        threading.Event().wait()
+    if any("flood" in n for n in names):
+        while True:
+            os.write(1, b"x" * 65536)
+    levels = {n: "deny" for n in names if "forbidden" in n}
+    if not levels:
+        return None
+    return {"levels": levels, "max_ttl_ms": 600000, "reason": "refused by " + S}
+
+
 @plugin.provider("sample-" + S)
 def issue(ctx, params):
     if "crash" in params["capability"]:

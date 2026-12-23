@@ -22,7 +22,7 @@ Runtime diagnostics SHALL report, for every fiber, its scope path, and for every
 
 #### Scenario: Plugins listed
 - **WHEN** `cy doctor` runs with no owner config
-- **THEN** it lists `policy-layers` and `project-git` as active, and `github-app` and `workspace-fs` as pending (waiting for the journal) without making the report unhealthy
+- **THEN** it lists `project-git` as active, and `github-app` and `workspace-fs` as pending (waiting for the journal) without making the report unhealthy
 
 ### Requirement: Doctor health
 A plugin that failed or stopped (not active and not merely waiting for a service), a malformed owner config or a malformed project policy SHALL make the `cy doctor` report unhealthy, and an owner config error SHALL name the file and line. A project that was never fetched SHALL be reported as `unresolved` without making the report unhealthy.

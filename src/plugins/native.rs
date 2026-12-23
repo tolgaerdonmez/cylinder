@@ -1,7 +1,5 @@
 //! The first-party (native) plugins `cy` loads from configuration.
 //!
-//! - `policy-layers` provides `policy`: it dispatches `policy/decide` with the kernel's floor as
-//!   the innermost default.
 //! - `project-git` provides `project-source` through private bare repositories. The host
 //!   intercepts its config with the state directory and the owner's URL overrides.
 //! - `secrets-sops` provides `secrets`: granted keys from sops files on the resolved default
@@ -14,8 +12,8 @@
 //! - `boxes-ssh` ([`crate::boxes::BoxesPlugin`]) provides `boxes`: remote boxes over SSH.
 //! - `github-app` ([`GithubPlugin`]) provides `github`.
 //!
-//! All are ordinary plugins: disabling one and providing its service from another plugin works.
-//! [`crate::host::Host`] boots them.
+//! They are cylinder's own code: an installed plugin can neither replace one nor take its name (see
+//! [`super::names`]). [`crate::host::Host`] boots them.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -27,7 +25,6 @@ use serde::Deserialize;
 
 use crate::github::GithubPlugin;
 use crate::k8s::{self, Kube, KubectlProvider, MAX_DURATION_SECS, Role};
-use crate::kernel::{Policy, PolicyLayers};
 use crate::project::git::GitSource;
 use crate::project::{ProjectId, ProjectSource};
 use crate::secrets::sops::Sops;
@@ -39,31 +36,6 @@ use crate::workspace::WorkspacePlugin;
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NoConfig {}
-
-/// The `policy-layers` plugin.
-pub struct PolicyLayersPlugin;
-
-impl Plugin for PolicyLayersPlugin {
-    const NAME: &'static str = "policy-layers";
-    type Config = NoConfig;
-    type Deps = ();
-
-    fn provides() -> &'static [&'static str] {
-        &["policy"]
-    }
-
-    fn apply(
-        ctx: Ctx,
-        _config: NoConfig,
-        (): (),
-    ) -> impl Future<Output = Result<(), BoxError>> + Send {
-        let policy = Arc::new(PolicyLayers::new(ctx.clone())) as Arc<dyn Policy>;
-        std::future::ready(
-            ctx.provide(&<dyn Policy>::key(), policy)
-                .map_err(Into::into),
-        )
-    }
-}
 
 /// `project-git` settings.
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -287,7 +259,6 @@ pub fn catalog() -> Catalog {
     catalog.register::<crate::boxes::BoxesPlugin>();
     catalog.register::<GithubPlugin>();
     catalog.register::<K8sPlugin>();
-    catalog.register::<PolicyLayersPlugin>();
     catalog.register::<ProjectGitPlugin>();
     catalog.register::<SecretsSopsPlugin>();
     catalog.register::<SshKeysPlugin>();

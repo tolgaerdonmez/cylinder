@@ -1,6 +1,6 @@
-//! The plugin host for one command: a `cylinder-core` runtime with the kernel's guard, the host
+//! The plugin host for one command: a `cylinder-core` runtime with the host
 //! services (journal, root store, clock, box name) and the first-party plugins the owner config
-//! enables (by default `github-app`, `k8s`, `policy-layers`, `project-git`, `secrets-sops`,
+//! enables (by default `github-app`, `k8s`, `project-git`, `secrets-sops`,
 //! `ssh-keys` and `workspace-fs`; see
 //! [`crate::plugins`]).
 
@@ -12,7 +12,6 @@ use crate::app::App;
 use crate::clock::Clock;
 use crate::github::{BoxName, GithubPlugin, GithubService};
 use crate::k8s::Kube;
-use crate::kernel::Kernel;
 use crate::output::{CyError, CyResult};
 use crate::plugins::native::{K8sPlugin, ProjectGitPlugin, catalog};
 use crate::project::ProjectSource;
@@ -28,8 +27,6 @@ impl Service for dyn Clock {
 pub struct Host {
     /// The runtime.
     pub runtime: Runtime,
-    /// The kernel over the built-in and owner layers.
-    pub kernel: Kernel,
     /// The loaded plugins, or the config error that stopped every plugin from starting.
     pub plugins: Result<Vec<FiberHandle>, ConfigError>,
     journal: Option<Arc<Journal>>,
@@ -65,8 +62,6 @@ impl Host {
     /// A host service cannot be provided.
     pub async fn boot(app: &App, journal: Option<Arc<Journal>>) -> CyResult<Self> {
         let runtime = Runtime::new();
-        let kernel = app.config.owner.kernel();
-        kernel.install(&runtime, Vec::new());
         let ctx = runtime.ctx();
         if let Some(journal) = &journal {
             ctx.provide(&Journal::key(), journal.clone())?;
@@ -103,7 +98,6 @@ impl Host {
         let plugins = catalog().load(&ctx, &app.config.owner.config).await;
         Ok(Self {
             runtime,
-            kernel,
             plugins,
             journal,
         })

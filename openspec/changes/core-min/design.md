@@ -21,7 +21,7 @@ Constraints that shape the approach: safe Rust only (`unsafe_code = "forbid"`), 
 - Grants, providers, GitHub, sops, root material, workspaces, approval factors (V2+).
 - The full policy model: default tables (P-2), project policy from a resolved commit and acceptance (P-4, P-5), the full capability grammar and prompt rules (P-10).
 - The plugin protocol and process plugins (V8); `emit` across a process boundary.
-- Linux privilege separation (V6): this phase only provides the row-authentication hook it will use.
+- Linux privilege separation (V6).
 - Encrypting stored handles to the box identity (L-5's token rows): the handle is opaque to the journal; the GitHub phase seals it before committing it.
 
 ## Approach
@@ -63,7 +63,7 @@ cylinder-core-macros                 #[derive(Inject)]
 
 ## Risks / Trade-offs
 
-- [macOS same-UID processes can rewrite the database, including the audit chain] → documented as accident-evident only on macOS (K-4, A-3); row authentication and chain signing activate with the Linux privileged user (V6).
+- [macOS same-UID processes can rewrite the database, including the audit chain] → documented as accident-evident only on macOS (K-4, A-3). On Linux the privileged user (V6) owns the database, so other users cannot write it. Rows are not signed: the key would belong to the same user as the database and protect nothing more.
 - [A crashed intent whose side effect already happened is compensated without a handle] → compensators must be idempotent and must work from the fiber record and fixed roots; the GitHub token kind additionally relies on the 1-hour token expiry.
 - [The generic "no path-like strings" payload check may reject a legitimate value] → kinds model such values as validated names, not paths; the check is part of the journal contract and documented on the payload trait.
 - [A long-running side effect could outlive its intent lease and be compensated by a concurrent gc] → the lease defaults to 15 minutes and the holder can renew it; gc never touches a row whose lease is live.

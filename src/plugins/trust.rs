@@ -14,6 +14,9 @@
 //!   signed = true
 //!   publisher = "acme"
 //!   enabled = true
+//!   guard = true             # it is asked about every new request (see `super::guards`)
+//!   guard_timeout = "5s"     # yours to add: how long it has for its answer, 1s to 30s
+//!   take_back = true         # disabled with open effects: loaded only to undo them
 //!   [plugins.greeter.config]
 //!   greeting = "hi"
 //!   ```
@@ -21,9 +24,9 @@
 //! - A `cylinder-plugin.sig` next to the manifest is an SSH signature (namespace
 //!   `cylinder-plugin`) over the line `sha256:<tree hash>`; it must verify against a publisher in
 //!   `[trust.publishers]` (`name = "ssh-ed25519 AAAA…"`). An unsigned plugin needs `--unsigned`.
-//! - Install, upgrade and `--abandon` are capabilities the kernel decides
-//!   (`cylinder:plugins/<name>#install`, `#abandon`), `strong` unless the owner's `policy.toml`
-//!   says otherwise.
+//! - Install, upgrade, `--abandon`, and turning off a plugin with a guard are capabilities the
+//!   kernel decides (`cylinder:plugins/<name>#install`, `#abandon`, `#disable`), `strong` unless the
+//!   owner's `policy.toml` says otherwise.
 //! - A project's `.cylinder/cylinder.toml` may only `requires = [...]` plugins: reported, never
 //!   installed.
 //! - A pin loads only when this machine's approval record (see [`approvals`](super::approvals))
@@ -32,6 +35,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -41,7 +45,7 @@ use cylinder_plugin_host::{Installed, Interpreter};
 use cylinder_plugin_sdk::manifest::{MANIFEST_FILE, Manifest, SIGNATURE_FILE};
 use serde::Serialize;
 use serde_json::{Value, json};
-use toml_edit::{DocumentMut, Item, Table, value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, value};
 
 use super::approvals::{self, Approval};
 use crate::kernel::{KernelConfig, RuleSet};
@@ -104,6 +108,48 @@ pub enum TrustError {
         /// Which kinds.
         kinds: String,
     },
+    /// The plugin counts on something this version of `cy` never calls.
+    #[error(
+        "plugin `{name}` would do less than it says: this version of cy never calls its {}",
+        what.join(", ")
+    )]
+    NeverCalled {
+        /// The plugin.
+        name: String,
+        /// Its providers and listeners that are never called.
+        what: Vec<String>,
+    },
+    /// The plugin uses a name that is cylinder's own.
+    #[error("plugin `{name}` cannot be installed: {why}")]
+    ReservedName {
+        /// The plugin.
+        name: String,
+        /// Which name, and what it belongs to.
+        why: String,
+    },
+}
+
+/// Refuses a plugin with a name that is cylinder's own (see [`super::names`]) or a part this version
+/// never calls (see [`super::never_called`]).
+///
+/// # Errors
+///
+/// [`TrustError::ReservedName`] or [`TrustError::NeverCalled`].
+pub fn check_manifest(manifest: &Manifest) -> Result<(), TrustError> {
+    if let Some(why) = super::names::problem(manifest) {
+        return Err(TrustError::ReservedName {
+            name: manifest.name.clone(),
+            why,
+        });
+    }
+    let what = super::never_called(manifest);
+    if what.is_empty() {
+        return Ok(());
+    }
+    Err(TrustError::NeverCalled {
+        name: manifest.name.clone(),
+        what,
+    })
 }
 
 impl TrustError {
@@ -120,6 +166,8 @@ impl TrustError {
             Self::Source(_) => "plugin-source",
             Self::HashMismatch { .. } => "plugin-hash-mismatch",
             Self::OpenEffects { .. } => "plugin-open-effects",
+            Self::NeverCalled { .. } => "plugin-never-called",
+            Self::ReservedName { .. } => "plugin-reserved-name",
         }
     }
 
@@ -137,6 +185,16 @@ impl TrustError {
             Self::AlreadyInstalled(name) => {
                 Some(format!("use `cy plugin upgrade {name} [<source>]`"))
             }
+            Self::NeverCalled { .. } => Some(
+                "a plugin that judges requests declares a `[guard]`; plugins cannot issue \
+                 capabilities yet"
+                    .to_owned(),
+            ),
+            Self::ReservedName { .. } => Some(
+                "a plugin cannot replace a part of cylinder or look like one; its author has to \
+                 rename it"
+                    .to_owned(),
+            ),
             Self::OpenEffects { .. } => Some(
                 "end the grants that own them first, or pass `--abandon` (a `strong` decision)"
                     .to_owned(),
@@ -152,6 +210,7 @@ fn io(path: &Path, e: &impl std::fmt::Display) -> TrustError {
 
 /// A plugin's pin in the owner config.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // each is a key of its own in the owner config
 pub struct Pin {
     /// The plugin name.
     pub name: String,
@@ -172,6 +231,15 @@ pub struct Pin {
     pub publisher: Option<String>,
     /// Whether it loads.
     pub enabled: bool,
+    /// Whether it is asked about every new request. It stands here so that a guard whose files are
+    /// gone still counts, and can be turned off without reading them.
+    pub guard: bool,
+    /// The owner's time limit for its answers, as written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guard_timeout: Option<String>,
+    /// Whether it is disabled but still undoes the effects it had open then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub take_back: bool,
 }
 
 /// The owner config, edited in place with its formatting kept.
@@ -201,6 +269,16 @@ impl OwnerConfig {
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| TrustError::Invalid(format!("{}: {e}", path.display())))?;
+        let entries = |item: &Item| {
+            item.as_table_like()
+                .is_some_and(|t| t.iter().all(|(_, entry)| entry.is_table_like()))
+        };
+        if !doc.get("plugins").is_none_or(entries) {
+            return Err(TrustError::Invalid(format!(
+                "{}: `plugins` and each entry in it must be tables",
+                path.display()
+            )));
+        }
         Ok(Self { path, doc })
     }
 
@@ -221,6 +299,7 @@ impl OwnerConfig {
                 .unwrap_or_default()
                 .to_owned()
         };
+        let flag = |t: &toml::Table, k: &str| t.get(k).and_then(toml::Value::as_bool);
         plugins
             .iter()
             .filter_map(|(name, entry)| {
@@ -238,18 +317,18 @@ impl OwnerConfig {
                         version: s(t, "version"),
                         hash: s(t, "hash"),
                         manifest: s(t, "manifest"),
-                        signed: t
-                            .get("signed")
-                            .and_then(toml::Value::as_bool)
-                            .unwrap_or(false),
+                        signed: flag(t, "signed").unwrap_or(false),
                         publisher: t
                             .get("publisher")
                             .and_then(toml::Value::as_str)
                             .map(str::to_owned),
-                        enabled: t
-                            .get("enabled")
-                            .and_then(toml::Value::as_bool)
-                            .unwrap_or(true),
+                        enabled: flag(t, "enabled").unwrap_or(true),
+                        guard: flag(t, "guard").unwrap_or(false),
+                        // Whatever else stands there is no time limit, and the guard then fails.
+                        guard_timeout: t
+                            .get("guard_timeout")
+                            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned)),
+                        take_back: flag(t, "take_back").unwrap_or(false),
                     },
                 ))
             })
@@ -262,51 +341,77 @@ impl OwnerConfig {
         self.pins().remove(name)
     }
 
-    fn entry(&mut self, name: &str) -> &mut Table {
+    /// The entry of `name`, which may be written as a table or inline.
+    fn entry(&mut self, name: &str) -> &mut dyn TableLike {
         let plugins = self.doc.entry("plugins").or_insert_with(|| {
             let mut t = Table::new();
             t.set_implicit(true);
             Item::Table(t)
         });
-        let plugins = plugins.as_table_mut().expect("[plugins] is a table");
+        let inline = plugins.is_inline_table();
         plugins
+            .as_table_like_mut()
+            .expect("checked when the file was read")
             .entry(name)
-            .or_insert_with(|| Item::Table(Table::new()))
-            .as_table_mut()
-            .expect("[plugins.<name>] is a table")
+            .or_insert_with(|| {
+                if inline {
+                    value(InlineTable::new())
+                } else {
+                    Item::Table(Table::new())
+                }
+            })
+            .as_table_like_mut()
+            .expect("checked when the file was read")
     }
 
-    /// Writes `pin`, keeping the entry's other keys (such as its `config`).
+    /// Writes `pin`, keeping the entry's other keys (such as its `config` and `guard_timeout`).
     pub fn set_pin(&mut self, pin: &Pin) {
         let t = self.entry(&pin.name);
-        t["source"] = value(pin.source.clone());
-        match &pin.resolved {
-            Some(r) => t["resolved"] = value(r.clone()),
-            None => {
-                t.remove("resolved");
+        let mut set = |key: &str, item: Option<Item>| match item {
+            Some(item) => {
+                t.insert(key, item);
             }
-        }
-        t["version"] = value(pin.version.clone());
-        t["hash"] = value(pin.hash.clone());
-        t["manifest"] = value(pin.manifest.clone());
-        t["signed"] = value(pin.signed);
-        match &pin.publisher {
-            Some(p) => t["publisher"] = value(p.clone()),
             None => {
-                t.remove("publisher");
+                t.remove(key);
             }
-        }
-        t["enabled"] = value(pin.enabled);
+        };
+        set("source", Some(value(pin.source.clone())));
+        set("resolved", pin.resolved.clone().map(value));
+        set("version", Some(value(pin.version.clone())));
+        set("hash", Some(value(pin.hash.clone())));
+        set("manifest", Some(value(pin.manifest.clone())));
+        set("signed", Some(value(pin.signed)));
+        set("publisher", pin.publisher.clone().map(value));
+        set("enabled", Some(value(pin.enabled)));
+        set("guard", pin.guard.then(|| value(true)));
+        set("take_back", pin.take_back.then(|| value(true)));
     }
 
-    /// Enables or disables `name`.
-    pub fn set_enabled(&mut self, name: &str, enabled: bool) {
-        self.entry(name)["enabled"] = value(enabled);
+    /// Enables `name`.
+    pub fn enable(&mut self, name: &str) {
+        let entry = self.entry(name);
+        entry.insert("enabled", value(true));
+        entry.remove("take_back");
+    }
+
+    /// Disables `name`; with `take_back` it still loads to undo the effects it has open.
+    pub fn disable(&mut self, name: &str, take_back: bool) {
+        let entry = self.entry(name);
+        entry.insert("enabled", value(false));
+        if take_back {
+            entry.insert("take_back", value(true));
+        } else {
+            entry.remove("take_back");
+        }
     }
 
     /// Removes `name`'s entry, config included.
     pub fn remove(&mut self, name: &str) {
-        if let Some(plugins) = self.doc.get_mut("plugins").and_then(Item::as_table_mut) {
+        if let Some(plugins) = self
+            .doc
+            .get_mut("plugins")
+            .and_then(Item::as_table_like_mut)
+        {
             plugins.remove(name);
         }
     }
@@ -569,16 +674,23 @@ pub fn verify_signature(
             "the owner config lists no trusted publishers".to_owned()
         ));
     }
-    let scratch = std::env::temp_dir().join(format!(
-        "cylinder-signers-{}-{}",
-        std::process::id(),
-        hash.get(7..19).unwrap_or("x")
-    ));
     let lines = publishers.iter().fold(String::new(), |mut s, (p, key)| {
         let _ = writeln!(s, "{p} namespaces=\"{NAMESPACE}\" {key}");
         s
     });
-    std::fs::write(&scratch, lines).map_err(|e| io(&scratch, &e))?;
+    // A new file of this user with a name nobody can guess: in a shared folder another user could
+    // otherwise prepare it and name the keys that count.
+    let scratch = std::env::temp_dir().join(format!(
+        "cylinder-signers-{}",
+        crate::fsutil::random_hex(16)
+    ));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&scratch)
+        .and_then(|mut f| f.write_all(lines.as_bytes()))
+        .map_err(|e| io(&scratch, &e))?;
     let mut found = None;
     for publisher in publishers.keys() {
         let mut cmd = Command::new("ssh-keygen");
@@ -702,6 +814,9 @@ pub fn pin(
         signed: candidate.publisher.is_some(),
         publisher: candidate.publisher.clone(),
         enabled,
+        guard: candidate.manifest.guard.is_some(),
+        guard_timeout: None,
+        take_back: false,
     };
     approvals::record(
         journal,
@@ -771,8 +886,45 @@ pub fn unapproved(pin: &Pin, approval: Option<&Approval>) -> Option<String> {
     }
 }
 
-/// Every enabled pinned plugin this machine approved and that is ready to load, and the
-/// problems of those that cannot.
+/// `pin` ready to load, with its config and its approved interpreter.
+///
+/// # Errors
+///
+/// In words, why it does not load on this machine: not approved here, or not in the store as
+/// pinned.
+pub fn ready(
+    state: &Path,
+    config: &OwnerConfig,
+    pin: &Pin,
+    approval: Option<&Approval>,
+) -> Result<Installed, String> {
+    if let Some(problem) = unapproved(pin, approval) {
+        return Err(problem);
+    }
+    let (manifest, dir) = stored_manifest(state, pin).map_err(|e| e.to_string())?;
+    Ok(Installed {
+        manifest,
+        dir,
+        config: config.plugin_config(&pin.name),
+        pin: Some(pin.hash.clone()),
+        interpreter: approval.and_then(|a| a.interpreter.clone()),
+    })
+}
+
+/// What is left of a disabled plugin that still has to undo its effects: its compensators, and the
+/// services they may need.
+fn take_back_only(mut installed: Installed) -> Installed {
+    let m = &mut installed.manifest;
+    m.provides.clear();
+    m.dispatch.clear();
+    m.listen.clear();
+    m.commands.clear();
+    m.guard = None;
+    installed
+}
+
+/// Every pinned plugin this machine approved and that is ready to load, and the problems of those
+/// that cannot. A disabled one loads only while it has effects to undo, and only for that.
 #[must_use]
 pub fn installed(
     state: &Path,
@@ -781,21 +933,14 @@ pub fn installed(
 ) -> (Vec<Installed>, Vec<(String, String)>) {
     let mut ok = Vec::new();
     let mut problems = Vec::new();
-    for pin in config.pins().into_values().filter(|p| p.enabled) {
-        let approval = approvals.get(&pin.name);
-        if let Some(problem) = unapproved(&pin, approval) {
-            problems.push((pin.name.clone(), problem));
+    for pin in config.pins().into_values() {
+        if !pin.enabled && !pin.take_back {
             continue;
         }
-        match stored_manifest(state, &pin) {
-            Ok((manifest, dir)) => ok.push(Installed {
-                manifest,
-                dir,
-                config: config.plugin_config(&pin.name),
-                pin: Some(pin.hash.clone()),
-                interpreter: approval.and_then(|a| a.interpreter.clone()),
-            }),
-            Err(e) => problems.push((pin.name.clone(), e.to_string())),
+        match ready(state, config, &pin, approvals.get(&pin.name)) {
+            Ok(installed) if pin.enabled => ok.push(installed),
+            Ok(installed) => ok.push(take_back_only(installed)),
+            Err(problem) => problems.push((pin.name, problem)),
         }
     }
     (ok, problems)

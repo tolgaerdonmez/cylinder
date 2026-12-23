@@ -212,6 +212,21 @@ fn outcome(ctx: &Ctx, g: &Node, existing: Option<bool>) -> Result<Node> {
                         .to_owned(),
                 ]));
             }
+            if let (Some("plugin"), Some(code)) = (g.str("decided_by"), g.str("code")) {
+                // cy's text names each plugin and, for a broken one, the owner's command.
+                let help = if code == "grant.plugin_failed" {
+                    "Tell the owner: the plugin has to work, or the owner turns it off; until then \
+                     every new request on this box is refused"
+                } else {
+                    "Do not ask for the same access again right away; the plugin's reason says what \
+                     it minds"
+                };
+                return Err(AxiError::new(
+                    format!("grant {id} is denied{}", reason.unwrap_or_default()),
+                    code,
+                )
+                .help(vec![help.to_owned()]));
+            }
             return Err(AxiError::new(
                 format!("grant {id} is denied{}", reason.unwrap_or_default()),
                 "denied",

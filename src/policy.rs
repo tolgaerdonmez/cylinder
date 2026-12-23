@@ -38,7 +38,6 @@ pub const OWNER_POLICY: &str = "policy.toml";
 pub const BUILTIN_LABEL: &str = "built-in cylinder.toml";
 /// The built-in config layer: the first-party plugins enabled by default.
 pub const BUILTIN_CONFIG: &str = "[plugins.boxes-ssh]\n[plugins.github-app]\n[plugins.k8s]\n\
-                                  [plugins.policy-layers]\n\
                                   [plugins.project-git]\n[plugins.secrets-sops]\n\
                                   [plugins.ssh-keys]\n[plugins.workspace-fs]\n";
 
@@ -100,6 +99,8 @@ pub struct Owner {
     pub projects: BTreeMap<ProjectId, ProjectEntry>,
     /// The owner's rules and labels.
     pub rules: RuleSet,
+    /// Whether the config pins any installed plugin; without one, no command looks for guards.
+    pub pinned: bool,
 }
 
 fn read(dir: &Path, name: &str) -> Result<Option<(String, String)>, ConfigError> {
@@ -157,7 +158,9 @@ impl Owner {
         let file: OwnerFile = set.get("")?;
         // Pinned third-party plugins (`[plugins.<name>] hash = …`) load through
         // `crate::plugins::Session`, not the native catalog.
-        let set = match config.and_then(|(f, t)| without_pinned(t).map(|t| (f, t))) {
+        let rest = config.and_then(|(f, t)| without_pinned(t).map(|t| (f, t)));
+        let pinned = rest.is_some();
+        let set = match rest {
             Some((f, text)) => {
                 ConfigSet::from_sources(&[(BUILTIN_LABEL, BUILTIN_CONFIG), (f, &text)])?
             }
@@ -183,20 +186,15 @@ impl Owner {
             kernel: file.kernel,
             projects,
             rules,
+            pinned,
         })
     }
 
-    /// The kernel over the built-in and owner layers.
+    /// The kernel that decides for `role`. Every command builds it here, so that they all answer
+    /// the same; the projects' own rules join it in [`crate::scope::Decider`].
     #[must_use]
-    pub fn kernel(&self) -> Kernel {
-        Kernel::new(
-            self.kernel.clone(),
-            Layers {
-                builtin: builtin::rules(),
-                owner: self.rules.clone(),
-                project: None,
-            },
-        )
+    pub fn kernel(&self, role: Requester) -> Kernel {
+        Kernel::new(self.kernel.clone(), layers(role, &self.rules))
     }
 
     /// The canonical URL overrides from `[projects]`.

@@ -39,4 +39,5 @@ pub mod secret_cli;
 pub mod secrets;
 pub mod sshkeys;
 pub mod state;
+pub mod tries;
 pub mod workspace;

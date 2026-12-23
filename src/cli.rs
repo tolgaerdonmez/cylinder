@@ -23,6 +23,7 @@ use crate::github::{Mode, oauth};
 use crate::grant::{self, NewGrant, approve};
 use crate::host::Host;
 use crate::k8s;
+use crate::kernel::Requester;
 use crate::output::{self, CyError, CyResult, EXIT_PENDING, Outcome, Report};
 use crate::plugins;
 use crate::privileged::{self, carry::Carry, request::Op};
@@ -280,6 +281,14 @@ enum GrantAction {
     },
 }
 
+fn requester(s: &str) -> Result<Requester, String> {
+    match s {
+        "orchestrator" => Ok(Requester::Orchestrator),
+        "job" => Ok(Requester::Job),
+        _ => Err("expected `orchestrator` or `job`".to_owned()),
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum PolicyCommand {
     /// Show each project's policy state: accepted, awaiting acceptance, malformed or none.
@@ -302,8 +311,12 @@ enum PolicyCommand {
         /// The requester's reason, shown last in the approval prompt.
         #[arg(long)]
         reason: Option<String>,
+        /// Decide for this requester; default: whoever runs the command.
+        #[arg(long = "as", value_name = "WHO", value_parser = requester)]
+        role: Option<Requester>,
     },
-    /// Accept the current default-branch content of a project's policy files (`strong`: Touch ID
+    /// Accept the current default-branch content of a project's policy files, so that rules it no
+    /// longer has stop counting. A project's policy only tightens (`strong`: Touch ID
     /// or the account password on a Mac whose owner key is in the Keychain, else the owner's
     /// passphrase at a terminal).
     Accept {
@@ -555,14 +568,21 @@ async fn dispatch(command: Command, json: bool) -> u8 {
             };
         }
         Command::Plugin { command } => {
-            if let Err(e) = maintain_and_sync(&app).await {
+            // Maintenance loads the installed plugins and may have to call one: turning a plugin off
+            // must not depend on that.
+            let disable = matches!(command, plugins::cli::PluginCommand::Disable { .. });
+            if !disable && let Err(e) = maintain_and_sync(&app).await {
                 return output::render_error(&e, json);
             }
             redact::disable_core_dumps();
-            return plugins::cli::run(command, &dirs(&app), json).await;
+            let code = plugins::cli::run(command, &app, json).await;
+            if disable {
+                sync_after(&app, false).await;
+            }
+            return code;
         }
         Command::External(args) => {
-            return plugins::cli::run_external(&args, &dirs(&app)).await;
+            return plugins::cli::run_external(&args, &app).await;
         }
         Command::Approvals(command) => {
             redact::disable_core_dumps();
@@ -694,6 +714,15 @@ async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
         }
         Command::Policy(PolicyCommand::Accept { project }) => send(Op::Accept { project }),
         Command::Box(secret_cli::BoxCommand::Identity) => send(Op::Identity {}),
+        Command::Plugin { .. } => output::render_error(
+            &CyError::new(
+                "priv.unsupported",
+                "this box runs no plugins yet: a plugin here would run as the user whose decisions \
+                 it guards or whose credentials it issues",
+            )
+            .hint("install plugins on a box without cy-priv"),
+            json,
+        ),
         Command::Github {
             action: GithubAction::Status,
         } => send(Op::Status {}),
@@ -845,13 +874,6 @@ async fn client_wait(
     Ok(report)
 }
 
-fn dirs(app: &App) -> plugins::cli::Dirs {
-    plugins::cli::Dirs {
-        state: app.state_dir.clone(),
-        config: app.config.dir.clone(),
-    }
-}
-
 fn plugin_error(e: plugins::cli::CyError) -> CyError {
     let mut out = CyError::new("plugin.session", e.message).exit(e.exit);
     out.hint = e.hint;
@@ -937,8 +959,16 @@ async fn non_hot(app: &App, command: Command) -> CyResult<Report> {
             capabilities,
             project,
             reason,
+            role,
         }) => {
-            commands::policy::check(app, &capabilities, project.as_deref(), reason.as_deref()).await
+            commands::policy::check(
+                app,
+                &capabilities,
+                project.as_deref(),
+                reason.as_deref(),
+                role,
+            )
+            .await
         }
         Command::K8s(command) => {
             use commands::k8s::K8sAction;

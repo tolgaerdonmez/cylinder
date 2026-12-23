@@ -10,6 +10,7 @@
 //! (for cylinder, capability providers) through an [`Extension`].
 
 pub mod bridge;
+mod confine;
 mod conn;
 pub mod error;
 pub mod host;
@@ -19,6 +20,7 @@ mod script;
 pub mod tree;
 
 pub use bridge::{Bridge, Caller, JsonService, json_key};
+pub use confine::{INSIDE_VAR, OUTPUT_LIMIT};
 pub use conn::LogFn;
 pub use error::HostError;
 pub use host::{Extension, Host, HostBuilder, HostOptions, Installed, PluginRef, fiber_info};

@@ -1,6 +1,6 @@
 # cylinder approval contract (hub API and signed objects)
 
-Status: **1.11, frozen for milestone 1** (2026-12-22). Owner: the `remote-approval` protocol planner.
+Status: **1.12, frozen for milestone 1** (2026-12-23). Owner: the `remote-approval` protocol planner.
 The apps build against this file. Field names, error codes and paths do not change within `cylinder-hub/1` and `cylinder-approval/1`; additions are listed in the change list at the bottom.
 The answers to `app-needs.md` are in section 9 (points 1 to 45).
 
@@ -473,9 +473,9 @@ Posting the same signed decision again returns the same `200` (safe to retry). T
   "next_before": 10100 }
 ```
 
-- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by the owner; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by an orchestrator, or before 1.9 by a relayed quote; any denial by an orchestrator; a job got more without the owner being asked; policy denied a request; a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
+- `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by the owner; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by an orchestrator, or before 1.9 by a relayed quote; any denial by an orchestrator; a job got more without the owner being asked; policy or a plugin denied a request; a plugin refused a kubeconfig (`k8s.view.refused`, `k8s.role.refused`); a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
 - The `title` of `grant.approved` names the scope of what a job asked for ("for one run", "until fix-123 ends"); `detail` does not repeat it. After a partial approval the title says "approved in part" and `detail` names what was refused. `detail` of an orchestrator's decision carries its reason.
-- `decided_by` on events: the values of 5.3 `resolution`, plus `policy` (granted or denied by policy alone, that is `auto` and `deny`).
+- `decided_by` on events: the values of 5.3 `resolution`, plus `policy` (granted or denied by policy alone, that is `auto` and `deny`) and `plugin` (refused by the guard of an installed plugin; `detail` names the plugin and carries its reason in quotes, which is the plugin's text and not cylinder's).
 - Default `level=notable`: `attention` and `notable` events one by one, `routine` only as one rollup per box per hour. `level=routine` lists every event (use `box`, `from`, `to` to open one rollup). `level=attention` lists only those.
 - `box`, `job`, `profile`, `decided_by` and `action` are the stable grouping keys.
 
@@ -497,7 +497,7 @@ Counts of grants decided that day (hub's local date), per box.
     "job": "fix-123", "profile": "github-worker", "repos": ["acme/lib"], "mode": "user", "harness": "claude-code",
     "requester": "job", "parent_grant": "g_7c1e", "children": [],
     "scope": "once", "command": ["git", "push", "origin", "fix-empty-input"],
-    "decided_by": "device", "device": "dv_3f9c21aa07be4d10",
+    "decided_by": "device", "plugin": null, "device": "dv_3f9c21aa07be4d10",
     "capabilities": [ { "capability": "github:acme/lib#contents=write", "verdict": "strong", "labels": [],
                         "access": "write", "severity": "high", "text": "Change code in acme/lib" } ],
     "refused": [], "created_at": 1797175000000, "decided_at": 1797175400000, "issued_at": 1797175420000, "last_used_at": 1797175900000,
@@ -512,10 +512,11 @@ Counts of grants decided that day (hub's local date), per box.
 - `state`: `pending`, `approved`, `active`, `ended`, `expired`, `denied`, `failed`.
 - `tier` is `auto`, `word` or `strong`; a grant that policy denied has `deny`.
 - `refused`: what a partial approval left out, in the shape of `capabilities`, which then holds only what was allowed; `repos` and `mode` are what the grant has now. `[]` when nothing was left out, also for a grant that waits or was denied as a whole; `null` from a box older than 1.11.
+- `plugin`: the installed plugin whose guard refused it; `decided_by` is then `plugin`. `null` otherwise, and from a hub or a box older than 1.12.
 - `decided_at`: when it was approved or denied, by a person or by policy; `null` before that, and from a box older than 1.11.
 - `scope`: `once`, `job` or `null`, and `command`: the array or `null` (4.1). `children` lists a grant's extensions and its grants for one run.
 - `max_ttl_ms`: the maximum lifetime the grant was made with, or `null` when the box did not say.
-- Every field above is always there. `explanation`, `job`, `profile`, `harness`, `parent_grant`, `scope`, `command`, `refused`, `decided_by`, `decided_at`, `device`, `issued_at`, `last_used_at`, `idle_expires_at`, `max_expires_at` and `max_ttl_ms` may be `null`.
+- Every field above is always there. `explanation`, `job`, `profile`, `harness`, `parent_grant`, `scope`, `command`, `refused`, `decided_by`, `plugin`, `decided_at`, `device`, `issued_at`, `last_used_at`, `idle_expires_at`, `max_expires_at` and `max_ttl_ms` may be `null`.
 - `ending: true`: a `grant.end` command waits for its box. `reported_at`: when the box last told the hub about this grant.
 
 #### `POST /v1/commands` and `GET /v1/commands/{id}`
@@ -677,6 +678,7 @@ Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed 
 - Decisions and commands are handed out in every sync until the box reports what became of them. A box that gets one it has handled already reports its result again.
 - A resolution carries `signed`, the signed decision, when `decided_by` is `owner-key`; otherwise the field is left out.
 - A hub from before 1.9 refuses a sync that carries `decided_by: "orchestrator"`. Update the hub before the boxes, or together with them.
+- For a grant that a plugin refused, a box says `decided_by: "policy"` with `plugin` beside it, because a hub from before 1.12 knows no `plugin` value and would not take the snapshot. A hub from 1.12 on shows `decided_by: "plugin"`.
 - `limits.max_body_bytes` holds for client calls and for each request a box hands in. A sync body may have 8 MiB.
 
 The full description is in the OpenSpec change `remote-approval` (`design.md`, spec `approval-hub`).
@@ -745,3 +747,7 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - `features.partial` in `GET /v1/info`; `refused` and `decided_at` on grants; "approved in part" in the activity (5.3).
   - No change on the wire: what the apps do about presence (rule 4, section 3), because one Face ID may now count for five minutes on an iPhone; a dangerous request may start with fewer switches on (rule 13).
   - Vectors `request-grant-partial.json` and `decision-approve-partial.json`, and negative cases (section 7).
+- 2026-12-23, 1.12: the guard of an installed plugin can refuse a request. Additions only.
+  - `decided_by: "plugin"` on grants and events, `plugin` on grants (5.3); a box says it so that an older hub takes it (appendix).
+  - A kubeconfig that a guard refused is an event of its own (`k8s.view.refused`, `k8s.role.refused`), `notable`; an older hub lists it as `routine`.
+  - What a guard raised or shortened stands in `prompt.risk` as one line per plugin, so an older app shows it.

@@ -252,15 +252,26 @@ impl Root {
     /// The pin of `binding` in `project`.
     #[must_use]
     pub fn pin(&self, project: &str, binding: &str) -> Option<&Pin> {
-        self.bound.get(project)?.get(binding)
+        self.pins(project)
+            .find(|(b, _)| *b == binding)
+            .map(|(_, p)| p)
+    }
+
+    /// The pins of `project`, under whatever case its name was recorded.
+    fn pins<'a, 'b>(
+        &'a self,
+        project: &'b str,
+    ) -> impl Iterator<Item = (&'a String, &'a Pin)> + use<'a, 'b> {
+        self.bound
+            .iter()
+            .filter(move |(name, _)| name.eq_ignore_ascii_case(project))
+            .flat_map(|(_, pins)| pins)
     }
 
     /// Which pinned binding of `project` holds `<file>/<key>`.
     #[must_use]
     pub fn bound_by(&self, project: &str, name: &str) -> Option<&str> {
-        self.bound
-            .get(project)?
-            .iter()
+        self.pins(project)
             .find(|(_, p)| p.secrets.contains(name))
             .map(|(b, _)| b.as_str())
     }

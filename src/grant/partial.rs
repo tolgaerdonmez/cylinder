@@ -130,8 +130,10 @@ fn parsed(capabilities: &[String]) -> impl Iterator<Item = Capability> {
 /// variables of the allowed secrets. GitHub cannot narrow a user token, so a grant that lost
 /// GitHub access is minted for as the App.
 fn narrow(request: &mut Request, allowed: &[String]) {
-    let lost_github = parsed(&request.capabilities)
-        .any(|c| c.provider() == "github" && !allowed.contains(&c.to_string()));
+    let lost_github = request
+        .capabilities
+        .iter()
+        .any(|c| c.starts_with("github:") && !allowed.contains(c));
     request.capabilities.retain(|c| allowed.contains(c));
     let left: Vec<Capability> = request.parsed();
     let names = |provider: &str, resource: &str| {
@@ -144,7 +146,7 @@ fn narrow(request: &mut Request, allowed: &[String]) {
     }
     request.secret_env.retain(|_, key| {
         left.iter()
-            .any(|c| c.provider() == "secret" && c.resource() == key)
+            .any(|c| c.provider() == "secret" && crate::delivery::same_key(c.resource(), key))
     });
 }
 
@@ -261,23 +263,6 @@ pub(super) fn hold(decision: &mut Decision, refused: &[(Capability, Verdict)]) {
     }
 }
 
-/// The capabilities a token for `grant` is made of. An extension serves its repositories instead
-/// of the job's own grant, so one that was approved in part carries what the job has there anyway.
-///
-/// # Errors
-///
-/// A database error.
-pub fn of_token(journal: &Journal, grant: &Grant) -> CyResult<Vec<Capability>> {
-    let mut out = grant.request.parsed();
-    if let Some(parent) = &grant.request.parent
-        && grant.scope == Some(Scope::Job)
-        && per_repository(grant)
-    {
-        out.extend(super::get(journal, parent)?.request.parsed());
-    }
-    Ok(out)
-}
-
 /// The box's own answer to "what was refused": for the text of a grant that is approved or
 /// active. How to ask again is [`ask_again`].
 pub(super) fn told(grant: &Grant) -> Option<String> {
@@ -331,13 +316,10 @@ pub(super) fn can_pick(grant: &Grant) -> bool {
 pub(crate) fn no_token(grant: &Grant, what: &str) -> CyError {
     CyError::new(
         "cache.no_permission",
-        format!(
-            "grant `{}` was approved in part and allows nothing for {what}",
-            grant.id
-        ),
+        format!("grant `{}` gives no access that holds for {what}", grant.id),
     )
     .hint(format!(
-        "`cy grant show {}` lists what was refused",
+        "name one repository (`-R owner/repo`); `cy grant show {}` lists what the grant has",
         grant.id
     ))
 }

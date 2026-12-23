@@ -93,7 +93,7 @@ pub fn check_env(env: &BTreeMap<String, String>, capabilities: &[String]) -> Res
         .collect();
     for (name, key) in env {
         check_env_name(name).map_err(|e| format!("secret_env: {e}"))?;
-        if !granted.iter().any(|g| g == key) {
+        if !granted.iter().any(|g| same_key(g, key)) {
             return Err(format!(
                 "secret_env: `{name}` names `{}`, which the request does not grant (expected \
                  the resource of one of its `secret:<owner>/<repo>/<file>/<key>#read` capabilities)",
@@ -119,6 +119,17 @@ pub fn refs(capabilities: &[Capability]) -> CyResult<Vec<(Capability, SecretRef)
         }
     }
     Ok(out)
+}
+
+/// Whether two resources name the same secret key: the project without regard to case, the file and
+/// the key exactly.
+#[must_use]
+pub fn same_key(a: &str, b: &str) -> bool {
+    let parse = |resource: &str| {
+        let capability = Capability::parse(&format!("secret:{resource}#read")).ok()?;
+        SecretRef::from_capability(&capability).ok()?
+    };
+    parse(a).is_some_and(|a| Some(a) == parse(b))
 }
 
 /// The resource of a secret key, `<owner>/<repo>/<file>/<key>`: what `secret_env` names.
@@ -466,6 +477,18 @@ mod tests {
         );
     }
 
+    /// The first answer of `ask`, for up to two seconds: a process another test starts at this
+    /// moment has a copy of every lock until it execs.
+    fn soon<T>(ask: impl Fn() -> Option<T>) -> Option<T> {
+        (0..200).find_map(|_| {
+            let answer = ask();
+            if answer.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            answer
+        })
+    }
+
     #[test]
     fn sweep_removes_only_leftovers() {
         let (root, runs, live) = workspaces();
@@ -490,14 +513,12 @@ mod tests {
         );
         assert!(root.path().join("link").join(DIR).exists());
         assert!(
-            fsutil::try_lock_existing(&runs.path().join("dead/lock"))
-                .unwrap()
-                .is_some(),
+            soon(|| fsutil::try_lock_existing(&runs.path().join("dead/lock")).unwrap()).is_some(),
             "the lock is released"
         );
         drop(live);
-        let again = sweep(root.path(), run_dir);
-        assert_eq!(again.removed.len(), 1, "the run has exited");
+        let again = soon(|| Some(sweep(root.path(), run_dir).removed).filter(|r| !r.is_empty()));
+        assert_eq!(again.map(|r| r.len()), Some(1), "the run has exited");
         assert_eq!(leftovers(root.path(), run_dir), Vec::<Leftover>::new());
     }
 

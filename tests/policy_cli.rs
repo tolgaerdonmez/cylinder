@@ -204,7 +204,11 @@ fn status_tracks_acceptance_and_changes() {
     assert_eq!(json(&stdout)[0]["state"], "accepted");
     let (_, check, _) =
         run(cy(&project).args(["policy", "check", "--json", "--project", "acme/app", CAP]));
-    assert_eq!(json(&check)["decisions"][0]["verdict"], "auto");
+    assert_eq!(
+        json(&check)["decisions"][0]["verdict"],
+        "strong",
+        "a project only tightens"
+    );
     let (code, accept, _) = run(cy(&project).args(["policy", "accept", "acme/app"]));
     assert_eq!(code, 0);
     assert!(accept.contains("already accepted"), "{accept}");
@@ -218,7 +222,6 @@ fn status_tracks_acceptance_and_changes() {
     let (code, doctor, _) = run(cy(&project).args(["doctor"]));
     assert_eq!(code, 0, "{doctor}");
     assert!(doctor.contains("acme/app: awaiting acceptance"), "{doctor}");
-    assert!(doctor.contains("policy-layers: active"), "{doctor}");
     assert!(doctor.contains("project-git: active"), "{doctor}");
 }
 
@@ -293,7 +296,6 @@ fn doctor_lists_the_default_plugins_without_owner_config() {
         ("boxes-ssh", "active"),
         ("github-app", "pending"),
         ("k8s", "active"),
-        ("policy-layers", "active"),
         ("project-git", "active"),
         ("secrets-sops", "active"),
         ("ssh-keys", "active"),

@@ -24,6 +24,20 @@ Installing SHALL be decided as the capability `cylinder:plugins/<name>#install` 
 - **WHEN** the owner policy sets the install capability to `auto` and `cy plugin add --unsigned` runs
 - **THEN** the plugin is installed, pinned and an audit record names it
 
+### Requirement: Only plugins that are called
+`cy plugin add`, `upgrade`, `enable` and `sync` SHALL refuse a plugin (`plugin-never-called`, nothing changes) whose manifest declares a capability provider, or a listener on an event that no command of this version dispatches to installed plugins; the events that are dispatched are `render/output` and `state/changed`.
+
+#### Scenario: Listener refused
+- **WHEN** `cy plugin add` is given a plugin that listens to an event nothing fires, to take part in a decision
+- **THEN** it exits 1, names the listener, and nothing is installed or pinned
+
+### Requirement: Plugins and grants
+Installed plugins take part in grants only as `plugin-boundary` and `plugin-guards` (change `plugin-grants`) say: `cy grant` and `cy policy check` ask the guards, and `cy approve` SHALL NOT depend on any plugin. `cy plugin doctor` SHALL report an installed plugin with a part that is never called.
+
+#### Scenario: Installed before
+- **WHEN** a plugin with a capability provider was installed by an older version and `cy plugin doctor` runs
+- **THEN** it reports the plugin and names the provider
+
 ### Requirement: Content-addressed store and pins
 An installed plugin SHALL be copied into a read-only, content-addressed store under the state directory and pinned in the owner config with its source, version, tree hash, manifest hash and whether it was signed. Symbolic links in a plugin tree SHALL be refused. Before a plugin's code runs, the host SHALL verify the stored tree against the pinned hash and refuse a plugin that does not match until it is re-approved.
 
@@ -43,7 +57,7 @@ An installed plugin SHALL be copied into a read-only, content-addressed store un
 `cy plugin upgrade <name> <path>` SHALL show what changed in the manifest (version, command, services, events, commands, providers, compensators, intents) before re-pinning, and SHALL be decided through `cylinder:plugins/<name>#install` like an install.
 
 #### Scenario: Diff shown
-- **WHEN** a new version adds a listener on `policy/decide`
+- **WHEN** a new version adds a listener on `render/output`
 - **THEN** the upgrade output names the added listener and the pin moves to the new hash once approved
 
 ### Requirement: Optional signatures
@@ -62,7 +76,7 @@ The owner config SHALL be able to list trusted publisher SSH keys. A plugin carr
 - **THEN** the install is refused with a hint naming the flag
 
 ### Requirement: Kill switch and removal with open effects
-`cy plugin disable <name>` SHALL stop the plugin from loading on the next run, and `cy plugin enable` SHALL undo it. `cy plugin remove` and `cy plugin disable` SHALL refuse while durable effects of the plugin's compensator kinds are open, unless `--abandon` is given, which is decided through `cylinder:plugins/<name>#abandon` (default `strong`).
+`cy plugin disable <name>` SHALL stop the plugin from loading on the next run, and `cy plugin enable` SHALL undo it. `cy plugin remove` and `cy plugin disable` SHALL refuse while durable effects of the plugin's compensator kinds are open, unless `--abandon` is given, which is decided through `cylinder:plugins/<name>#abandon` (default `strong`). For a plugin with a guard, `plugin-boundary` (change `plugin-grants`) says more.
 
 #### Scenario: Remove with open effects refused
 - **WHEN** a plugin's compensator kind has an open effect and `cy plugin remove` runs without `--abandon`

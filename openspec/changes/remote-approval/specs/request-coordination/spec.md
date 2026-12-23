@@ -67,6 +67,13 @@ An approved grant that is not issued within `[grants] approved_ttl` (default one
 - **WHEN** a grant was approved two hours ago and never resumed
 - **THEN** `cy grant resume` fails with `grant.expired` and the grant shows as `expired`
 
+### Requirement: An approval outlives a failed issue
+When issuing fails and nothing was given out, a grant that a person, device or orchestrator approved SHALL stay `approved` until that deadline with the error stored, the failure SHALL be audited as `grant.issue_failed`, and the error SHALL say that `cy grant resume` tries again. A grant that policy allowed at once, or one whose clean-up did not finish, SHALL become `failed`.
+
+#### Scenario: GitHub does not answer once
+- **WHEN** an approved grant cannot be issued because GitHub does not answer, and `cy grant resume` runs again before the deadline
+- **THEN** it is issued without a new approval
+
 ### Requirement: A request carries the agent's explanation
 `cy grant … --what <text> --why <text>` SHALL store both parts with the grant, each flattened to one line, and include them in the request and in the `grant.pending` audit record. Text over the limit SHALL be refused, not cut. In a terminal prompt the explanation SHALL come last, quoted, as `requester says:`.
 

@@ -78,6 +78,14 @@ pub enum HostError {
         /// The timeout.
         ms: u128,
     },
+    /// The plugin wrote more than it may.
+    #[error("plugin `{plugin}` wrote more than {limit} bytes")]
+    Flooded {
+        /// The plugin.
+        plugin: String,
+        /// The most it may write.
+        limit: u64,
+    },
     /// The plugin answered with an error.
     #[error("plugin `{plugin}`: {error}")]
     Rpc {
@@ -123,6 +131,7 @@ impl HostError {
             Self::Version { .. } => "plugin-protocol-version",
             Self::Crashed { .. } => "plugin-crashed",
             Self::Timeout { .. } => "plugin-timeout",
+            Self::Flooded { .. } => "plugin-flooded",
             Self::Rpc { .. } => "plugin-error",
             Self::Restarts(_) => "plugin-restarts",
             Self::Script { .. } => "plugin-script-failed",

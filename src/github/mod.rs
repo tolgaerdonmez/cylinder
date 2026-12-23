@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
+use cylinder_core::journal::Intent;
 use cylinder_core::{BoxError, Cause, Ctx, EffectKind, Inject, Journal, Plugin, Service as _};
 use reqwest::{Method, StatusCode};
 use schemars::JsonSchema;
@@ -392,7 +393,12 @@ impl GithubService {
     ///
     /// `github.repo_not_covered`, `github.account_not_allowed` or a call error.
     pub async fn installation_for(&self, owner: &str, repo: &str) -> CyResult<Installation> {
-        if !self.cfg.accounts.contains_key(owner) {
+        if !self
+            .cfg
+            .accounts
+            .keys()
+            .any(|o| o.eq_ignore_ascii_case(owner))
+        {
             return Err(CyError::new(
                 "github.account_not_allowed",
                 format!("account `{owner}` is not in the allowlist"),
@@ -561,7 +567,8 @@ impl GithubService {
 
     /// Mints an installation token restricted to `permissions` and, when present, `repos`
     /// (names without owner). Organization capabilities require `repos: None`. The token is
-    /// journaled as an effect of `fiber` before it is used.
+    /// journaled as an effect of each of `fibers` before it is used, and revoked with the first that
+    /// ends.
     ///
     /// # Errors
     ///
@@ -569,20 +576,30 @@ impl GithubService {
     pub async fn mint_installation(
         &self,
         cause: &Cause,
-        fiber: &str,
+        fibers: &[String],
         installation: &Installation,
         repos: Option<&[String]>,
         permissions: &BTreeMap<String, String>,
     ) -> CyResult<(Secret, i64)> {
-        let intent = self.journal.intent::<RevokeInstallationToken>(
-            cause,
-            fiber,
-            &format!("installation token for {}", installation.account),
-            &RevokePayload {
-                installation: installation.id,
-                owner: installation.account.clone(),
-            },
-        )?;
+        let mut intents = Vec::new();
+        for fiber in fibers {
+            let intent = self.journal.intent::<RevokeInstallationToken>(
+                cause,
+                fiber,
+                &format!("installation token for {}", installation.account),
+                &RevokePayload {
+                    installation: installation.id,
+                    owner: installation.account.clone(),
+                },
+            );
+            match intent {
+                Ok(intent) => intents.push(intent),
+                Err(e) => {
+                    self.abandon(cause, intents);
+                    return Err(e.into());
+                }
+            }
+        }
         let mut body = json!({ "permissions": permissions });
         if let Some(repos) = repos {
             body["repositories"] = json!(repos);
@@ -598,7 +615,7 @@ impl GithubService {
         {
             Ok(r) => r,
             Err(e) => {
-                let _ = self.journal.abandon(cause, intent);
+                self.abandon(cause, intents);
                 return Err(e);
             }
         };
@@ -608,16 +625,27 @@ impl GithubService {
             .and_then(parse_rfc3339)
             .unwrap_or_else(|| self.clock.now_ms() + 60 * MINUTE);
         let sealed = self.rootstore.seal(&token)?;
-        if let Err(e) = self.journal.commit::<RevokeInstallationToken>(
-            cause,
-            intent,
-            &SealedToken { sealed, expires_at },
-        ) {
-            // We cannot record it, so it must not be used.
-            let _ = self.revoke(&token).await;
-            return Err(e.into());
+        let handle = SealedToken { sealed, expires_at };
+        let mut intents = intents.into_iter();
+        while let Some(intent) = intents.next() {
+            let committed = self
+                .journal
+                .commit::<RevokeInstallationToken>(cause, intent, &handle);
+            if let Err(e) = committed {
+                // We cannot record it, so it must not be used.
+                self.abandon(cause, intents);
+                let _ = self.revoke(&token).await;
+                return Err(e.into());
+            }
         }
         Ok((token, expires_at))
+    }
+
+    /// Drops intents under which nothing was minted.
+    fn abandon(&self, cause: &Cause, intents: impl IntoIterator<Item = Intent>) {
+        for intent in intents {
+            let _ = self.journal.abandon(cause, intent);
+        }
     }
 
     /// Revokes a token at GitHub. Already revoked or expired counts as success.

@@ -4,19 +4,15 @@ mod support;
 
 use cylinder::kernel::{Capability, Kernel, KernelConfig, Requester, RuleSet, Verdict};
 use cylinder::policy;
-use cylinder_core::Runtime;
 use support::Env;
 
-async fn verdict(role: Requester, owner: &RuleSet, capability: &str) -> Verdict {
+fn verdict(role: Requester, owner: &RuleSet, capability: &str) -> Verdict {
     let kernel = Kernel::new(KernelConfig::default(), policy::layers(role, owner));
-    kernel
-        .decide(&Runtime::new().ctx(), capability)
-        .await
-        .verdict
+    kernel.decide(capability).verdict
 }
 
-#[tokio::test]
-async fn orchestrator_defaults() {
+#[test]
+fn orchestrator_defaults() {
     let none = RuleSet::default();
     let o = Requester::Orchestrator;
     for (cap, expected) in [
@@ -41,30 +37,30 @@ async fn orchestrator_defaults() {
         ("hetzner:box#delete", Verdict::Strong),
         ("custom:thing#do", Verdict::Strong),
     ] {
-        assert_eq!(verdict(o, &none, cap).await, expected, "{cap}");
+        assert_eq!(verdict(o, &none, cap), expected, "{cap}");
     }
 }
 
-#[tokio::test]
-async fn job_defaults() {
+#[test]
+fn job_defaults() {
     let none = RuleSet::default();
     let j = Requester::Job;
     assert_eq!(
-        verdict(j, &none, "github:acme/app#contents=read").await,
+        verdict(j, &none, "github:acme/app#contents=read"),
         Verdict::Word
     );
     assert_eq!(
-        verdict(j, &none, "github:acme/app#contents=write").await,
+        verdict(j, &none, "github:acme/app#contents=write"),
         Verdict::Strong
     );
     assert_eq!(
-        verdict(j, &none, "github:acme/app#administration=read").await,
+        verdict(j, &none, "github:acme/app#administration=read"),
         Verdict::Deny
     );
 }
 
-#[tokio::test]
-async fn owner_layer_moves_and_scopes_by_role() {
+#[test]
+fn owner_layer_moves_and_scopes_by_role() {
     let owner = RuleSet::from_toml(
         "policy.toml",
         r#"
@@ -84,16 +80,15 @@ requester = "job"
             Requester::Orchestrator,
             &owner,
             "github:acme/app#workflows=write"
-        )
-        .await,
+        ),
         Verdict::Auto
     );
     assert_eq!(
-        verdict(Requester::Job, &owner, "github:acme/app#contents=read").await,
+        verdict(Requester::Job, &owner, "github:acme/app#contents=read"),
         Verdict::Auto
     );
     assert_eq!(
-        verdict(Requester::Job, &owner, "github:acme/app#contents=write").await,
+        verdict(Requester::Job, &owner, "github:acme/app#contents=write"),
         Verdict::Strong
     );
 }
@@ -176,8 +171,8 @@ fn owner_policy_file_applies_to_grants() {
     assert_eq!(v["verdict"], "auto");
 }
 
-#[tokio::test]
-async fn a_rule_for_everyone_never_loosens_what_a_job_asks_for() {
+#[test]
+fn a_rule_for_everyone_never_loosens_what_a_job_asks_for() {
     let owner = RuleSet::from_toml(
         "policy.toml",
         "[[rule]]\ncapability = \"github:*#contents=write\"\nverdict = \"auto\"\n\
@@ -209,10 +204,6 @@ async fn a_rule_for_everyone_never_loosens_what_a_job_asks_for() {
             Verdict::Word,
         ),
     ] {
-        assert_eq!(
-            verdict(role, &owner, capability).await,
-            expected,
-            "{capability}"
-        );
+        assert_eq!(verdict(role, &owner, capability), expected, "{capability}");
     }
 }

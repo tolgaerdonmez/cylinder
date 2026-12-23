@@ -85,7 +85,7 @@ cy approve g_… --scope job                      # or `once`; without the flag 
 ```
 
 - **`once`, only this run** (the default): one `cy run --grant g_…`, which starts the named command and refuses another. Without a named command the job picks one then. The grant gives out tokens only while that run lives and ends with it, after `[grants] once_ttl` (one hour by default) at the latest.
-- **`job`, until the job ends:** the job goes on in its own workspace, and git and `gh` there now reach the new repository too. The job's first grant does not change; the new access is a grant of its own, listed under the first and ended with it.
+- **`job`, until the job ends:** the job goes on in its own workspace, and git and `gh` there now reach the new repository too, and keep what they had on a repository the job could already use. The job's first grant does not change; the new access is a grant of its own, listed under the first and ended with it.
 
 What a rule gives a job at once (`auto`) is also for one run. An orchestrator picks the scope of a `word` request the same way, next to `--reason`.
 **The command is recorded, not checked.** [SECURITY.md](../SECURITY.md#a-grant-for-one-run) says what `once` does and does not limit.
@@ -109,10 +109,11 @@ Requests do not wait forever. A pending grant that is not approved within `[gran
 Inside `cy run` (or after sourcing the workspace's `env`), git pushes through cylinder's credential helper and `gh` through a shim, and the job's environment holds no GitHub token (`GH_TOKEN` and `GITHUB_TOKEN` are removed). That keeps the token out of the environment, not out of the job's reach: the job can ask the helper for it.
 In the default `user` mode the work shows on GitHub as the developer with the box App's badge, every commit carries an `Agent: <job> (<harness>, <box>)` trailer and the agent in the author name, and every pull request opened through the shim gets the same footer and an `agent:<job>` label.
 
-In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. For an owner with any organization capability, cylinder omits the token's repository restriction so organization endpoints work. If that owner also has repository capabilities, their permissions apply across all repositories covered by the installation (not in a grant that was approved in part: there each repository gets a token of its own); the shim and git helper still check explicitly named repositories. Other owners' repository-only tokens remain downscoped.
+In `app-bot` mode, repository-only grants restrict installation tokens to the granted repositories and permissions. An organization capability such as `github:acme#organization-self-hosted-runners=write` works without a repository capability, and `gh api orgs/acme/actions/runner-groups` selects that owner's token. One token has one set of permissions, so repositories with different permissions get a token each, and so does an organization capability: its token names no repository and has only the organization's permissions. A call that names no repository gets what all of the grant's repositories have in common. `--repo` may only name a repository the profile asks something for with a `github:` capability.
 
 Policy tiers: `auto` grants at once; `word` is the orchestrator's level: it approves or denies in its own name, with a short reason that is stored and shown (`cy approve g_… --reason "…"` or `cy deny g_… --reason "…"`, then `cy grant resume g_…`), and the owner may decide first; `strong` is only the owner's and needs an owner factor: on a Mac whose owner key is in the Keychain, Touch ID or the account password at the macOS prompt `cy approve g_…` shows; elsewhere the owner's passphrase at a terminal (`cy passphrase set`, then `cy approve g_…`); `deny` is never granted.
 Owner rules go in `~/.config/cylinder/policy.toml` (`[[rule]] capability = "github:*#workflows=write"`, `verdict = "auto"`).
+Names in a rule match as GitHub compares them: `github:Acme/App#*` is also `acme/app`, and a trailing `.git` does not count. The file and the key of a `secret:` capability are told apart by case. cylinder shows GitHub names in capabilities in lower case and refuses a name that has no such form.
 By default only the owner approves changing workflows (they can read the repository's CI secrets) and reading secrets outside `agent/`. A rule of yours that says `word` lets an orchestrator decide alone; write `strong` where you want to be asked.
 Scripts that still pass `--quote` keep working for `word`: the text is recorded as the orchestrator's reason.
 
@@ -120,7 +121,7 @@ Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)
 
 - A job can read its own grant's GitHub token in plain text: `cy git-credential get` answers anyone inside the workspace for the granted repositories. In `user` mode that token is the box's user token: it works on every repository the box App is installed on and the developer can reach, not only the granted ones, and only the helper and the shim enforce the grant's repositories. Use `app-bot` mode when a job must not hold more than its repositories.
 - Separation on Linux needs the NixOS module (`cy-priv`, see [Linux boxes](#linux-boxes-and-remote-boxes)). Without it agents run as the same user as cylinder, as on macOS, and `cy doctor` says `separation: unknown`.
-- Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, the last fetched commit is used.
+- Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, or does not answer within 5 seconds, the last fetched commit is used.
 - On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store, forge the passphrase hash or write the journal (so the Touch ID prompt guards what `cy` does, not cylinder's state). Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
 - Against a compromised orchestrator `word` is the same as `auto`: it decides these requests itself, and its reason is recorded, not checked.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
@@ -207,7 +208,16 @@ Debugger attach is left to macOS (both programs are hardened without `get-task-a
 
 ## Project policy
 
-A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself, and can loosen a verdict only after the owner accepts their exact content (`cy policy status`, `cy policy check --project owner/repo …`, `cy policy accept owner/repo`, which needs Touch ID on a Mac whose owner key is in the Keychain, else the owner's passphrase at a terminal).
+A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read only from its default branch, fetched by `cy` itself.
+They make a grant for that project stricter, never looser. Removing a rule or label counts only after you accept the new content with `cy policy accept owner/repo` (Touch ID on a Mac whose owner key is in the Keychain, else your passphrase at a terminal); before the first acceptance it counts at once.
+
+`cy` reads a project's policy when you list it (`[projects."owner/repo"]` in `cylinder.toml`), accepted it, or looked at it once with `cy policy status owner/repo`. It does not fetch other repositories for a grant.
+Several projects are asked at the same time, each for at most 5 seconds; a changed branch then has 20 seconds to download.
+Offline or after that, the last fetched version counts; a policy that is known but broken denies.
+A listed project that `cy` could never read does not stop a grant; the grant's audit record names it (`unread_policies`).
+
+`cy policy check <capability>… [--project owner/repo]` says what a grant gets, for you or, with `--as job`, for a running job. An owner rule without `requester = "job"` never loosens anything for a job.
+That holds for `cy k8s kubeconfig` too: called from inside `cy run` it needs such a rule, called outside it does not.
 
 ## Remote approvals
 
@@ -480,6 +490,7 @@ rules = [
 The manifest then adds an `agent-dagster-operator` service account and a `Role` with exactly those rules; import and `cy k8s check` mint a short token for every role and refuse anything the cluster says it can do beyond its declaration.
 The checked namespaces are the role's, the minter's, `kube-system` and `default` (rules from cluster-wide bindings show up in each); a RoleBinding in any other namespace is not seen, so keep other namespaces' bindings away from these service accounts.
 `cy k8s kubeconfig <cluster> --role dagster-operator --out <file>` is decided as `k8s:<cluster>#dagster-operator` (`strong` until an owner rule says otherwise), re-checks the freshly minted token the same way before writing the file, and records `k8s.role.mint` in audit.
+The guards of installed plugins are asked about both kinds of kubeconfig (see [Guards](#guards-plugins-that-can-refuse)).
 Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`/`bind`/`impersonate` or `kube-system`.
 A role that can create pods can still start a pod that mounts any Secret or runs as any service account of its namespace, so give such a role a namespace that holds nothing else it should not reach.
 
@@ -492,7 +503,11 @@ A plugin directory holds a `cylinder-plugin.toml` manifest; `cy plugin schema` p
 - `crates/cylinder-plugin-host`: runs protocol and script plugins on the runtime, started only when used.
 - `crates/cylinder-plugin-conformance`: the conformance suite and a prebuilt Rust sample.
 - `sdk/ts`, `sdk/python`: the TypeScript and Python SDKs; a plugin vendors the SDK file next to itself.
-- `plugins/samples`: conformance samples in TypeScript and Python, and the `deploy-box-ssh` script plugin.
+- `plugins/samples`: conformance samples in TypeScript and Python, the `deploy-box-ssh` script plugin, and `office-hours`, a guard you can install.
+
+Installed plugins add commands, services, filters for what plugin commands print (`render/output`) and guards (below). This version never asks one to approve or issue anything.
+So `cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a `[providers.…]` entry or a listener on another event (`plugin-never-called`), and `cy plugin doctor` reports one that was installed before. The conformance samples and `deploy-box-ssh` have such parts for the protocol's tests, so they cannot be installed as they are.
+They also refuse a name that is cylinder's own or one character away from it, such as `github` or `githab`, and a service of the host (`plugin-reserved-name`).
 
 `cy plugin add <source>` shows the manifest and installs only with the approval the kernel asks for (`strong` by default; the owner may lower `cylinder:plugins/<name>#install` in `policy.toml`).
 A source is a directory, `github:owner/repo[/subdir][@tag]` (the release asset for this OS and architecture, else the repository tree), an `https://` `.tar.gz`/`.tgz`/`.zip`, `npm:<package>[@version]`, `pypi:<package>[==version]`, or a plugin name from an index (`cy plugin index add <name> <source>`, `cy plugin search`).
@@ -502,6 +517,62 @@ Mirrors for GitHub, npm and PyPI go under `[sources]` in the owner config.
 Installed plugins are pinned by content hash in the owner config (`$CYLINDER_CONFIG_DIR`, else `$XDG_CONFIG_HOME/cylinder`, else `~/.config/cylinder`), which is the lockfile, and refuse to run when their stored copy changes.
 Each machine also records which pins it approved and the interpreter a plugin runs under (its path and version); a pin this machine did not approve does not load, and a changed interpreter stops the plugin until it is approved again.
 On a new machine, copy the owner config and run `cy plugin sync`: every pin is fetched, checked against its hash and installed after one install decision.
+
+### Guards: plugins that can refuse
+
+A plugin with a `[guard]` in its manifest is asked about every new request, from `cy grant`, from a running job and from `cy k8s kubeconfig`, after your rules and the projects' rules have spoken and before anything is stored. It can do three things:
+
+- raise the level of a capability to `word`, `strong` or `deny`; one denied capability denies the request;
+- shorten the lifetime, to five minutes at the least;
+- give a reason: one plain line of at most 200 characters, always shown in quotes as the plugin's words.
+
+It cannot approve, lower a level, add a capability or lengthen anything. With several guards all are asked at once and the strictest answer counts. `cy policy check` asks them too and gives the same answer as a grant.
+
+The sample `plugins/samples/office-hours` refuses write access outside office hours. Its guard is a script that gets the request as JSON on standard input and prints its answer as JSON (`{}` for "no objection"). From a checkout of this repository:
+
+```sh
+cy plugin add plugins/samples/office-hours --unsigned
+cy policy check 'github:acme/app#contents=write'
+```
+
+Settings go into the entry `cy plugin add` wrote in `cylinder.toml`:
+
+```toml
+[plugins.office-hours]
+guard_timeout = "10s"          # optional: how long it has for its answer, 1s to 30s; 5s without it
+[plugins.office-hours.config]  # the plugin's own settings
+from = 8
+to = 20
+```
+
+A refused request exits 4 with the code `grant.denied_by_plugin`, and the audit log has the plugin and its reason:
+
+```
+refused by plugin office-hours: "no writes outside 08:00-20:00"
+```
+
+A guard that does not answer in time, crashes, writes more than 1 MiB, answers something else or no longer matches its pin refuses too, with `grant.plugin_failed`. **A broken guard stops every new request on the box**; grants that are active go on. The refusal and `cy doctor` name the command that turns it off:
+
+```sh
+cy plugin disable office-hours
+```
+
+That is for you to confirm (`strong`, as `cylinder:plugins/<name>#disable`), like `cy plugin remove` and an upgrade to a version without the guard. It starts no plugin and needs none of the plugin's files, so it works however broken a guard is. Give `disable` a rule in `policy.toml` if orchestrators may do it.
+
+A guard gets what an approver's device would show of the request, and no lease, token or variable of the caller. It has no sandbox: on a Mac it runs as your user like every plugin. A box with `cy-priv` runs no plugins yet; it refuses every new request while its config enables a plugin with a guard.
+Without an installed plugin nothing is looked up or started for a request.
+
+`cy k8s kubeconfig` gives access at once and without a grant, so a guard decides more there:
+
+- A shorter lifetime shortens the token. Kubernetes gives none for less than ten minutes, so a guard that allows less refuses.
+- A level raised to `word` or `strong` means no kubeconfig, as when your own rules say so: nobody can approve one.
+- The audit log has `k8s.view.refused` or `k8s.role.refused` with the plugin and its reason.
+
+Guards are not asked where access goes out that you confirmed yourself:
+
+- `cy ssh-keys register` always needs you in person, whatever the rules say, and a registered key has no lifetime to shorten.
+- `cy exec` gives a program only the secrets you bound to exactly that program, and you confirmed the binding. It is no request, and schedulers call it often.
+- Active grants go on: running a command, minting a token or resuming an approved grant asks no guard again. End a grant with `cy grant end`.
 
 ## Agent interface: `cy axi`
 
@@ -570,5 +641,6 @@ cargo test
 ```
 
 The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) and plugin-source fixtures on 127.0.0.1 and real plugins, and need `git`, `openssl`, `ssh-keygen`, `sops` 3.10 or newer, `bun` and `python3` on `PATH`; no test needs the internet.
+`CYLINDER_TEST_OLD_CY=/path/to/older/cy cargo test --test old_version` checks that an older `cy` and this one can use one database in turn; run it after changing what is stored.
 After changing the protocol types or the SDKs, `CYLINDER_REGENERATE=1 cargo test -p cylinder-plugin-sdk --test generated` rewrites the generated SDK constants and the samples' vendored SDK copies.
 Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`; see [AGENTS.md](../AGENTS.md).
