@@ -73,15 +73,24 @@ pub fn bridge() -> Bridge {
 const CALLED: [&str; 2] = [RenderOutput::NAME, StateChanged::NAME];
 
 /// What `manifest` counts on and no command of this version ever calls: kinds that give access only
-/// inside the plugin's own command, and listeners on any event but those in [`CALLED`]. A plugin
-/// guards requests with a `[guard]`; one that listens to some event for it would only seem to.
+/// inside the plugin's own command, kinds that need a secret of their own, which `cy` cannot keep for
+/// a plugin yet (see [`secrets`]), and listeners on any event but those in [`CALLED`]. A plugin guards
+/// requests with a `[guard]`; one that listens to some event for it would only seem to.
 #[must_use]
 pub fn never_called(manifest: &cylinder_plugin_sdk::manifest::Manifest) -> Vec<String> {
-    let kinds = manifest
-        .providers
-        .iter()
-        .filter(|(_, p)| p.per() == Per::Command)
-        .map(|(name, _)| format!("kind `{name}` with `per = \"command\"`"));
+    let kinds = manifest.providers.iter().filter_map(|(name, p)| {
+        if p.per() == Per::Command {
+            Some(format!("kind `{name}` with `per = \"command\"`"))
+        } else if !p.secrets.is_empty() {
+            Some(format!(
+                "kind `{name}`, which needs a secret of its own ({}) that cy cannot keep for a \
+                 plugin yet",
+                p.secrets.join(", ")
+            ))
+        } else {
+            None
+        }
+    });
     let listeners = manifest
         .listen
         .iter()

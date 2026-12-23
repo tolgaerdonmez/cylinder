@@ -544,7 +544,7 @@ const KIND: &str = "[providers.NAME]\nper = \"grant\"\n[providers.NAME.access.us
 fn shows_guard_and_kinds() {
     let b = Box::new();
     let kind = "[guard]\ndescription = \"No joins at night\"\n\
-                [providers.tailnet]\nsecrets = [\"client_secret\"]\n\
+                [providers.tailnet]\n\
                 [providers.tailnet.access.join]\n\
                 words = \"Join your tailnet with the tag {resource}\"\nreach = \"write\"\n\
                 lowest = \"word\"\nvariables = [\"TS_AUTHKEY\"]\n";
@@ -556,8 +556,7 @@ fn shows_guard_and_kinds() {
     for part in [
         "guard: asked about every new request",
         "the request is refused: No joins at night",
-        "kind tailnet: hands out access for each run and takes it back; needs your secret \
-         client_secret",
+        "kind tailnet: hands out access for each run and takes it back",
         "kind tailnet#join: \"Join your tailnet with the tag {resource}\"; write access; at least \
          word; a run receives TS_AUTHKEY",
     ] {

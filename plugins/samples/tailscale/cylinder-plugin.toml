@@ -1,3 +1,6 @@
+# NOT USABLE YET: it needs the secret of an OAuth client for itself, and `cy` cannot keep a secret for
+# a plugin yet, so `cy plugin add` refuses it. That follows; until then it is an example to read.
+#
 # A kind for a real system: `tailscale:<tag>#join` hands every `cy run` an auth key of its own for
 # your tailnet. The key works once, makes an ephemeral device with that one tag and is deleted when
 # the run exits. What the device may reach is up to the access rules of your tailnet: write them so

@@ -205,7 +205,7 @@ impl TrustError {
             }
             Self::NeverCalled { .. } => Some(
                 "a plugin that judges requests declares a `[guard]`; one that gives access hands it \
-                 out per run or per grant"
+                 out per run or per grant and needs no secret of its own"
                     .to_owned(),
             ),
             Self::ReservedName { .. } => Some(

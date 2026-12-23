@@ -1,6 +1,6 @@
 # Tasks
 
-Each numbered group is one piece of implementation-plan.md and one pull request. D8 and D9 are answered (2026-12-23). Before task 2.4 starts, the card `cylinder-plugin-secrets` (D7) must be answered; the rest of group 2 does not wait for it.
+Each numbered group is one piece of implementation-plan.md and one pull request. D8 and D9 are answered (2026-12-23). Before task 2.4 starts, the card `cylinder-plugin-secrets` (D7) must be answered; the rest of group 2 does not wait for it. So group 2 is two pull requests: the first without 2.4, without the run of the sample through `cy` (2.9) and without the step of the walk-through that says where the secret goes (2.11), the second with these three.
 
 ## 1. Base and guards
 
@@ -19,7 +19,7 @@ Each numbered group is one piece of implementation-plan.md and one pull request.
 - [x] 2.1 Parse access entries, `issue`, `revocable` and `secrets`; verify the manifest unit tests pass, including the text rules for words
 - [x] 2.2 Add `src/plugins/kinds.rs`: `grant.no_provider`, `grant.unknown_access`, the level rule, words with `Plugin <name>:`, risk lines, the binding in `Request`; verify `cargo test --test plugin_kinds decide level words` pass
 - [x] 2.3 Move the present provider path to `issue = "grant"`, adapt `deploy-box-ssh`, delete `src/plugins/providers.rs`; verify `cargo test --test plugin_script` passes
-- [ ] 2.4 Add `src/plugins/secrets.rs`: the mapping in the owner config, the read through the secrets service, the audit record, redaction in logs; verify `cargo test --test plugin_kinds secret` passes
+- [ ] 2.4 Add `src/plugins/secrets.rs`: the mapping in the owner config, the read through the secrets service, the audit record, redaction in logs, and lift the refusal of a kind that names a secret (`never_called`, with its words in the guide, `SECURITY.md`, the sample and `plugin-protocol`); verify `cargo test --test plugin_kinds secret` passes
 - [x] 2.5 Issue per run in `cy run` (the `run` fiber, the checks on what comes back, variables and files), take back at exit, at the grant's end and in `cy gc`; verify `cargo test --test plugin_kinds run answer_checked end_incomplete` pass, including the killed run
 - [x] 2.6 Check the binding at issue and at each run, and expire waiting requests on `upgrade`, `disable` and `remove`; verify `cargo test --test plugin_kinds bound_to_version` passes
 - [x] 2.7 Offer plugin capabilities in a partial approval and for `once` and `job`; verify `cargo test --test plugin_kinds partial once` pass

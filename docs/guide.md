@@ -503,10 +503,10 @@ A plugin directory holds a `cylinder-plugin.toml` manifest; `cy plugin schema` p
 - `crates/cylinder-plugin-host`: runs protocol and script plugins on the runtime, started only when used.
 - `crates/cylinder-plugin-conformance`: the conformance suite and a prebuilt Rust sample.
 - `sdk/ts`, `sdk/python`: the TypeScript and Python SDKs; a plugin vendors the SDK file next to itself.
-- `plugins/samples`: conformance samples in TypeScript and Python, and three you can install: `office-hours`, a guard; `tailscale` and `deploy-box-ssh`, which offer new permissions.
+- `plugins/samples`: conformance samples in TypeScript and Python, and two you can install: `office-hours`, a guard, and `deploy-box-ssh`, which offers a new permission. `tailscale` is a third, which [does not work yet](#the-tailscale-example-not-usable-yet).
 
 Installed plugins add commands, services, filters for what plugin commands print (`render/output`), guards and new kinds of permissions (both below). None is ever asked to approve anything.
-`cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a part that nothing calls (`plugin-never-called`): a listener on another event, or a `[providers.…]` entry with `per = "command"`. `cy plugin doctor` reports one that was installed before. The conformance samples have such parts for the protocol's tests, so they cannot be installed as they are.
+`cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a part that nothing calls (`plugin-never-called`): a listener on another event, or a `[providers.…]` entry with `per = "command"` or `secrets`. `cy plugin doctor` reports one that was installed before. The conformance samples have such parts for the protocol's tests, so they cannot be installed as they are.
 They also refuse a name that is cylinder's own or one character away from it, such as `github` or `githab`, and a service of the host (`plugin-reserved-name`).
 
 `cy plugin add <source>` shows the manifest and installs only with the approval the kernel asks for (`strong` by default; the owner may lower `cylinder:plugins/<name>#install` in `policy.toml`).
@@ -580,7 +580,7 @@ A plugin can stand behind capabilities of its own, so that a job reaches another
 
 ```toml
 [providers.tailscale]            # the kind: capabilities `tailscale:<resource>#<access>`
-secrets = ["oauth_client_secret"]  # what it needs from the other system, by name
+secrets = ["oauth_client_secret"]  # a secret it needs for itself: not possible yet
 
 [providers.tailscale.access.join]  # one entry per access
 words = "Join your tailnet as a device with the tag {resource}"
@@ -605,7 +605,11 @@ A capability nobody on the box gives is refused with `grant.no_provider`, an acc
 
 **What holds.** On a Mac, and on Linux without `cy-priv`, a plugin runs as your user, like your agents, so cylinder's limits on it are advisory there; `cy doctor` and every such grant say so. The limit that holds is the one at the other system: give the plugin a credential that is narrow in itself. A box with `cy-priv` refuses these plugins.
 
-#### The Tailscale example
+**Not possible yet: a kind that needs a secret of its own.** Many systems hand out short-lived access only to someone who holds a long-lived key, and `cy` cannot keep such a key for a plugin yet. `cy plugin add` refuses a plugin whose kind names `secrets`, before anyone is asked (`plugin-never-called`). This follows. Until then a kind works when it needs no such key from `cy`, like `deploy-box-ssh`, which uses your SSH configuration.
+
+#### The Tailscale example (not usable yet)
+
+This is how it will work. `cy plugin add` still refuses the sample, because it needs the secret of an OAuth client, and the step that says where you keep that secret is missing below.
 
 A job needs a database that can only be reached on your tailnet, for one test run.
 

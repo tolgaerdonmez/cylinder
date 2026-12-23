@@ -263,6 +263,27 @@ fn decide_nobody_stands_behind_it() {
     assert_eq!(issued(&env), Vec::<Value>::new());
 }
 
+/// Until `cy` can keep a secret for a plugin, one that needs it would be approved for nothing: it is
+/// refused before the owner is asked.
+#[test]
+fn decide_a_kind_with_a_secret_is_not_installed_yet() {
+    let env = Env::new();
+    rules(&env, "");
+    let sample = repo().join("plugins/samples/tailscale");
+    let (code, v, out) = env.json(&["plugin", "add", sample.to_str().unwrap(), "--unsigned"]);
+    assert_eq!(code, Some(1), "{}", show(&out));
+    assert_eq!(v["error"]["code"], "plugin-never-called", "{v}");
+    let message = v["error"]["message"].as_str().unwrap();
+    for part in ["kind `tailscale`", "(oauth_client_secret)", "yet"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    let config = std::fs::read_to_string(env.config.join("cylinder.toml")).unwrap();
+    assert!(!config.contains("[plugins.tailscale]"), "{config}");
+    configure(&env, PROFILE);
+    let (_, v, _) = env.json(&["grant", "w1", "--profile", "tailnet-ci"]);
+    assert_eq!(v["error"]["code"], "grant.no_provider", "{v}");
+}
+
 #[test]
 fn decide_what_a_run_would_get_twice() {
     let env = world();
