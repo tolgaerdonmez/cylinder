@@ -22,7 +22,18 @@
 //! [guard]                            # asked about every new request; can refuse or tighten it
 //! description = "No greetings at night"
 //!
-//! [providers.sample]                 # capability `sample:<resource>#<access>`
+//! [providers.greeter]                # a kind: capabilities `greeter:<resource>#<access>`
+//! per = "run"                        # when it hands out access: "run", "grant" or "command"
+//! revocable = true                   # false: what it hands out cannot be taken back
+//! secrets = ["api_token"]            # the other system's secrets it needs, by name
+//!
+//! [providers.greeter.access.greet]   # one entry per access
+//! words = "Greet people in {resource}"  # for the approval screen
+//! reach = "write"                    # "read", "write" or "admin"
+//! lowest = "strong"                  # never granted below this level: "word" or "strong"
+//! variables = ["GREETER_KEY"]        # what a run receives
+//! files = ["greeter.json"]
+//! comes_along = false                # true: allowed exactly with another access of its resource
 //!
 //! [compensators."greeter.cleanup"]   # kinds are prefixed with the plugin name
 //! version = 1
@@ -33,8 +44,8 @@
 //! ```
 //!
 //! A script plugin (`kind = "script"`) maps operations to scripts instead of running a protocol
-//! process: `[guard] run`, `[providers.<name>] issue/revoke`, `[[listen]] run` (emit and parallel
-//! only) and `[commands.<name>] run`.
+//! process: `[guard] run`, `[providers.<name>] issue` and `revoke`, `[[listen]] run` (emit and
+//! parallel only) and `[commands.<name>] run`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -245,19 +256,141 @@ pub struct CommandDecl {
     pub run: Option<String>,
 }
 
-/// One `[providers.<name>]` entry: a capability provider for `<name>:<resource>#<access>`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// When a kind hands out access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Per {
+    /// For each `cy run`, taken back when it exits. The only way to deliver variables and files.
+    Run,
+    /// Once, when the grant becomes active, taken back when it ends.
+    Grant,
+    /// Never: the job calls the plugin's own command.
+    Command,
+}
+
+impl fmt::Display for Per {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Run => "run",
+            Self::Grant => "grant",
+            Self::Command => "command",
+        })
+    }
+}
+
+/// How far an access reaches at the other system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Reach {
+    /// It reads.
+    Read,
+    /// It changes things.
+    Write,
+    /// It administers things.
+    Admin,
+}
+
+impl Reach {
+    /// The lowercase name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Admin => "admin",
+        }
+    }
+}
+
+/// A level no request for an access goes below. It raises what the owner's rules say and never
+/// lowers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Lowest {
+    /// An orchestrator or the owner decides.
+    Word,
+    /// Only the owner decides.
+    Strong,
+}
+
+impl Lowest {
+    /// The lowercase name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Word => "word",
+            Self::Strong => "strong",
+        }
+    }
+}
+
+/// One `[providers.<name>.access.<access>]` entry: the capability `<name>:<resource>#<access>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccessDecl {
+    /// What it allows, for the approval screen: one plain line of at most 120 characters, in which
+    /// `{resource}` stands for the resource. cylinder puts `Plugin <name>:` before it.
+    pub words: String,
+    /// How far it reaches.
+    pub reach: Reach,
+    /// The level it is never granted below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowest: Option<Lowest>,
+    /// The environment variables a run receives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variables: Vec<String>,
+    /// The files a run receives, by plain name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Whether it is allowed exactly when another access of its resource is, instead of being one
+    /// an approver can leave out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comes_along: bool,
+}
+
+/// One `[providers.<name>]` entry: a kind, which stands behind `<name>:<resource>#<access>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderDecl {
     /// One line for diagnostics.
     #[serde(default)]
     pub description: String,
+    /// When it hands out access; `run` when it delivers variables or files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per: Option<Per>,
+    /// Whether what it hands out can be taken back.
+    #[serde(default = "yes")]
+    pub revocable: bool,
+    /// The secrets of the other system it needs, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+    /// Its accesses.
+    #[serde(default)]
+    pub access: BTreeMap<String, AccessDecl>,
     /// Script plugins: the issue script.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
-    /// Script plugins: the revoke script (the provider's compensator).
+    /// Script plugins: the revoke script (the kind's take-back step).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoke: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl ProviderDecl {
+    /// When it hands out access.
+    #[must_use]
+    pub fn per(&self) -> Per {
+        self.per.unwrap_or(Per::Run)
+    }
+
+    /// Whether the host asks it to take back what it handed out.
+    #[must_use]
+    pub fn takes_back(&self) -> bool {
+        self.revocable && self.per() != Per::Command
+    }
 }
 
 /// The `[guard]` table: the plugin is asked about every new request and may only make the answer
@@ -356,6 +489,99 @@ pub struct Manifest {
 /// The longest guard description and guard reason, in characters.
 pub const MAX_LINE: usize = 200;
 
+/// The longest words of an access, in characters.
+pub const MAX_WORDS: usize = 120;
+
+/// What stands for the resource in the words of an access.
+pub const RESOURCE: &str = "{resource}";
+
+/// Variables no plugin may hand to a run: cylinder sets them or programs rely on them.
+pub const RESERVED_VARIABLES: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "SHELL",
+    "TMPDIR",
+    "USER",
+    "LOGNAME",
+    "IFS",
+    "ENV",
+    "BASH_ENV",
+    "GITHUB_TOKEN",
+];
+
+/// Beginnings of variable names no plugin may use: cylinder's own, those of git and gh, and the
+/// dynamic loaders'.
+pub const RESERVED_VARIABLE_PREFIXES: [&str; 6] =
+    ["CYLINDER_", "CY_", "GIT_", "GH_", "LD_", "DYLD_"];
+
+/// Why `name` cannot be a variable a run receives from a plugin, if it cannot.
+#[must_use]
+pub fn variable_problem(name: &str) -> Option<&'static str> {
+    let shaped = name.len() <= 128
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    if !shaped {
+        return Some("is not a variable name: expected [A-Z_][A-Z0-9_]*, at most 128 characters");
+    }
+    let reserved = RESERVED_VARIABLES.contains(&name)
+        || RESERVED_VARIABLE_PREFIXES
+            .iter()
+            .any(|p| name.starts_with(p));
+    reserved.then_some("is reserved: cylinder sets it or programs rely on it")
+}
+
+/// Whether `name` is a plain file name: `[A-Za-z0-9._-]`, not starting with a dot, at most 64
+/// characters. It holds no separator, so it stays in the run's directory.
+#[must_use]
+pub fn is_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Whether `s` can stand behind the `#` of a capability: `[a-z0-9-]+`, optionally `=` and another
+/// such word.
+fn is_access(s: &str) -> bool {
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    match s.split_once('=') {
+        Some((name, value)) => word(name) && word(value),
+        None => word(s),
+    }
+}
+
+/// Whether `s` may stand in cylinder's own sentences as a version: `[A-Za-z0-9.+_-]`, at most 64
+/// characters.
+fn is_version(s: &str) -> bool {
+    s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'_' | b'-'))
+}
+
+/// Why `words` cannot be the words of an access, if they cannot.
+fn words_problem(words: &str) -> Option<String> {
+    if !is_plain_line(words) || words.chars().count() > MAX_WORDS {
+        return Some(format!(
+            "must be one plain line of at most {MAX_WORDS} characters"
+        ));
+    }
+    words
+        .replace(RESOURCE, "")
+        .contains(['{', '}'])
+        .then(|| format!("may hold no placeholder but `{RESOURCE}`"))
+}
+
 /// Whether `s` is one plain line of at most [`MAX_LINE`] characters: something to read in it, and
 /// no line break, control character, change of writing direction or invisible character.
 #[must_use]
@@ -391,6 +617,115 @@ pub fn is_name(s: &str) -> bool {
 #[must_use]
 pub fn is_plugin_name(s: &str) -> bool {
     s.len() <= 64 && is_word(s, b"-")
+}
+
+/// Checks the kind `name`.
+fn validate_provider(name: &str, p: &ProviderDecl, script: bool) -> Result<(), (String, String)> {
+    let path = format!("providers.{name}");
+    let err = |path: String, message: String| Err((path, message));
+    if !is_plugin_name(name) {
+        return err(path, format!("`{name}` must be [a-z0-9-]+"));
+    }
+    if p.access.is_empty() {
+        return err(
+            path,
+            format!("the kind `{name}` declares no access: add `[providers.{name}.access.<name>]`"),
+        );
+    }
+    for (access, a) in &p.access {
+        let path = format!("{path}.access.{access}");
+        if !is_access(access) {
+            return err(path, format!("`{access}` must be [a-z0-9-]+ or name=value"));
+        }
+        if let Some(problem) = words_problem(&a.words) {
+            return err(format!("{path}.words"), problem);
+        }
+        let mut seen = BTreeSet::new();
+        for (i, v) in a.variables.iter().enumerate() {
+            if let Some(problem) = variable_problem(v) {
+                return err(format!("{path}.variables.{i}"), format!("`{v}` {problem}"));
+            }
+            if !seen.insert(v) {
+                return err(
+                    format!("{path}.variables.{i}"),
+                    format!("`{v}` is listed twice"),
+                );
+            }
+        }
+        for (i, f) in a.files.iter().enumerate() {
+            if !is_file_name(f) {
+                return err(
+                    format!("{path}.files.{i}"),
+                    format!("`{f}` is not a plain file name ([A-Za-z0-9._-], no leading dot)"),
+                );
+            }
+            if !seen.insert(f) {
+                return err(
+                    format!("{path}.files.{i}"),
+                    format!("`{f}` is listed twice"),
+                );
+            }
+        }
+    }
+    let delivers = p
+        .access
+        .values()
+        .any(|a| !a.variables.is_empty() || !a.files.is_empty());
+    match p.per {
+        Some(per @ (Per::Grant | Per::Command)) if delivers => {
+            return err(
+                format!("{path}.per"),
+                format!(
+                    "the kind `{name}` hands out access per {per}, and only a run receives \
+                     variables and files"
+                ),
+            );
+        }
+        None if !delivers => {
+            return err(
+                format!("{path}.per"),
+                format!(
+                    "the kind `{name}` must say when it hands out access: \"run\", \"grant\" or \
+                     \"command\""
+                ),
+            );
+        }
+        _ => {}
+    }
+    let mut seen = BTreeSet::new();
+    for (i, secret) in p.secrets.iter().enumerate() {
+        if !is_word(secret, b"_-") {
+            return err(
+                format!("{path}.secrets.{i}"),
+                format!("`{secret}` must be [a-z0-9][a-z0-9_-]*"),
+            );
+        }
+        if !seen.insert(secret) {
+            return err(
+                format!("{path}.secrets.{i}"),
+                format!("`{secret}` is listed twice"),
+            );
+        }
+    }
+    let needs = (script && p.per() != Per::Command, script && p.takes_back());
+    match (needs, &p.issue, &p.revoke) {
+        ((true, _), None, _) => err(path, "script kinds need `issue`".to_owned()),
+        ((_, true), _, None) => err(
+            path,
+            "script kinds need `revoke`, or `revocable = false`".to_owned(),
+        ),
+        ((false, _), Some(_), _) | ((_, false), _, Some(_)) => err(
+            path,
+            if script {
+                "it has a script that is never run: `issue` is for kinds per run or grant, and \
+                 `revoke` for those that can take access back"
+                    .to_owned()
+            } else {
+                "`issue` and `revoke` are only for script plugins".to_owned()
+            },
+        ),
+        _ => Ok(()),
+    }
 }
 
 impl Manifest {
@@ -563,26 +898,14 @@ impl Manifest {
             }
             _ => {}
         }
+        if !self.providers.is_empty() && !is_version(&self.version) {
+            return err(
+                "version",
+                "must be [A-Za-z0-9.+_-], at most 64 characters, in a plugin with kinds".to_owned(),
+            );
+        }
         for (name, p) in &self.providers {
-            let path = format!("providers.{name}");
-            if !is_plugin_name(name) {
-                return err(&path, format!("`{name}` must be [a-z0-9-]+"));
-            }
-            match (script, &p.issue, &p.revoke) {
-                (true, Some(_), Some(_)) | (false, None, None) => {}
-                (true, _, _) => {
-                    return err(
-                        &path,
-                        "script providers need both `issue` and `revoke`".to_owned(),
-                    );
-                }
-                (false, _, _) => {
-                    return err(
-                        &path,
-                        "`issue` and `revoke` are only for script plugins".to_owned(),
-                    );
-                }
-            }
+            validate_provider(name, p, script)?;
         }
         for (kind, c) in &self.compensators {
             let path = format!("compensators.{kind}");
@@ -634,7 +957,7 @@ impl Manifest {
         Ok(())
     }
 
-    /// The compensator kind of a provider's issued leases.
+    /// The journal kind of what a provider hands out: its take-back step is called for it.
     #[must_use]
     pub fn provider_kind(&self, provider: &str) -> String {
         format!("{}.{provider}.revoke", self.name)
@@ -648,7 +971,7 @@ impl Manifest {
             .iter()
             .map(|(k, c)| (k.clone(), (c.version, c.payload.clone())))
             .collect();
-        for provider in self.providers.keys() {
+        for (provider, _) in self.providers.iter().filter(|(_, p)| p.takes_back()) {
             out.insert(
                 self.provider_kind(provider),
                 (PROVIDER_KIND_VERSION, provider_payload()),
@@ -687,7 +1010,7 @@ impl Manifest {
                 v.join(", ")
             }
         };
-        vec![
+        let mut out = vec![
             ("name".to_owned(), self.name.clone()),
             ("version".to_owned(), self.version.clone()),
             (
@@ -708,25 +1031,80 @@ impl Manifest {
             ),
             ("guard".to_owned(), guard_line(self)),
             (
-                "providers".to_owned(),
+                "kinds".to_owned(),
                 list(&self.providers.keys().cloned().collect::<Vec<_>>()),
             ),
-            (
-                "compensators".to_owned(),
-                list(&self.kinds().into_keys().collect::<Vec<_>>()),
-            ),
-            ("intents".to_owned(), list(&self.intents)),
-        ]
+        ];
+        out.extend(kind_lines(self));
+        out.push((
+            "compensators".to_owned(),
+            list(&self.kinds().into_keys().collect::<Vec<_>>()),
+        ));
+        out.push(("intents".to_owned(), list(&self.intents)));
+        out
     }
 }
 
-/// The payload of a provider's implicit revoke kind.
+/// The payload of a provider's implicit revoke kind: the capability, and the `cy run` it was handed
+/// to when it was for one run.
 #[must_use]
 pub fn provider_payload() -> Fields {
-    Fields(BTreeMap::from([(
-        "capability".to_owned(),
-        "string".to_owned(),
-    )]))
+    Fields(BTreeMap::from([
+        ("capability".to_owned(), "string".to_owned()),
+        ("run".to_owned(), "string?".to_owned()),
+    ]))
+}
+
+/// What a person approves with each kind of `m`: one line for the kind and one per access, as
+/// `(key, text)`. The words are in quotes, because the author of the plugin wrote them.
+fn kind_lines(m: &Manifest) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, p) in &m.providers {
+        let mut line = match p.per() {
+            Per::Run => "hands out access for each run".to_owned(),
+            Per::Grant => "gives access while a grant is active".to_owned(),
+            Per::Command => "gives access only inside its own command".to_owned(),
+        };
+        if p.per() != Per::Command {
+            line.push_str(if p.revocable {
+                " and takes it back"
+            } else {
+                "; it CANNOT take it back"
+            });
+        }
+        if !p.secrets.is_empty() {
+            line.push_str("; needs your secret ");
+            line.push_str(&p.secrets.join(", "));
+        }
+        out.push((format!("kind {name}"), line));
+        for (access, a) in &p.access {
+            let mut line = format!("{:?}; {} access", a.words, a.reach.as_str());
+            if let Some(lowest) = a.lowest {
+                line.push_str("; at least ");
+                line.push_str(lowest.as_str());
+            }
+            let gets: Vec<&str> = a
+                .variables
+                .iter()
+                .chain(&a.files)
+                .map(String::as_str)
+                .collect();
+            if !gets.is_empty() {
+                line.push_str("; a run receives ");
+                line.push_str(&gets.join(", "));
+            }
+            if a.comes_along {
+                line.push_str("; comes along with the others of its resource");
+            }
+            out.push((format!("kind {name}#{access}"), line));
+        }
+    }
+    out
+}
+
+fn kind_texts(m: &Manifest) -> Vec<String> {
+    let lines = kind_lines(m).into_iter();
+    lines.map(|(key, text)| format!("{key}: {text}")).collect()
 }
 
 fn guard_line(m: &Manifest) -> String {
@@ -803,11 +1181,7 @@ pub fn diff(old: &Manifest, new: &Manifest) -> Vec<Change> {
             new.commands.keys().cloned().collect(),
         ),
         ("guard", guard(old), guard(new)),
-        (
-            "providers",
-            old.providers.keys().cloned().collect(),
-            new.providers.keys().cloned().collect(),
-        ),
+        ("kinds", kind_texts(old), kind_texts(new)),
         ("compensators", kinds(old), kinds(new)),
         (
             "config",

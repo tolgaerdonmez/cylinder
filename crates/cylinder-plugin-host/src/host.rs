@@ -22,7 +22,7 @@ use cylinder_core::{
 use cylinder_plugin_sdk::manifest::{Kind, Manifest};
 use cylinder_plugin_sdk::protocol::{
     CommandRunParams, CommandRunResult, CompensateParams, DispatchParams, EventParams, FiberInfo,
-    GuardReviewParams, InitializeParams, InitializeResult, JournalCommitParams,
+    GuardReviewParams, Hidden, InitializeParams, InitializeResult, JournalCommitParams,
     JournalIntentParams, LogParams, NextInvokeParams, ProviderIssueParams, RegisterKind,
     RegisterParams, SUPPORTED, ServiceCallParams, code, method,
 };
@@ -111,8 +111,8 @@ pub struct HostOptions {
     pub shutdown_grace: Duration,
     /// How many times a plugin may be started in one run (crash recovery included).
     pub max_starts: u32,
-    /// Starts plugins for one question: without the caller's environment, in a process group of
-    /// their own that is stopped as a whole, and with a limit on what they may write.
+    /// Starts plugins without the caller's environment, in a process group of their own that is
+    /// stopped as a whole, and with a limit on what they may write.
     pub confined: bool,
 }
 
@@ -128,8 +128,10 @@ impl Default for HostOptions {
     }
 }
 
-/// Application-specific registrations for every loaded plugin (for cylinder: capability
-/// providers). Runs inside the plugin's fiber, so what it registers is undone at unload.
+/// Takes the credentials the application knows out of a text.
+pub type ScrubFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// Application-specific registrations for every loaded plugin. Runs inside the plugin's fiber, so what it registers is undone at unload.
 pub trait Extension: Send + Sync + 'static {
     /// Registers stubs for `plugin` in `ctx`.
     ///
@@ -155,6 +157,7 @@ struct Inner {
     journal: Option<Arc<Journal>>,
     extensions: Vec<Arc<dyn Extension>>,
     log: Option<LogFn>,
+    scrub: Option<ScrubFn>,
     plugins: Mutex<BTreeMap<String, Arc<Installed>>>,
     live: Mutex<HashMap<String, Live>>,
     spawned: Mutex<Vec<String>>,
@@ -194,6 +197,7 @@ pub struct HostBuilder {
     journal: Option<Arc<Journal>>,
     extensions: Vec<Arc<dyn Extension>>,
     log: Option<LogFn>,
+    scrub: Option<ScrubFn>,
 }
 
 impl HostBuilder {
@@ -225,6 +229,14 @@ impl HostBuilder {
         self
     }
 
+    /// Passes every log line and every error text of a plugin through `scrub` before anyone, the
+    /// journal included, gets it.
+    #[must_use]
+    pub fn scrub(mut self, scrub: ScrubFn) -> Self {
+        self.scrub = Some(scrub);
+        self
+    }
+
     /// The host.
     #[must_use]
     pub fn build(self) -> Host {
@@ -235,6 +247,7 @@ impl HostBuilder {
                 journal: self.journal,
                 extensions: self.extensions,
                 log: self.log,
+                scrub: self.scrub,
                 plugins: Mutex::new(BTreeMap::new()),
                 live: Mutex::new(HashMap::new()),
                 spawned: Mutex::new(Vec::new()),
@@ -274,6 +287,7 @@ impl Host {
             journal: None,
             extensions: Vec::new(),
             log: None,
+            scrub: None,
         }
     }
 
@@ -579,6 +593,8 @@ impl Host {
 }
 
 fn log_line(inner: &Inner, plugin: &str, line: &str) {
+    let scrubbed = inner.scrub.as_ref().map(|scrub| scrub(line));
+    let line = scrubbed.as_deref().unwrap_or(line);
     {
         let mut logs = guard(&inner.logs);
         if logs.len() >= MAX_LOGS {
@@ -642,6 +658,7 @@ fn compensate_params(c: DynCompensation) -> CompensateParams {
         version: c.version,
         payload: c.payload,
         handle: c.handle,
+        secrets: Hidden::default(),
     }
 }
 
@@ -903,6 +920,14 @@ impl PluginRef {
     ///
     /// A start failure, a crash, a timeout or the plugin's error.
     pub async fn request(&self, method_name: &str, params: Value) -> Result<Value, HostError> {
+        let answer = self.ask(method_name, params).await;
+        answer.map_err(|e| match self.inner().map(|inner| inner.scrub.clone()) {
+            Ok(Some(scrub)) => e.map_text(&*scrub),
+            _ => e,
+        })
+    }
+
+    async fn ask(&self, method_name: &str, params: Value) -> Result<Value, HostError> {
         let installed = self.installed()?;
         if installed.manifest.kind == Kind::Script {
             self.start().await?;
@@ -1026,7 +1051,7 @@ impl PluginRef {
                     &env,
                     &[],
                     timeout,
-                    false,
+                    inner.options.confined,
                 )
                 .await?;
                 if !out.success() {
@@ -1089,7 +1114,7 @@ impl PluginRef {
                     &env,
                     &[],
                     timeout,
-                    false,
+                    inner.options.confined,
                 )
                 .await?;
                 if !out.success() {

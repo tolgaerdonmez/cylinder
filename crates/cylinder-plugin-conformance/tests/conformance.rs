@@ -95,7 +95,7 @@ async fn protocol_only(h: &Harness, s: &str) {
             &fiber,
             &kind,
             "lease",
-            &json!({ "capability": capability }),
+            &json!({ "capability": capability, "run": "r_1" }),
         )
         .unwrap();
     let effect_id = intent.id;
@@ -104,11 +104,15 @@ async fn protocol_only(h: &Harness, s: &str) {
         .plugin(&p)
         .request(
             method::PROVIDER_ISSUE,
-            json!({ "provider": format!("sample-{s}"), "capability": capability, "fiber": fiber_info(&record) }),
+            json!({ "provider": format!("sample-{s}"), "capability": capability, "fiber": fiber_info(&record),
+                    "run": "r_1", "expires_at": 1 }),
         )
         .await
         .unwrap();
-    assert_eq!(issued["lease"]["token"], json!(format!("tok-{capability}")));
+    assert_eq!(
+        issued["variables"],
+        json!({ "SAMPLE_TOKEN": format!("tok-{capability}") })
+    );
     h.journal
         .commit_dynamic(&cause, intent, &kind.kind, &issued["handle"])
         .unwrap();
@@ -135,8 +139,14 @@ async fn protocol_only(h: &Harness, s: &str) {
     let revoked = h
         .shared(&format!("shared/revoked/{s}/{effect_id}"))
         .unwrap();
-    assert_eq!(revoked["payload"], json!({ "capability": capability }));
-    assert_eq!(revoked["handle"], json!({ "token_ref": capability }));
+    assert_eq!(
+        revoked["payload"],
+        json!({ "capability": capability, "run": "r_1" })
+    );
+    assert_eq!(
+        revoked["handle"],
+        json!({ "token_ref": capability, "run": "r_1" })
+    );
     assert_eq!(
         h.shared(&format!("shared/cleaned/{s}/a1")),
         Some(json!(true))

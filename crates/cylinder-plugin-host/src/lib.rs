@@ -7,7 +7,7 @@
 //!
 //! Like `cylinder-core`, the host knows nothing about the application built on it: the
 //! application supplies its events and services through a [`Bridge`] and its own registrations
-//! (for cylinder, capability providers) through an [`Extension`].
+//! through an [`Extension`].
 
 pub mod bridge;
 mod confine;
@@ -23,5 +23,7 @@ pub use bridge::{Bridge, Caller, JsonService, json_key};
 pub use confine::{INSIDE_VAR, OUTPUT_LIMIT};
 pub use conn::LogFn;
 pub use error::HostError;
-pub use host::{Extension, Host, HostBuilder, HostOptions, Installed, PluginRef, fiber_info};
+pub use host::{
+    Extension, Host, HostBuilder, HostOptions, Installed, PluginRef, ScrubFn, fiber_info,
+};
 pub use interpreter::Interpreter;
