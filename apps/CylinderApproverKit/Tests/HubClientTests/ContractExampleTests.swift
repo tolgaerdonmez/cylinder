@@ -21,6 +21,10 @@ import Testing
             """)
         #expect(info.limits.maxWaitS == 300)
         #expect(!info.features.push)
+        // A hub of before contract 1.9 does not name it.
+        #expect(!info.features.scope)
+        let features = try decode(HubInfo.Features.self, #"{ "events": true, "push": false, "scope": true }"#)
+        #expect(features.scope)
         // `cy-hub` before its first roster.
         let json = String(decoding: try ContractJSON.encoder().encode(info), as: UTF8.self)
         let fresh = json.replacingOccurrences(of: "\"9b1d44c07a2e51f3\"", with: "null")
@@ -93,6 +97,14 @@ import Testing
               "counts": { "auto": 31, "word": 2, "strong": 1 }, "next_before": null }
             """)
         #expect(page.grants[0].explanation == nil)
+        #expect(page.grants[0].scope == nil && page.grants[0].command == nil)
+        var row = try #require(
+            JSONSerialization.jsonObject(with: ContractJSON.encoder().encode(page.grants[0])) as? [String: Any])
+        row["scope"] = "once"
+        row["command"] = ["git", "push"]
+        let once = try ContractJSON.decoder().decode(
+            HubGrant.self, from: JSONSerialization.data(withJSONObject: row))
+        #expect(once.scope == .once && once.command == ["git", "push"])
         #expect(
             page.grants[0].capabilities.map(\.text) == ["Read code in acme/lib", "github:acme/app#contents=read"])
         let again = try ContractJSON.decoder().decode(GrantPage.self, from: ContractJSON.encoder().encode(page))

@@ -1,25 +1,10 @@
-// ApproverUI holds the views both apps share. Step 7 designs them, so this file fixes only what
-// they are built on, not which screens exist or how they are arranged:
+// What the two apps use of ApproverUI. The views are built on the protocols of ApproverCore, run on
+// `FixtureSession` as well as on the real session, and hold no state that decides anything.
 //
-// - A view reads `any SessionProviding`, or one of the providers under it, and never a hub type
-//   that could decide anything.
-// - Previews and tests use `Fixtures` and `FixtureSession` of ApproverCore, in every state they
-//   list.
-// - `AgentText` is shown with `AgentTextView`, nothing else.
-import ApprovalProtocol
-import ApproverCore
-import SwiftUI
-
-/// Shows text an agent wrote: verbatim, with no link or markup, all of it.
-///
-/// Step 7 gives it the look that sets it apart from cylinder's own text; the caller adds the label
-/// that says whose words these are.
-public struct AgentTextView: View {
-    private let text: AgentText
-    public init(_ text: AgentText) { self.text = text }
-
-    public var body: some View {
-        Text(verbatim: text.description)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
+//   iPhone   PhoneView(deck, navigation, scanner)             the whole app: the deck and the pages over it
+//   Mac      PanelView(inbox, …)                              the whole app: the list, one request at a time, pages
+//            MenuBarLabel(state)                              the menu bar item
+//            SettingsView(session) { … }                      the Settings scene
+//   both     `Deck` and `Inbox` are both `Answering`: what becomes of an answer
+//
+// An agent's words stand in `Speech` and nowhere else, its names in quotation marks.

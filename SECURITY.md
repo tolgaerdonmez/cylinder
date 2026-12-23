@@ -167,9 +167,17 @@ Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices ap
 
 **Lists are reports, not proof.** Activity, active grants and counts come from the hub and are not signed for the device. A program of your user can stop the hub, imitate it, invent activity or hide a grant. Decisions do not depend on these lists.
 
-**`presence` is what a device said when it was paired.** The box cannot check that an approval really needed Face ID, Touch ID or a passcode; you vouch for the device by confirming it.
+**`presence` is what a device said when it was paired.** The box cannot check that an approval really needed Face ID, Touch ID or a passcode, nor how long ago it was; you vouch for the device by confirming it.
 
-**A stolen, unlocked phone** can read everything, deny requests and end grants. It cannot approve without your face, finger or passcode, as declared when it was paired. Remove it with `cy device remove`; a box refuses it as soon as it has the new roster.
+**A stolen, unlocked phone** can read everything, deny requests and end grants. It cannot approve without your face, finger or passcode, as declared when it was paired, except in the minutes after your last Face ID (next paragraph). Remove it with `cy device remove`; a box refuses it as soon as it has the new roster.
+
+**One Face ID can count for five minutes on an iPhone.** After you approve with Face ID, the app may approve further requests without asking again.
+
+- **The risk:** whoever holds your unlocked phone in that time can approve what is waiting, `strong` requests included, for up to five minutes after your last Face ID. Lock the phone before you hand it over, or tap "ask again" in the app.
+- It is bound to the key, not to a clock in the app: the system's proof of your Face ID is kept and then destroyed, and without it the Secure Enclave does not sign. Approving does not extend the time.
+- It ends when the phone locks. iOS tells an app in the background about a lock only for about half a minute, so it also ends about that long after you leave the app. It ends with the pairing too.
+- Each approval is still its own signature over exactly one request, and the app then asks for a held touch instead of a tap. That guards against a slip, not against a person.
+- **Never on a Mac.** There a program of your user could click for you, so every approval asks for Touch ID. A passcode is never remembered on any device.
 
 **Requests can flood you.** The hub keeps at most fifty open requests per box and announces each once, but many real requests can still tire you into approving. One job can have three open requests at a time.
 

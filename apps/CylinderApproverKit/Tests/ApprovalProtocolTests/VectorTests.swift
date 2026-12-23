@@ -4,60 +4,22 @@ import Testing
 
 @testable import ApprovalProtocol
 
-/// Where the test vectors are: the crate's when this checkout has it, else the copy in the package.
+/// The test vectors of the crate in this checkout. The Rust side makes and checks the same files.
 struct VectorSource {
-    let folder: URL
-    let isShared: Bool
-
-    static func find(repository: URL, package: URL) -> VectorSource {
-        let shared = repository.appending(path: "crates/cylinder-approval/vectors/v1")
-        // Only the folder counts. A file that is missing in it must fail, not fall back.
-        let isShared = FileManager.default.fileExists(atPath: shared.path)
-        return VectorSource(
-            folder: isShared ? shared : package.appending(path: "Tests/Vectors/provisional"), isShared: isShared)
-    }
-
-    static let current: VectorSource = {
-        let package = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = find(
-            repository: package.deletingLastPathComponent().deletingLastPathComponent(), package: package)
-        print(
-            source.isShared
-                ? "test vectors: shared, \(source.folder.path)"
-                : "test vectors: the shared vectors are missing, using the provisional ones in the package")
-        return source
-    }()
+    static let current = VectorSource()
+    let folder = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "crates/cylinder-approval/vectors/v1")
 
     func load(_ name: String) throws -> JSON { try json(Data(contentsOf: folder.appending(path: name))) }
 }
 
 @Suite struct VectorTests {
     private static let signedFiles = [
-        "request-grant.json", "decision-approve.json", "decision-deny.json", "command-grant-end.json", "roster.json",
-        "box-pairing.json",
+        "request-grant.json", "request-grant-job.json", "request-grant-partial.json", "decision-approve.json",
+        "decision-approve-scope.json", "decision-approve-partial.json", "decision-deny.json",
+        "command-grant-end.json", "roster.json", "box-pairing.json",
     ]
-
-    @Test func bothPlaces() throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "vectors-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let package = root.appending(path: "apps/CylinderApproverKit")
-        let provisional = package.appending(path: "Tests/Vectors/provisional")
-        let shared = root.appending(path: "crates/cylinder-approval/vectors/v1")
-
-        try FileManager.default.createDirectory(at: provisional, withIntermediateDirectories: true)
-        try Data(#"{"from":"provisional"}"#.utf8).write(to: provisional.appending(path: "a.json"))
-        var source = VectorSource.find(repository: root, package: package)
-        #expect(!source.isShared)
-        #expect(try source.load("a.json")["from"] as? String == "provisional")
-
-        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
-        source = VectorSource.find(repository: root, package: package)
-        #expect(source.isShared)
-        #expect(throws: (any Error).self) { try source.load("a.json") }
-        try Data(#"{"from":"shared"}"#.utf8).write(to: shared.appending(path: "a.json"))
-        #expect(try source.load("a.json")["from"] as? String == "shared")
-    }
 
     @Test func everyFileIsRead() throws {
         let files = try FileManager.default.contentsOfDirectory(atPath: VectorSource.current.folder.path)

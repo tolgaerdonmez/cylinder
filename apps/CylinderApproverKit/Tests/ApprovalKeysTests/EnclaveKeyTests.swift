@@ -137,7 +137,7 @@ import Testing
         }
         let made = try EnclaveKeySource(hardware: FakeHardware()).make(presence: .biometry)
         #expect(await keyError { try source.authSigner(for: made) } == refused)
-        #expect(await keyError { try await source.decideSigner(for: made, prompt: prompt).sign(message) } == refused)
+        #expect(await keyError { try await source.decideSigner(for: made, prompt: prompt, memory: nil).sign(message) } == refused)
     }
 }
 

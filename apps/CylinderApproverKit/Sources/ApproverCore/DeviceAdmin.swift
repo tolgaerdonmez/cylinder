@@ -15,6 +15,17 @@ enum DeviceAdminsImplementation {
     }
 }
 
+extension DeviceAdmins {
+    /// Whether `cy` gets installed at this path. A screen names any other.
+    public static func isUsualPlace(_ cyPath: String) -> Bool {
+        #if os(macOS)
+        CyDeviceCommand.knownPlaces.contains(cyPath)
+        #else
+        false
+        #endif
+    }
+}
+
 /// One line that `cy device … --json` prints.
 struct CyStep: Decodable {
     let step: String
@@ -42,7 +53,7 @@ final class CyDeviceCommand: DeviceAdminProviding {
 
     /// Where `cy` gets installed. Never the `PATH` of whoever started the app, and first the places
     /// that need an administrator to change.
-    static var knownPlaces: [String] {
+    nonisolated static var knownPlaces: [String] {
         let home = NSHomeDirectory()
         return [
             "/run/current-system/sw/bin/cy", "/etc/profiles/per-user/\(NSUserName())/bin/cy",
@@ -70,11 +81,13 @@ final class CyDeviceCommand: DeviceAdminProviding {
                 phase = .offer(link: link, expiresAt: end.date)
             case "claimed":
                 guard let name = step.name, let platform = step.platform, let presence = step.presence,
-                    let words = step.words, words.count == 6
+                    // None from a `cy` that asks with several sets, the right ones from an older one.
+                    // They are dropped: the owner compares with the device and not with this Mac.
+                    let words = step.words, words.isEmpty || words.count == 6
                 else { return false }
                 phase = .claimed(
                     name: PlainLine.clean(name), platform: platform, presence: presence,
-                    words: words.map(PlainLine.clean), replaces: step.replaces)
+                    replaces: step.replaces)
             case "confirmed":
                 guard let id = step.deviceId else { return false }
                 phase = .confirmed(deviceID: id)

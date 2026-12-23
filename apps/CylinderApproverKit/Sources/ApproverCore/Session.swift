@@ -29,6 +29,7 @@ final class Session: SessionProviding {
     @ObservationIgnored let pushRegistrar: PushRegistrar
     @ObservationIgnored private let cache: SnapshotCache
     private let decideKey = DecideKeyState()
+    @ObservationIgnored let rememberedPresence: RememberedPresence
 
     /// A request is followed as long as a screen holds it, or until its answer arrived.
     @ObservationIgnored private let decisions = NSMapTable<NSString, DecisionFlow>.strongToWeakObjects()
@@ -52,6 +53,7 @@ final class Session: SessionProviding {
     var roster: any RosterProviding { rosterStore }
     var notifications: any NotificationsProviding { notificationModel }
     var push: any PushProviding { pushRegistrar }
+    var presence: any PresenceProviding { rememberedPresence }
 
     var menuBar: MenuBarState {
         MenuBarState(
@@ -61,6 +63,7 @@ final class Session: SessionProviding {
 
     init(_ configuration: SessionConfiguration, pace: Pace) {
         link = HubLink(configuration, pace: pace)
+        rememberedPresence = RememberedPresence(configuration.lockWatch, now: configuration.now)
         cache = SnapshotCache(directory: configuration.cacheDirectory)
         pendingStore = PendingStore(link)
         grantsStore = GrantsStore(link)
@@ -138,6 +141,7 @@ final class Session: SessionProviding {
             return
         }
         decideKey.isGone = false
+        rememberedPresence.use(pairing.keys)
         restore()
         updateThisDevice()
         connect()
@@ -195,6 +199,7 @@ final class Session: SessionProviding {
         guard link.pairing != nil else { return }
         disconnect()
         saving?.cancel()
+        rememberedPresence.use(nil)
         link.forget()
         for decision in openDecisions { decision.abandon() }
         underWay = [:]
@@ -232,6 +237,7 @@ final class Session: SessionProviding {
     func setForeground(_ isForeground: Bool) {
         guard isForeground != link.isForeground else { return }
         link.isForeground = isForeground
+        rememberedPresence.foregroundChanged(isForeground)
         for decision in openDecisions { decision.foregroundChanged() }
         if isForeground {
             connect()
@@ -433,7 +439,7 @@ final class Session: SessionProviding {
         if let known = decisions.object(forKey: requestID as NSString) { return known }
         let roster = rosterStore
         let decision = DecisionFlow(
-            requestID, link: link, keys: decideKey,
+            requestID, link: link, keys: decideKey, presence: rememberedPresence,
             DecisionFlow.Surroundings(
                 refreshRoster: { await roster.refresh() }, boxLastSeen: { roster.lastSeen($0) },
                 keep: { [weak self] decision, isUnderWay in

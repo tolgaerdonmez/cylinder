@@ -190,9 +190,24 @@ public struct HubInfo: Codable, Hashable, Sendable {
     public struct Features: Codable, Hashable, Sendable {
         public let events: Bool
         public let push: Bool
-        public init(events: Bool, push: Bool) {
+        /// Whether the hub takes a decision that names a scope. One without this refuses the whole
+        /// decision (contract 1.9).
+        public let scope: Bool
+        /// Whether it takes a decision that names capabilities (contract 1.11).
+        public let partial: Bool
+        public init(events: Bool, push: Bool, scope: Bool = false, partial: Bool = false) {
             self.events = events
             self.push = push
+            self.scope = scope
+            self.partial = partial
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            events = try c.decode(Bool.self, forKey: .events)
+            push = try c.decode(Bool.self, forKey: .push)
+            scope = try c.decodeIfPresent(Bool.self, forKey: .scope) ?? false
+            partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
         }
     }
 
@@ -321,6 +336,10 @@ public struct DecidedBy: OpenCode {
     public static let ownerKey = DecidedBy(rawValue: "owner-key")
     public static let localPresence = DecidedBy(rawValue: "local-presence")
     public static let localPassphrase = DecidedBy(rawValue: "local-passphrase")
+    /// An orchestrator in its own name, only for `word` requests (contract 1.9). Not the owner:
+    /// `Resolution.note` and an event's `detail` are then the orchestrator's reason.
+    public static let orchestrator = DecidedBy(rawValue: "orchestrator")
+    /// The owner's word passed on by an orchestrator. Only in records from before contract 1.9.
     public static let quote = DecidedBy(rawValue: "quote")
     public static let requester = DecidedBy(rawValue: "requester")
     public static let system = DecidedBy(rawValue: "system")
@@ -636,12 +655,24 @@ public struct HubGrant: Codable, Hashable, Sendable {
     public let ending: Bool
     /// When the box last told the hub about this grant.
     public let reportedAt: UnixMs
+    /// What the owner approved a job's request for. `nil` for any other grant.
+    public let scope: GrantScope?
+    /// What the job said it would run. The agent's words: show them through `AgentCommand`.
+    public let command: [String]?
+    /// What a partial approval left out; `capabilities`, `repos` and `mode` are then what the grant
+    /// has now. Empty when nothing was, `nil` from a box of before contract 1.11.
+    public let refused: [RequestedCapability]?
+    /// When it was approved or denied, by a person or by policy. `nil` before that, and from a box of
+    /// before contract 1.11.
+    public let decidedAt: UnixMs?
     public init(
         box: String, id: String, seq: Int64, state: GrantState, tier: Tier, title: String,
         explanation: Explanation?, summary: String, job: String?, profile: String?, repos: [String], mode: String,
         harness: String?, requester: RequesterRole, parentGrant: String?, children: [String], decidedBy: DecidedBy?,
         device: String?, capabilities: [RequestedCapability], createdAt: UnixMs, issuedAt: UnixMs?,
-        lastUsedAt: UnixMs?, idleExpiresAt: UnixMs?, maxExpiresAt: UnixMs?, ending: Bool, reportedAt: UnixMs
+        lastUsedAt: UnixMs?, idleExpiresAt: UnixMs?, maxExpiresAt: UnixMs?, ending: Bool, reportedAt: UnixMs,
+        scope: GrantScope? = nil, command: [String]? = nil, refused: [RequestedCapability]? = nil,
+        decidedAt: UnixMs? = nil
     ) {
         self.box = box
         self.id = id
@@ -669,6 +700,10 @@ public struct HubGrant: Codable, Hashable, Sendable {
         self.maxExpiresAt = maxExpiresAt
         self.ending = ending
         self.reportedAt = reportedAt
+        self.scope = scope
+        self.command = command
+        self.refused = refused
+        self.decidedAt = decidedAt
     }
 
     public var ref: GrantRef { GrantRef(box: box, id: id) }
@@ -701,6 +736,10 @@ public struct HubGrant: Codable, Hashable, Sendable {
         maxExpiresAt = try c.decodeIfPresent(UnixMs.self, forKey: .maxExpiresAt)
         ending = try c.decode(Bool.self, forKey: .ending)
         reportedAt = try c.decode(UnixMs.self, forKey: .reportedAt)
+        scope = try c.decodeIfPresent(GrantScope.self, forKey: .scope)
+        command = try c.decodeIfPresent([String].self, forKey: .command)
+        refused = try c.decodeIfPresent([ReportedCapability].self, forKey: .refused)?.map(\.capability)
+        decidedAt = try c.decodeIfPresent(UnixMs.self, forKey: .decidedAt)
     }
 }
 

@@ -52,9 +52,13 @@ final class FakeHardware: EnclaveHardware {
         var rules: [KeyRule] = []
         var prompts: [String] = []
         var keys: [Data: Data] = [:]
+        /// The system no longer takes the presence of earlier.
+        var refusesKept = false
+        var openSessions = 0
     }
 
     let platform: DevicePlatform
+    var canRemember: Bool { platform == .ios }
     let state = Mutex(State())
     init(platform: DevicePlatform = .ios) { self.platform = platform }
 
@@ -80,7 +84,10 @@ final class FakeHardware: EnclaveHardware {
     }
 
     func openSession(reason: String, presence: DevicePresence) -> any PresenceSession {
-        set { $0.prompts.append(reason) }
+        set {
+            $0.prompts.append(reason)
+            $0.openSessions += 1
+        }
         return Session(hardware: self)
     }
 
@@ -101,9 +108,13 @@ final class FakeHardware: EnclaveHardware {
     private final class Session: PresenceSession {
         let hardware: FakeHardware
         let cancelled = DispatchSemaphore(value: 0)
+        private let over = Mutex(false)
+        private let isKept = Mutex(false)
         init(hardware: FakeHardware) { self.hardware = hardware }
 
         func sign(_ message: Data, blob: Data, expected: PublicKey) throws -> Data {
+            if over.withLock({ $0 }) { throw LAError(.invalidContext) }
+            if isKept.withLock({ $0 }), hardware.state.withLock({ $0.refusesKept }) { throw LAError(.notInteractive) }
             let (failure, ownerIsAway) = hardware.state.withLock { ($0.failure, $0.ownerIsAway) }
             if ownerIsAway {
                 // The timeout only ends a broken test.
@@ -113,6 +124,18 @@ final class FakeHardware: EnclaveHardware {
             if let failure { throw failure }
             return try hardware.signSilently(message, blob: blob)
         }
-        func cancel() { cancelled.signal() }
+        func cancel() {
+            cancelled.signal()
+            let isFirst = over.withLock { over in
+                defer { over = true }
+                return !over
+            }
+            if isFirst { hardware.set { $0.openSessions -= 1 } }
+        }
+        func keep() -> Bool {
+            guard hardware.platform == .ios else { return false }
+            isKept.withLock { $0 = true }
+            return true
+        }
     }
 }

@@ -24,6 +24,12 @@ enum PresencePolicy {
         }
     }
 
+    /// Whether one Face ID may count for several approvals (`PresenceMemory`). An iPhone's face or
+    /// finger only: a program on a Mac could click for the owner, and a passcode can be seen and typed.
+    static func remembers(_ presence: DevicePresence, on platform: DevicePlatform) -> Bool {
+        platform == .ios && presence == .biometry
+    }
+
     /// The passcode is offered only when there is no biometry.
     static func availability(_ facts: PresenceFacts, on platform: DevicePlatform) -> PresenceAvailability {
         guard facts.hasEnclave else { return .unavailable }

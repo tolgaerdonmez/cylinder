@@ -28,6 +28,11 @@ final class HubLink {
     private(set) var roster: VerifiedRoster?
     private(set) var endpoint: HubEndpoint?
     var connection: Connection = .connecting
+    /// What the hub says it takes. An older one refuses a whole decision for a scope or a list it does
+    /// not know, so nothing counts until it says so.
+    private var hubFeatures: HubInfo.Features?
+    var hubTakesScope: Bool { hubFeatures?.scope ?? false }
+    var hubTakesPartial: Bool { hubFeatures?.partial ?? false }
     /// The app is in front. A decide key is used only then.
     var isForeground = false
 
@@ -71,6 +76,7 @@ final class HubLink {
         self.roster = roster
         setEndpoints(trust.hubURLs)
         connection = .connecting
+        hubFeatures = nil
         return true
     }
 
@@ -81,6 +87,7 @@ final class HubLink {
         endpoints = []
         endpoint = nil
         connection = .connecting
+        hubFeatures = nil
     }
 
     /// Takes a roster when the owner signed it and it is newer. Returns the one held before, `nil`
@@ -168,6 +175,17 @@ final class HubLink {
             if failure.problem == .deviceRevoked { onRemovalReported() }
             throw failure
         }
+    }
+
+    /// Asks the hub what it takes. Without an answer nothing changes.
+    func askWhatItTakes() async {
+        if let info = try? await call({ try await $0.info() }) { hubFeatures = info.features }
+    }
+
+    /// Whether the hub has to say first whether it takes what `request` offers.
+    func mustAsk(about request: ApprovalRequest?) -> Bool {
+        guard let subject = request?.subject else { return false }
+        return subject.scopes != nil && !hubTakesScope || subject.partial != nil && !hubTakesPartial
     }
 
     func failure(_ error: any Error, at endpoint: HubEndpoint) -> CallFailure {
