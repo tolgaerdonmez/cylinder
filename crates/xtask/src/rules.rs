@@ -37,6 +37,7 @@ pub const RULES: &[(&str, &str)] = &[
         "raw-write",
         "files are written through src/fsutil.rs: private, atomic, no symlinks",
     ),
+    ("temp-path", "a temporary file has a name nobody can guess"),
     ("secret-debug", "a type that holds a secret has no `Debug`"),
     (
         "dropped-result",
@@ -162,7 +163,12 @@ fn main_crate(source: &Source, imports: &[Import]) -> Vec<Hit> {
             hits.push(Hit::new("print", &source.path, token.line, text));
         }
     }
-    let calls: [(&str, &[&str], &str); 2] = [
+    let calls: [(&str, &[&str], &str); 3] = [
+        (
+            "temp-path",
+            &["env::temp_dir"],
+            "use `tempfile`: in a shared folder another user can guess a name and take it first",
+        ),
         (
             "clock",
             &[
@@ -429,12 +435,12 @@ mod tests {
 
     #[test]
     fn printing_time_and_files_are_found_in_the_main_crate_only() {
-        let text =
-            "fn f() {\n println!(\"x\");\n jiff::Timestamp::now();\n std::fs::write(a, b);\n}";
+        let text = "fn f() {\n println!(\"x\");\n jiff::Timestamp::now();\n std::fs::write(a, b);\n std::env::temp_dir();\n}";
         assert_eq!(
             run("src/a.rs", text),
             [
                 "print src/a.rs:2",
+                "temp-path src/a.rs:5",
                 "clock src/a.rs:3",
                 "raw-write src/a.rs:4"
             ]

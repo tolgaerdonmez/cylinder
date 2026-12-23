@@ -107,6 +107,9 @@
 "crates/cylinder-plugin-sdk/src/protocol.rs" = 1
 "src/privileged/request.rs" = 1
 
+[temp-path]
+"src/plugins/trust.rs" = 1
+
 [unused-public]
 "crates/cylinder-approval/src/soft.rs" = 3
 "crates/cylinder-core/src/config.rs" = 1

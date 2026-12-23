@@ -13,6 +13,7 @@ paths = [
   '''^apps/CylinderApproverKit/Tests/''',
   '''^apps/CylinderApproverKit/Sources/ApproverCore/Fixtures\.swift$''',
   '''^apps/Gallery/''',
+  '''^tests/k8s\.rs$''',
   '''^docs/approval-contract\.md$''',
   '''^openspec/changes/(remote-approval/contract|approval-apps/implementation-plan)\.md$''',
 ]
