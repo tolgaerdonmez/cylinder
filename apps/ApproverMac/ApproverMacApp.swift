@@ -76,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for url in urls { opened(url) }
     }
 
-    /// The denials that could still be taken back go out before the app ends.
+    /// What he answered a moment ago arrives before the app ends.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let sending = app.inbox.closes() else { return .terminateNow }
         Task {

@@ -47,6 +47,8 @@ final class DecisionFlow: DecisionProviding {
     private(set) var scope: GrantScope?
     private(set) var isSettled = false
     private(set) var isSending = false
+    private(set) var undoEnds: ContinuousClock.Instant?
+    private(set) var takingBack: TakingBack?
     private var isOnScreen = false
     /// Shared with the session: the decide key is gone.
     private let keys: DecideKeyState
@@ -57,6 +59,16 @@ final class DecisionFlow: DecisionProviding {
     @ObservationIgnored private var checked: CheckedRequest?
     @ObservationIgnored private var row: HubRequest?
     @ObservationIgnored private var sent: Sent?
+    /// When the answer that is not final was given.
+    @ObservationIgnored private var given: ContinuousClock.Instant?
+    /// How long this device asked for. The box may have less left, never more that counts.
+    @ObservationIgnored private var limit: ContinuousClock.Instant?
+    /// Of the last answer signed here. A box takes none that is not later than the one before.
+    @ObservationIgnored private var lastDecidedAt: UnixMs?
+    /// The command that takes the answer back.
+    @ObservationIgnored private var undoID: String?
+    /// What is sent about an answer goes one after the other: the hub has to have the answer first.
+    @ObservationIgnored private var line: Task<Void, Never>?
     /// Other bytes came, and `request` is still the old one.
     @ObservationIgnored private var mustStartAgain = false
     /// This device answered, and the answer did not count.
@@ -79,7 +91,7 @@ final class DecisionFlow: DecisionProviding {
 
     private var isUnderWay: Bool {
         switch phase {
-        case .working, .notDelivered, .waitingForBox: true
+        case .working, .notDelivered, .waitingForBox, .held: true
         default: false
         }
     }
@@ -97,6 +109,8 @@ final class DecisionFlow: DecisionProviding {
                 await link.askWhatItTakes()
             }
             take(row)
+            // After a gap in the event stream. Not awaited: its answer makes this load again.
+            if takingBack == .waitingForBox { Task { await askForTakeBack() } }
         } catch {
             guard !error.isMoot else { return }
             if error.refusal?.code == .notFound {
@@ -147,11 +161,18 @@ final class DecisionFlow: DecisionProviding {
     private func startAgain() {
         signing?.cancel()
         forgetAnswer()
-        sent = nil
+        forgetSent()
         revision += 1
         notice = .changed
         if isUnderWay { phase = .open }
         settle()
+    }
+
+    /// Nothing given here waits for a box any more.
+    private func forgetSent() {
+        (sent, given, limit, undoID) = (nil, nil, nil, nil)
+        if undoEnds != nil { undoEnds = nil }
+        if takingBack != nil { takingBack = nil }
     }
 
     /// What the owner ticked and picked.
@@ -187,9 +208,19 @@ final class DecisionFlow: DecisionProviding {
             if let receipt = receipt(for: resolution) {
                 notice = nil
                 if row.state == .submitted {
-                    phase = .waitingForBox(receipt, boxLastSeen: surroundings.boxLastSeen(row.box))
+                    // He answered before the app had heard from its hub what it can do.
+                    if limit == nil, let given, let time = request?.undoTime { limit = given + time }
+                    if let held = resolution.held {
+                        undoEnds = limit.map { min($0, .now + .milliseconds(held.leftMs)) }
+                        phase = .held(receipt)
+                    } else {
+                        undoEnds = limit
+                        phase = .waitingForBox(receipt, boxLastSeen: surroundings.boxLastSeen(row.box))
+                    }
                 } else {
+                    let was = takingBack
                     finish(.decidedHere(receipt))
+                    if let was { takingBack = was == .failed ? .failed : .tooLate }
                 }
             } else {
                 answerDropped = answerDropped || sent != nil
@@ -210,21 +241,23 @@ final class DecisionFlow: DecisionProviding {
         let isRefused = sent.map { row.lastRefusal != nil && row.lastRefusal != $0.refusalBefore } ?? false
         switch phase {
         case .working, .notDelivered: guard isRefused else { return }
-        case .waitingForBox, .decidedHere: break
+        case .waitingForBox, .held, .decidedHere: break
         default:
+            forgetSent()
             phase = .open
             return
         }
-        // The box refused, and the request can be decided again. `lastRefusal` says why.
-        sent = nil
-        forgetAnswer()
+        // It can be decided again. Taken back it is as it was before the answer. When the box refused,
+        // `lastRefusal` says why, and he starts anew.
+        if isRefused || takingBack == nil { forgetAnswer() }
+        forgetSent()
         settle()
         phase = .open
     }
 
     private func finish(_ phase: DecisionPhase) {
         signing?.cancel()
-        sent = nil
+        forgetSent()
         confirmed = request?.startingTicks ?? []
         self.phase = phase
     }
@@ -265,6 +298,7 @@ final class DecisionFlow: DecisionProviding {
             mine = decision
         }
         guard let mine, let verdict = resolution.decision, mine.decision == verdict else { return nil }
+        lastDecidedAt = max(lastDecidedAt ?? mine.decidedAt, mine.decidedAt)
         let request = verdict == .approve ? checked.request : nil
         let subject = request?.subject
         // Without a scope a box takes one run.
@@ -339,6 +373,10 @@ final class DecisionFlow: DecisionProviding {
     func dismissNotice() { notice = nil }
 
     private func isStill(_ shown: RequestModel) -> Bool {
+        // That it can be taken back may be known a moment later than the rest. It is in the same signed bytes,
+        // and changes nothing about what is signed here.
+        var shown = shown
+        shown.undoTime = request?.undoTime
         if shown == request { return true }
         notice = .changed
         return false
@@ -374,7 +412,7 @@ final class DecisionFlow: DecisionProviding {
             : DecisionConstraints(maxTtlMs: options.lifetime?.milliseconds, scope: named, capabilities: list)
         guard
             let decision = try? Decision.approve(
-                checked, device: pairing.trust.deviceID, at: UnixMs(link.now), constraints: constraints,
+                checked, device: pairing.trust.deviceID, at: timeOfDecision, constraints: constraints,
                 note: options.note)
         else { return }
         // The decision says what the screen said, whatever happened on the way here.
@@ -382,7 +420,7 @@ final class DecisionFlow: DecisionProviding {
         let part = list == nil ? "" : "\(answer.ticked) of \(answer.tickable) things of "
         let prompt = PresencePrompt(
             reason: "approve \(part)“\(request.title)” on \(request.box)" + Self.words(for: scope))
-        await sign(decision, for: checked, with: presence.signer(pairing.keys, prompt))
+        await decide(decision, for: checked, with: presence.signer(pairing.keys, prompt))
     }
 
     private static func words(for scope: GrantScope?) -> String {
@@ -397,14 +435,33 @@ final class DecisionFlow: DecisionProviding {
         guard isStill(shown), phase == .open, shown.canDeny, link.isLive, !isExpired, let checked,
             let pairing = link.pairing, checked.digest.description == shown.digest,
             let decision = try? Decision.deny(
-                checked, requestID: requestID, box: shown.box, device: pairing.trust.deviceID, at: UnixMs(link.now),
+                checked, requestID: requestID, box: shown.box, device: pairing.trust.deviceID, at: timeOfDecision,
                 note: note)
         else { return }
-        await sign(decision, for: checked, with: pairing.keys.auth)
+        await decide(decision, for: checked, with: pairing.keys.auth)
+    }
+
+    /// Never the same twice, whatever the clock does: an answer that was taken back does not count again.
+    private var timeOfDecision: UnixMs {
+        let now = UnixMs(link.now)
+        return lastDecidedAt.map { max(now, UnixMs(rawValue: $0.rawValue + 1)) } ?? now
+    }
+
+    /// At once: a moment later the app may be in the background. Nothing said about an older answer goes
+    /// before it.
+    private func decide(_ decision: Decision, for checked: CheckedRequest, with signer: any MessageSigner) async {
+        await first { await self.sign(decision, for: checked, with: signer) }
+    }
+
+    private func first(_ work: @escaping @MainActor () async -> Void) async {
+        let task = Task.immediate { await work() }
+        line = task
+        await task.value
     }
 
     private func sign(_ decision: Decision, for checked: CheckedRequest, with signer: any MessageSigner) async {
         notice = nil
+        forgetSent()
         phase = .working(decision.decision)
         let task = Task { try await decision.signed(with: signer) }
         signing = task
@@ -431,8 +488,16 @@ final class DecisionFlow: DecisionProviding {
             guard !isExpired else { return finish(.expired) }
             sent = Sent(
                 signed: signed, decision: decision, digest: checked.digest, refusalBefore: row?.lastRefusal)
+            isGiven(decision)
             await send()
         }
+    }
+
+    private func isGiven(_ decision: Decision) {
+        lastDecidedAt = decision.decidedAt
+        given = .now
+        limit = request?.undoTime.map { .now + $0 }
+        undoEnds = limit
     }
 
     private func signingFailed(_ error: KeyError) {
@@ -449,7 +514,8 @@ final class DecisionFlow: DecisionProviding {
     func sendAgain() async {
         guard case .notDelivered = phase, let sent, sent.digest == checked?.digest, !isExpired else { return }
         phase = .working(sent.verdict)
-        await send()
+        isGiven(sent.decision)
+        await first { await self.send() }
     }
 
     private func send() async {
@@ -504,6 +570,159 @@ final class DecisionFlow: DecisionProviding {
                     await reload()
                 }
             }
+        }
+    }
+
+    // MARK: While it does not count yet
+
+    private var receipt: DecisionReceipt? {
+        switch phase {
+        case .waitingForBox(let receipt, _), .held(let receipt): receipt
+        default: nil
+        }
+    }
+
+    /// The decision that waits for its box or is held by it. One that did not arrive may have arrived.
+    private var open: (about: DecisionRef, verdict: DecisionVerdict)? {
+        guard let request, request.undoTime != nil else { return nil }
+        if let receipt { return (DecisionRef(box: request.box, request: requestID, digest: receipt.digest), receipt.decision) }
+        guard case .notDelivered = phase, let sent, let body = sent.signed.body else { return nil }
+        return (DecisionRef(box: request.box, request: requestID, digest: DecisionRef.digest(ofBody: body)), sent.verdict)
+    }
+
+    /// After everything that is under way about this answer.
+    private func next(_ work: @escaping @MainActor () async -> Void) async {
+        let before = line
+        let task = Task {
+            await before?.value
+            await work()
+        }
+        line = task
+        await task.value
+    }
+
+    func takeBack() async {
+        // Given here, or a no that is just being signed.
+        guard takingBack == nil || takingBack == .failed, request?.undoTime != nil, isUnderWay,
+            given != nil || phase == .working(.deny)
+        else { return }
+        takingBack = .sending
+        await next { await self.sendTakeBack() }
+    }
+
+    private func sendTakeBack() async {
+        // The answer may have come to its end while this waited.
+        guard takingBack == .sending else { return }
+        guard let about = open?.about, let pairing = link.pairing else { return takingBack = nil }
+        let command = Command.takeBack(about, device: pairing.trust.deviceID, at: UnixMs(link.now))
+        guard let signed = try? await command.signed(with: pairing.keys.auth) else { return takingBack = .failed }
+        undoID = command.id
+        do {
+            let status = try await twice { try await $0.send(command: signed) }
+            await take(status)
+        } catch {
+            guard undoID == command.id, takingBack != nil else { return }
+            if error.refusal?.code == .notHeld {
+                await noSuchAnswer(error.refusal?.request)
+            } else {
+                takingBack = .failed
+            }
+        }
+        surroundings.decided()
+    }
+
+    /// A box does a command once and the hub knows one it has, so the same one may go again. A connection
+    /// that slept is often noticed only by the first call.
+    private func twice<T: Sendable>(
+        _ work: @escaping @Sendable (any HubAPI) async throws -> T
+    ) async throws(CallFailure) -> T {
+        do { return try await link.call(work) } catch {
+            guard error.refusal == nil, !error.isMoot else { throw error }
+        }
+        try? await Task.sleep(for: link.pace.gather)
+        return try await link.call(work)
+    }
+
+    private func take(_ status: CommandStatus) async {
+        guard status.id == undoID, takingBack != nil else { return }
+        guard status.state != .queued else { return takingBack = .waitingForBox }
+        // That was the last word about the command. What became of the request says the request.
+        undoID = nil
+        if status.state == .expired { takingBack = .tooLate }
+        let given = given
+        await reload()
+        guard self.given == given, takingBack == .sending || takingBack == .waitingForBox else { return }
+        // Applied, and the request did not come yet: it will. Refused: the answer stands as `phase` says.
+        takingBack = status.state == .applied ? .waitingForBox : .failed
+    }
+
+    /// The hub has no such answer, neither on its way nor at the box: what it says of the request now counts.
+    private func noSuchAnswer(_ row: HubRequest?) async {
+        phase = .loading
+        if let row { take(row) }
+        if phase == .loading { await reload() }
+        if phase == .loading { (phase, takingBack) = (.unavailable(.other("The hub did not say what became of it.")), .failed) }
+    }
+
+    /// A command of this device moved on.
+    func commandChanged(_ id: String) async {
+        if id == undoID, takingBack == .waitingForBox { await askForTakeBack() }
+    }
+
+    private func askForTakeBack() async {
+        guard let id = undoID, let status = try? await link.call({ try await $0.commandStatus(id) }), status.state != .queued
+        else { return }
+        await take(status)
+    }
+
+    func hold(for duration: Duration) async {
+        await next { await self.sendHold(duration) }
+    }
+
+    private func sendHold(_ duration: Duration) async {
+        guard takingBack == nil, let open, open.verdict == .deny, let given, let pairing = link.pairing else { return }
+        let command = Command.hold(open.about, for: duration, device: pairing.trust.deviceID, at: UnixMs(link.now))
+        guard let signed = try? await command.signed(with: pairing.keys.auth),
+            let status = try? await twice({ try await $0.send(command: signed) }), self.given == given,
+            status.state == .applied || status.state == .queued
+        else { return }
+        limit = given + duration
+        // Not at the box, it lies beside the denial, and the box gets both at once. Else the box says how
+        // long it keeps it now.
+        if case .held = phase { await reload() } else { undoEnds = limit }
+    }
+
+    func denyAgain(note: String?) async -> SecondDenial {
+        var result = SecondDenial.failed
+        await next { result = await self.sendDenialAgain(note) }
+        return result
+    }
+
+    private func sendDenialAgain(_ note: String?) async -> SecondDenial {
+        guard let open, open.verdict == .deny, takingBack == nil else {
+            if case .decidedHere = phase { return .tooLate }
+            return .failed
+        }
+        guard let request, let checked, let pairing = link.pairing,
+            let decision = try? Decision.deny(
+                checked, requestID: requestID, box: request.box, device: pairing.trust.deviceID, at: timeOfDecision,
+                note: note),
+            let signed = try? await decision.signed(with: pairing.keys.auth)
+        else { return .failed }
+        let before = (sent, given, limit, undoEnds)
+        sent = Sent(signed: signed, decision: decision, digest: checked.digest, refusalBefore: row?.lastRefusal)
+        isGiven(decision)
+        do {
+            let row = try await link.call { [requestID] in try await $0.decide(requestID, signed) }
+            take(row)
+            return receipt?.digest == DecisionRef.digest(ofBody: signed.body ?? Data()) ? .taken : .failed
+        } catch {
+            // Of two that did not arrive "Send again" sends the one with the note.
+            if case .notDelivered = phase { return .failed }
+            (sent, given, limit, undoEnds) = before
+            guard let refusal = error.refusal else { return .failed }
+            if let row = refusal.request { take(row) } else { await reload() }
+            return refusal.code == .alreadyDecided || refusal.code == .expired ? .tooLate : .failed
         }
     }
 

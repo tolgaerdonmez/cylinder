@@ -6,8 +6,8 @@ import HubClient
 import Observation
 
 /// A session without a hub or keys, for previews and UI tests. Every property can be set, and the
-/// actions move it the way the real session would: approve ends in `decidedHere`, end in
-/// `waitingForBox`. Not in release builds.
+/// actions move it the way the real session would: an answer is held for the request's `undoTime` and
+/// ends in `decidedHere`, end in `waitingForBox`. Not in release builds.
 @MainActor
 @Observable
 public final class FixtureSession: SessionProviding {
@@ -121,6 +121,17 @@ public final class FixturePresence: PresenceProviding {
     public func forget() { rememberedUntil = nil }
 }
 
+/// How the box of a `FixtureDecision` plays.
+public enum FixtureBox: Sendable {
+    case answers
+    /// It has not checked in: answers and what is said about them wait at the hub.
+    case isAway
+    /// The answer counts already when he takes it back or sends his note.
+    case isFaster
+    /// The hub does not take what is said about an answer.
+    case isRefused
+}
+
 @MainActor
 @Observable
 public final class FixtureDecision: DecisionProviding {
@@ -144,6 +155,15 @@ public final class FixtureDecision: DecisionProviding {
     /// What the screen asked for, in order.
     public private(set) var approvals: [ApprovalOptions] = []
     public private(set) var denials: [String?] = []
+    public private(set) var takeBacks = 0
+    public private(set) var holds: [Duration] = []
+    public var undoEnds: ContinuousClock.Instant?
+    public var takingBack: TakingBack?
+    public var box = FixtureBox.answers
+    /// Play a hub that takes its time with `takeBack` and `denyAgain`.
+    public var isSlow = false
+    @ObservationIgnored private var given: ContinuousClock.Instant?
+    @ObservationIgnored private var counting: Task<Void, Never>?
     @ObservationIgnored private let fixtures: Fixtures
 
     public init(
@@ -201,10 +221,86 @@ public final class FixtureDecision: DecisionProviding {
         }
         approvals.append(options)
         let receipt = fixtures.approvedReceipt
-        phase = .decidedHere(
+        give(
             DecisionReceipt(
                 decision: receipt.decision, at: receipt.at, digest: receipt.digest, grant: receipt.grant, scope: scope,
                 allowed: part(of: shown, answer.allowed), refused: part(of: shown, answer.refused)))
+    }
+
+    /// It counts when its time is over, as at a box.
+    private func give(_ receipt: DecisionReceipt) {
+        takingBack = nil
+        guard let time = request?.undoTime else { return phase = .decidedHere(receipt) }
+        given = .now
+        phase = box == .isAway ? .waitingForBox(receipt, boxLastSeen: fixtures.now) : .held(receipt)
+        counts(receipt, after: time)
+    }
+
+    private func counts(_ receipt: DecisionReceipt, after time: Duration) {
+        guard let given else { return }
+        undoEnds = given + time
+        counting?.cancel()
+        counting = Task { [weak self] in
+            try? await Task.sleep(until: given + time)
+            guard !Task.isCancelled, let self, case .held = phase else { return }
+            count()
+        }
+    }
+
+    private var receipt: DecisionReceipt? {
+        switch phase {
+        case .held(let receipt), .waitingForBox(let receipt, _): receipt
+        default: nil
+        }
+    }
+
+    /// The box says that the answer counts now.
+    public func count() {
+        guard let receipt else { return }
+        counting?.cancel()
+        let isTooLate = takingBack != nil
+        (phase, undoEnds) = (.decidedHere(receipt), nil)
+        takingBack = isTooLate ? .tooLate : nil
+    }
+
+    /// The box says that it took the answer back.
+    public func waitAgain() {
+        counting?.cancel()
+        (phase, undoEnds, takingBack) = (.open, nil, nil)
+    }
+
+    private func hubAnswers() async { while isSlow { try? await Task.sleep(for: .milliseconds(5)) } }
+
+    public func takeBack() async {
+        guard receipt != nil, undoEnds != nil else { return }
+        takeBacks += 1
+        takingBack = .sending
+        await hubAnswers()
+        guard takingBack == .sending else { return }
+        switch box {
+        case .answers: waitAgain()
+        case .isAway: takingBack = .waitingForBox
+        case .isFaster: count()
+        case .isRefused: takingBack = .failed
+        }
+    }
+
+    public func hold(for duration: Duration) async {
+        holds.append(duration)
+        guard box != .isRefused, let receipt, receipt.decision == .deny else { return }
+        counts(receipt, after: duration)
+    }
+
+    public func denyAgain(note: String?) async -> SecondDenial {
+        await hubAnswers()
+        guard let receipt, box != .isFaster else {
+            count()
+            return .tooLate
+        }
+        guard box != .isRefused else { return .failed }
+        denials.append(note)
+        give(receipt)
+        return .taken
     }
 
     private func part(of shown: RequestModel, _ positions: Set<Int>) -> [RequestedCapability] {
@@ -214,12 +310,12 @@ public final class FixtureDecision: DecisionProviding {
     public func deny(_ shown: RequestModel, note: String?) async {
         guard phase == .open, shown == request, shown.canDeny else { return }
         denials.append(note)
-        phase = .decidedHere(fixtures.deniedReceipt)
+        give(fixtures.deniedReceipt)
     }
 
     public func sendAgain() async {
         guard case .notDelivered(let verdict, _) = phase else { return }
-        phase = .decidedHere(verdict == .approve ? fixtures.approvedReceipt : fixtures.deniedReceipt)
+        give(verdict == .approve ? fixtures.approvedReceipt : fixtures.deniedReceipt)
     }
 
     public func dismissNotice() { notice = nil }

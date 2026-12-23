@@ -161,12 +161,16 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
     /// What can be allowed or refused by itself, from the verified bytes. `nil`: a yes is for
     /// everything, because the box or the hub takes no other.
     public let partial: PartialChoice?
+    /// How long an answer given here can be taken back, from the verified bytes (contract 1.14). `nil`: it
+    /// counts at once, or the hub is too old to pass a take-back on. Then offer neither that nor a note after
+    /// a denial.
+    public internal(set) var undoTime: Duration?
 
     public init(
         id: String, box: String, boxIsEnforced: Bool?, content: RequestContent?, failure: VerificationFailure?,
         isSupported: Bool, decidability: Decidability, shorterLifetimes: [Duration], lastRefusal: BoxRefusal?,
         rawJSON: String, digest: String, boxKeyFingerprint: String?, scopes: ScopeOffer? = nil,
-        partial: PartialChoice? = nil
+        partial: PartialChoice? = nil, undoTime: Duration? = nil
     ) {
         self.id = id
         self.box = box
@@ -182,6 +186,7 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
         self.boxKeyFingerprint = boxKeyFingerprint
         self.scopes = scopes
         self.partial = partial
+        self.undoTime = undoTime
     }
 
     /// The lifetimes to offer with the scope that is picked, `DecisionProviding.scope`.
@@ -345,6 +350,8 @@ public enum DecisionPhase: Hashable, Sendable {
     case decidedHere(DecisionReceipt)
     /// Sent. The box has not confirmed yet.
     case waitingForBox(DecisionReceipt, boxLastSeen: Date?)
+    /// The box has it, and it does not count yet: until its time is over it can be taken back.
+    case held(DecisionReceipt)
     /// Someone else decided. `answerDropped`: this device had answered too, and that answer did
     /// not count.
     case decidedElsewhere(ResolutionModel, answerDropped: Bool)
@@ -358,6 +365,28 @@ public enum DecisionPhase: Hashable, Sendable {
     case notFound
     /// Could not be loaded.
     case unavailable(HubProblem)
+}
+
+/// Where taking an answer back stands. That it is taken back is not among these: only the box says so, and
+/// then `DecisionPhase` is `open` again.
+public enum TakingBack: Hashable, Sendable {
+    case sending
+    /// The hub has it. It counts when the box next asks, together with the answer.
+    case waitingForBox
+    /// The answer was final before.
+    case tooLate
+    /// The hub was not reached, or the hub or the box refused it. `phase` says where the answer stands.
+    case failed
+}
+
+/// What became of a denial that was sent once more with its note.
+public enum SecondDenial: Hashable, Sendable {
+    /// It has taken the place of the first, and its time starts anew.
+    case taken
+    /// The first one was final before, and stands without the note.
+    case tooLate
+    /// It did not get there. The first one stands without the note.
+    case failed
 }
 
 /// Something to say once above an open request.
@@ -443,6 +472,11 @@ public protocol DecisionProviding: AnyObject, Observable {
     var readiness: ApprovalReadiness { get }
     /// While `phase` is `working`: signed, so nobody is asked for anything any more, and on its way.
     var isSending: Bool { get }
+    /// Until when the answer given here can be taken back: `RequestModel.undoTime` from the moment it was
+    /// given, and never longer than the box holds it. `nil`: there is none, or it is final.
+    var undoEnds: ContinuousClock.Instant? { get }
+    /// Set by `takeBack`, until the request is open again or another answer is given.
+    var takingBack: TakingBack? { get }
 
     /// Call it with `true` when the request appears and `false` when it goes. Approve works only
     /// in between, and leaving takes a presence prompt down.
@@ -460,6 +494,14 @@ public protocol DecisionProviding: AnyObject, Observable {
     func deny(_ shown: RequestModel, note: String?) async
     /// After `notDelivered`: the identical signed decision again.
     func sendAgain() async
+    /// Asks the box to forget the answer given here. No prompt. Returns when the hub has answered;
+    /// `phase` and `takingBack` say what became of it, also later.
+    func takeBack() async
+    /// Asks the box to keep a denial that is not final for so long, from the moment it was given.
+    /// `undoEnds` moves when the hub or the box took that.
+    func hold(for duration: Duration) async
+    /// The denial that is not final once more, with a note or without. No prompt.
+    func denyAgain(note: String?) async -> SecondDenial
     func dismissNotice()
 }
 

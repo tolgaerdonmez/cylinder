@@ -178,6 +178,9 @@ public struct Fixtures: Sendable {
             digest: Self.digest, boxKeyFingerprint: "41c07a2e51f39b1d")
     }
 
+    /// Of a box that counts an answer at once.
+    public var olderBoxRequest: RequestModel { wordRequest.undoable(for: nil) }
+
     /// "Update the app to decide this."
     public var unknownKindRequest: RequestModel {
         request(
@@ -278,7 +281,7 @@ public struct Fixtures: Sendable {
             decidability: .onThisDevice,
             shorterLifetimes: kind == .grant ? presets.filter { $0 < .seconds(maxHours * 3600) } : [],
             lastRefusal: nil, rawJSON: "{\n  \"box\" : \"\(box)\",\n  \"id\" : \"\(id)\",\n  \"v\" : 1\n}",
-            digest: Self.digest, boxKeyFingerprint: "41c07a2e51f39b1d")
+            digest: Self.digest, boxKeyFingerprint: "41c07a2e51f39b1d", undoTime: .seconds(6))
     }
 
     /// Over, newest first: approved here, denied with a note, one whose box is gone, expired.
@@ -340,6 +343,7 @@ public struct Fixtures: Sendable {
             ("not delivered", .notDelivered(.approve, .hubMachineSilent)),
             ("approved here", .decidedHere(approvedReceipt)), ("denied here", .decidedHere(deniedReceipt)),
             ("waiting for box", .waitingForBox(approvedReceipt, boxLastSeen: ago(4))),
+            ("held approval", .held(approvedReceipt)), ("held denial", .held(deniedReceipt)),
             ("decided elsewhere", .decidedElsewhere(approvedElsewhere, answerDropped: false)),
             ("decided by orchestrator", .decidedElsewhere(approvedByOrchestrator, answerDropped: false)),
             ("answer dropped", .decidedElsewhere(deniedAtTerminal, answerDropped: true)),
@@ -650,7 +654,15 @@ extension RequestModel {
             failure: failure ?? self.failure, isSupported: isSupported,
             decidability: decidability ?? self.decidability, shorterLifetimes: shorterLifetimes,
             lastRefusal: lastRefusal ?? self.lastRefusal, rawJSON: rawJSON, digest: digest,
-            boxKeyFingerprint: boxKeyFingerprint, scopes: scopes ?? self.scopes, partial: partial)
+            boxKeyFingerprint: boxKeyFingerprint, scopes: scopes ?? self.scopes, partial: partial,
+            undoTime: undoTime)
+    }
+
+    /// A copy whose box holds answers for so long. `nil`: they count at once.
+    public func undoable(for time: Duration?) -> RequestModel {
+        var copy = self
+        copy.undoTime = time
+        return copy
     }
 
     /// A copy whose box takes a part. The choice is made as for a real request, from a parsed body.
@@ -670,7 +682,7 @@ extension RequestModel {
             id: id, box: box, boxIsEnforced: boxIsEnforced, content: content, failure: failure,
             isSupported: isSupported, decidability: decidability, shorterLifetimes: shorterLifetimes,
             lastRefusal: lastRefusal, rawJSON: rawJSON, digest: digest, boxKeyFingerprint: boxKeyFingerprint,
-            scopes: scopes, partial: request.partialChoice)
+            scopes: scopes, partial: request.partialChoice, undoTime: undoTime)
     }
 }
 #endif
