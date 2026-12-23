@@ -385,3 +385,43 @@ async fn a_box_that_is_off_the_roster_is_a_fault_not_an_absent_hub() {
     assert_eq!((&v["reached"], &v["away"]), (&json!(false), &json!(false)));
     assert!(text(&v, "hub_error").contains("unauthenticated"), "{v}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_carries_the_undo_of_its_own_request() {
+    if !enabled() {
+        return;
+    }
+    let w = World::new().await;
+    let mine = w.job("fix-1").await;
+    w.devbox.become_worker();
+    let (child, request) = w.ask_as(Some(&mine)).await;
+    let mut waiting = w
+        .command(Some(&mine), &["grant", "wait", &child, "--timeout", "60s"])
+        .spawn()
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Nothing but the waiting job talks to the hub for this box.
+    let answer = w.device.decide(&request, Verb::Approve, None).await;
+    let answer = answer.unwrap().body;
+    let left = answer["resolution"]["held"]["left_ms"].as_i64();
+    assert!(left.is_some_and(|left| left <= 6000), "{answer}");
+    let undone = w.device.about(&request, None).await.unwrap();
+    assert_eq!(undone.body["state"], "applied", "{}", undone.text);
+    let row = w.at_hub(&request).await;
+    assert_eq!(row["state"], "pending", "{row}");
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(waiting.try_wait().unwrap().is_none(), "it still waits");
+    let audit = w.devbox.audit();
+    let of = |action: &str| {
+        let theirs = |r: &&Value| r["action"] == action && r["subject"] == child.as_str();
+        audit.iter().filter(theirs).count()
+    };
+    assert_eq!((of("approval.undone"), of("grant.approved")), (1, 0));
+
+    // The same job gets the owner's next answer.
+    let note = Some("use the reader profile");
+    w.device.decide(&request, Verb::Deny, note).await.unwrap();
+    let (code, v, out) = parsed(waiting.wait_with_output().await.unwrap());
+    assert_eq!(code, Some(4), "{}", show(&out));
+    assert_eq!(v["note"], "use the reader profile");
+}

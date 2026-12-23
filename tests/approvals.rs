@@ -2047,6 +2047,33 @@ async fn an_older_denial_does_not_replace_a_newer_one() {
 }
 
 #[tokio::test]
+async fn a_replaced_denial_does_not_come_back_after_the_undo() {
+    let w = World::new();
+    let (g, request) = w.strong().await;
+    let first = w.phone.deny(&request, w.clock_now(), "");
+    w.answer(&request, &first).await;
+    let mut last = first.clone();
+    for note in ["the note", "a better note"] {
+        w.advance(1000);
+        last = w.phone.deny(&request, w.clock_now(), note);
+        w.answer(&request, &last).await;
+    }
+    let undo = w.phone.undo("cm_1", &request, &last, w.clock_now());
+    w.command(&[undo]).await;
+    assert_eq!(results(&w), [("cm_1".to_owned(), CommandState::Applied)]);
+    // A job kept the first one and hands it over now.
+    w.answer(&request, &first).await;
+    assert_eq!(held(&w, &request.id), None);
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Pending);
+    // A new denial counts as ever.
+    let new = w.phone.deny(&request, w.clock_now(), "");
+    w.answer(&request, &new).await;
+    w.settle().await;
+    assert_eq!(w.grant(&g).state, State::Denied);
+}
+
+#[tokio::test]
 async fn a_note_may_come_after_the_deadline() {
     let w = World::new();
     let (g, request) = w.strong().await;

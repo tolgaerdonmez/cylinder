@@ -36,16 +36,18 @@ pub(super) fn replaced<'a>(row: &'a Stored, signed: &Signed) -> Option<&'a Holdi
     new.follows(&held.decision().ok()?).then_some(held)
 }
 
-/// Whether the decision with this digest is held for `row`, or was taken back. Then there is
-/// nothing to do but to say so again.
+/// Whether the decision with this digest is held for `row`, was taken back, or was held until the
+/// same device's next denial took its place. Then there is nothing to do but to say so again.
 pub(super) fn knows(app: &App, row: &Stored, digest: &str) -> CyResult<bool> {
     if row.held.as_ref().is_some_and(|h| h.digest == digest) {
         return Ok(true);
     }
-    Ok(app
-        .journal()?
-        .store()
-        .read(|conn| Ok(store::was_undone(conn, &row.id, digest)?))?)
+    Ok(app.journal()?.store().read(|conn| {
+        Ok(
+            store::was_undone(conn, &row.id, digest)?
+                || store::was_replaced(conn, &row.id, digest)?,
+        )
+    })?)
 }
 
 /// Holds an accepted decision of `device` for `ms`. `false` when the request was closed meanwhile.
@@ -60,7 +62,8 @@ pub(super) fn take(
     let now = app.clock.now_ms();
     let until = now.saturating_add(ms);
     Ok(app.journal()?.store().write(|tx| {
-        if !store::hold(tx, &row.id, signed, now, until)? {
+        let old = replaces.map(|h| h.digest.as_str());
+        if !store::hold(tx, &row.id, signed, (now, until), old)? {
             return Ok(false);
         }
         tx.audit(
