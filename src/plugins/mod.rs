@@ -79,6 +79,23 @@ pub fn bridge() -> Bridge {
     bridge
 }
 
+/// The events this version calls the listeners of installed plugins for.
+const CALLED: [&str; 2] = [RenderOutput::NAME, StateChanged::NAME];
+
+/// What `manifest` counts on and no command of this version ever calls: capability providers, and
+/// listeners on any event but those in [`CALLED`]. Grants are decided and issued without installed
+/// plugins, so one that says `policy/decide` would only seem to guard them.
+#[must_use]
+pub fn never_called(manifest: &cylinder_plugin_sdk::manifest::Manifest) -> Vec<String> {
+    let providers = manifest.providers.keys().map(|p| format!("provider `{p}`"));
+    let listeners = manifest
+        .listen
+        .iter()
+        .filter(|l| !CALLED.contains(&l.event.as_str()))
+        .map(|l| format!("listener on `{}`", l.event));
+    providers.chain(listeners).collect()
+}
+
 /// The owner config without the pinned (protocol and script) plugins' entries, for loading the
 /// native plugin catalog from the same file.
 ///

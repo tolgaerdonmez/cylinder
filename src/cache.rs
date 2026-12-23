@@ -20,6 +20,7 @@ use crate::app::App;
 use crate::clock::HOUR;
 use crate::fsutil::{self, ProtectedError};
 use crate::github::{Mode, REMINT_MARGIN, common, of_account, permissions};
+use crate::grant::scope::Source;
 use crate::grant::{self, Grant, partial};
 use crate::host::Host;
 use crate::kernel::Capability;
@@ -48,6 +49,10 @@ pub struct Entry {
     pub kind: Kind,
     /// The username git should send with it.
     pub username: String,
+    /// The other extensions whose permissions it carries. When one is over or a new one came, the
+    /// entry is not served any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
 }
 
 fn valid_owner(owner: &str) -> CyResult<()> {
@@ -92,27 +97,33 @@ fn on(capabilities: &[Capability], resource: &str) -> BTreeMap<String, String> {
 /// Whether `owner`'s repositories need a token each. GitHub gives one set of permissions to all
 /// repositories of a token, so one token serves them only when they have the same, and when the
 /// organization's own access, whose token names no repository, is not among them.
-fn token_each(grant: &Grant, owner: &str) -> bool {
+fn token_each(grant: &Grant, owner: &str, capabilities: &[Capability]) -> bool {
     if grant.request.mode != Mode::AppBot {
         return false;
     }
-    let capabilities = grant.request.parsed();
     let mut each = repositories(grant, owner)
         .into_iter()
-        .map(|name| on(&capabilities, &format!("{owner}/{name}")));
+        .map(|name| on(capabilities, &format!("{owner}/{name}")));
     let Some(first) = each.next() else {
         return false;
     };
     partial::per_repository(grant)
-        || !on(&capabilities, owner).is_empty()
+        || !on(capabilities, owner).is_empty()
         || each.any(|other| other != first)
 }
 
 /// The name of `repo` when a token of `grant` is for that repository alone.
-fn single<'a>(grant: &Grant, owner: &str, repo: Option<&'a str>) -> Option<&'a str> {
+fn single<'a>(
+    grant: &Grant,
+    owner: &str,
+    repo: Option<&'a str>,
+    capabilities: &[Capability],
+) -> Option<&'a str> {
     let (account, name) = repo?.split_once('/')?;
-    (account.eq_ignore_ascii_case(owner) && grant.request.covers(repo?) && token_each(grant, owner))
-        .then_some(name)
+    (account.eq_ignore_ascii_case(owner)
+        && grant.request.covers(repo?)
+        && token_each(grant, owner, capabilities))
+    .then_some(name)
 }
 
 /// The cache entry and lock for `owner`, or for its repository `single`. A repository name that
@@ -169,16 +180,24 @@ pub async fn token(
     // Before the cache: a `once` grant has no token outside its run, wherever it is asked for.
     grant::scope::may_mint(app, grant)?;
     valid_owner(owner)?;
-    let single = single(grant, owner, repo);
+    let source = match grant.request.mode {
+        Mode::AppBot => grant::scope::source(journal, grant, app.clock.now_ms())?,
+        // The user token reaches the same whatever the grant says.
+        Mode::User => Source::default(),
+    };
+    let single = single(grant, owner, repo, &source.capabilities);
     let (path, lock_path) = paths(app, &grant.id, owner, single);
-    if let Some(entry) = read(&path)?.filter(|e| fresh(e, app.clock.now_ms())) {
+    let usable = |e: &Entry| {
+        fresh(e, app.clock.now_ms()) && e.with.iter().eq(source.others.iter().map(|(id, _)| id))
+    };
+    if let Some(entry) = read(&path)?.filter(usable) {
         return Ok(entry);
     }
     let _lock = fsutil::lock(&lock_path).map_err(CyError::internal)?;
-    if let Some(entry) = read(&path)?.filter(|e| fresh(e, app.clock.now_ms())) {
+    if let Some(entry) = read(&path)?.filter(usable) {
         return Ok(entry);
     }
-    let entry = mint(app, journal, grant, owner, single).await?;
+    let entry = mint(app, grant, owner, single, &source).await?;
     fsutil::write_atomic(
         &path,
         &serde_json::to_vec(&entry).map_err(CyError::internal)?,
@@ -199,6 +218,7 @@ pub async fn token(
                 "expires_at": entry.expires_at,
                 "grant_expires_at": expires,
                 "parent": grant.request.parent,
+                "with": entry.with,
             }),
         )
     })?;
@@ -239,10 +259,10 @@ fn reach(
 
 async fn mint(
     app: &App,
-    journal: &Journal,
     grant: &Grant,
     owner: &str,
     single: Option<&str>,
+    source: &Source,
 ) -> CyResult<Entry> {
     let host = Host::start(app).await?;
     let github = host.github()?;
@@ -259,6 +279,7 @@ async fn mint(
                 expires_at: user.expires_at.min(now + HOUR),
                 token: user.access_token,
                 kind: Kind::UserToServer,
+                with: Vec::new(),
             }
         }
         Mode::AppBot => {
@@ -274,17 +295,20 @@ async fn mint(
                         format!("grant `{}` has no installation for `{owner}`", grant.id),
                     )
                 })?;
-            let capabilities = of_account(&partial::of_token(journal, grant)?, owner);
+            let capabilities = of_account(&source.capabilities, owner);
             let (repos, perms) = reach(grant, owner, single, &capabilities)?;
-            let fiber = grant.fiber_id.clone().unwrap_or_default();
+            // On record under every extension it is made of, so that it ends with the first.
+            let mut fibers = vec![grant.fiber_id.clone().unwrap_or_default()];
+            fibers.extend(source.others.iter().map(|(_, fiber)| fiber.clone()));
             let (token, expires_at) = github
-                .mint_installation(&cause, &fiber, &installation, repos.as_deref(), &perms)
+                .mint_installation(&cause, &fibers, &installation, repos.as_deref(), &perms)
                 .await?;
             Entry {
                 token,
                 expires_at,
                 kind: Kind::Installation,
                 username: "x-access-token".to_owned(),
+                with: source.others.iter().map(|(id, _)| id.clone()).collect(),
             }
         }
     };

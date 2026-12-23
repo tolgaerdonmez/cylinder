@@ -77,18 +77,11 @@ Each effect kind SHALL declare a version and a payload type. The journal SHALL v
 - **THEN** the row is refused and no compensator runs
 
 ### Requirement: Payloads carry no filesystem targets
-A payload, handle or fiber record string that is an absolute path, starts with `~`, contains `$` or a `..` path segment SHALL be refused. A refused row SHALL never reach a compensator and SHALL be reported by diagnostics.
+A payload, handle or fiber record string that is an absolute path, starts with `~`, contains `$` or a `..` path segment SHALL be refused. A refused row SHALL never reach a compensator and SHALL be reported by diagnostics. Its fiber SHALL NOT count as disposed while the row is refused; every later disposal SHALL check the row again, so that a version that accepts it finishes.
 
 #### Scenario: Forged row with a home path
 - **WHEN** an effect row is inserted directly into the database with a payload naming `$HOME/.ssh` or `/Users/someone`
 - **THEN** garbage collection and disposal refuse that row, no compensator runs for it, and diagnostics report it as refused
-
-### Requirement: Row authentication
-When the host configures a row-authentication key, every fiber and effect row SHALL carry an authentication tag over its identity, kind, version, payload and handle, and a row whose tag is missing or does not verify SHALL be refused.
-
-#### Scenario: Forged row under row authentication
-- **WHEN** the host configured a row-authentication key and a row is inserted without a valid tag
-- **THEN** that row is refused and reported
 
 ### Requirement: Diagnostics and `cy doctor`
 Diagnostics SHALL report every live effect whose kind has no registered compensator, every refused row with its reason, every failed effect with its last error, and the audit chain status, without payloads or handles. A missing compensator SHALL never cause a row to be dropped. `cy doctor` SHALL print this report as text or, with `--json`, as JSON, and exit 1 when it reports a problem.

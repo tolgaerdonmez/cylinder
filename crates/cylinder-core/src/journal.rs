@@ -11,9 +11,8 @@
 //! [`Journal::dispose_fiber`] (explicit end or rollback) and [`Journal::gc`] (expiry, crash
 //! recovery) do.
 //!
-//! Rows are data, never instructions: payloads are typed and versioned per kind, every string in
-//! them is checked by [`check_untrusted`], and with a [`RowAuthenticator`] every row carries a tag
-//! that must verify. A compensator receives the validated payload, the commit handle, the
+//! Rows are data, never instructions: payloads are typed and versioned per kind, and every string
+//! in them is checked by [`check_untrusted`]. A compensator receives the validated payload, the commit handle, the
 //! fiber's record and the host's fixed [`Roots`] - it derives targets from the last two.
 
 use std::collections::{BTreeMap, HashMap};
@@ -24,7 +23,6 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::future::BoxFuture;
-use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -130,45 +128,6 @@ pub struct DynCompensation {
     pub payload: serde_json::Value,
     /// The commit handle; `None` when the writer crashed before committing.
     pub handle: Option<serde_json::Value>,
-}
-
-/// Authenticates journal rows with a key the host keeps away from untrusted writers.
-pub trait RowAuthenticator: Send + Sync {
-    /// The tag of `data`.
-    fn tag(&self, data: &[u8]) -> Vec<u8>;
-    /// Whether `tag` is the tag of `data`.
-    fn verify(&self, data: &[u8], tag: &[u8]) -> bool;
-}
-
-/// HMAC-SHA256 row authentication.
-pub struct HmacSha256 {
-    key: Vec<u8>,
-}
-
-impl HmacSha256 {
-    /// An authenticator with `key`.
-    #[must_use]
-    pub fn new(key: &[u8]) -> Self {
-        Self { key: key.to_vec() }
-    }
-
-    fn mac(&self) -> Hmac<Sha256> {
-        <Hmac<Sha256> as KeyInit>::new_from_slice(&self.key).expect("HMAC accepts any key length")
-    }
-}
-
-impl RowAuthenticator for HmacSha256 {
-    fn tag(&self, data: &[u8]) -> Vec<u8> {
-        let mut mac = self.mac();
-        mac.update(data);
-        mac.finalize().into_bytes().to_vec()
-    }
-
-    fn verify(&self, data: &[u8], tag: &[u8]) -> bool {
-        let mut mac = self.mac();
-        mac.update(data);
-        mac.verify_slice(tag).is_ok()
-    }
 }
 
 /// Lease lengths.
@@ -406,11 +365,10 @@ struct EffectRow {
     state: String,
     owner: Option<String>,
     lease_until: Option<i64>,
-    tag: Option<Vec<u8>>,
 }
 
 const EFFECT_COLUMNS: &str =
-    "id, fiber_id, kind, version, payload, handle, state, owner, lease_until, tag";
+    "id, fiber_id, kind, version, payload, handle, state, owner, lease_until";
 
 fn effect_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EffectRow> {
     Ok(EffectRow {
@@ -423,23 +381,7 @@ fn effect_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EffectRow> {
         state: r.get(6)?,
         owner: r.get(7)?,
         lease_until: r.get(8)?,
-        tag: r.get(9)?,
     })
-}
-
-fn effect_bytes(
-    id: i64,
-    fiber: &str,
-    kind: &str,
-    version: u32,
-    payload: Option<&str>,
-    handle: Option<&str>,
-) -> Vec<u8> {
-    serde_json::to_vec(&("effect", id, fiber, kind, version, payload, handle)).unwrap_or_default()
-}
-
-fn fiber_bytes(id: &str, kind: &str, record: &str, expires_at: Option<i64>) -> Vec<u8> {
-    serde_json::to_vec(&("fiber", id, kind, record, expires_at)).unwrap_or_default()
 }
 
 fn ms(d: Duration) -> i64 {
@@ -466,12 +408,14 @@ fn unique(prefix: &str) -> String {
 }
 
 const LIVE: &str = "('intent', 'open', 'disposing', 'failed')";
+/// What keeps a fiber from being disposed: also the rows this version refused, because nobody
+/// undid what they stand for. A version that understands them finishes the disposal.
+const UNDONE: &str = "('intent', 'open', 'disposing', 'failed', 'refused')";
 
 /// The durable effect journal.
 pub struct Journal {
     store: Arc<Store>,
     compensators: Mutex<HashMap<String, Arc<dyn ErasedCompensator>>>,
-    auth: Option<Arc<dyn RowAuthenticator>>,
     roots: Roots,
     options: JournalOptions,
     owner: String,
@@ -481,7 +425,6 @@ impl std::fmt::Debug for Journal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Journal")
             .field("owner", &self.owner)
-            .field("authenticated", &self.auth.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -497,18 +440,10 @@ impl Journal {
         Self {
             store,
             compensators: Mutex::new(HashMap::new()),
-            auth: None,
             roots,
             options: JournalOptions::default(),
             owner: unique("p_"),
         }
-    }
-
-    /// Requires and writes row tags with `auth`.
-    #[must_use]
-    pub fn with_authenticator(mut self, auth: Arc<dyn RowAuthenticator>) -> Self {
-        self.auth = Some(auth);
-        self
     }
 
     /// Overrides lease lengths.
@@ -522,19 +457,6 @@ impl Journal {
     #[must_use]
     pub fn store(&self) -> &Arc<Store> {
         &self.store
-    }
-
-    fn tag(&self, bytes: &[u8]) -> Option<Vec<u8>> {
-        self.auth.as_ref().map(|a| a.tag(bytes))
-    }
-
-    fn verify(&self, bytes: &[u8], tag: Option<&[u8]>) -> Result<(), Refusal> {
-        match (&self.auth, tag) {
-            (None, _) => Ok(()),
-            (Some(auth), Some(tag)) if auth.verify(bytes, tag) => Ok(()),
-            (Some(_), Some(_)) => Err(Refusal("row tag does not verify".to_owned())),
-            (Some(_), None) => Err(Refusal("row has no authentication tag".to_owned())),
-        }
     }
 
     fn compensators(
@@ -657,12 +579,11 @@ impl Journal {
             .map_err(|r| Error::Journal(format!("fiber record refused: {r}")))?;
         let id = unique("f_");
         let text = serde_json::to_string(record).map_err(|e| Error::Journal(e.to_string()))?;
-        let tag = self.tag(&fiber_bytes(&id, kind, &text, expires_at));
         self.store.write(|tx| {
             tx.conn().execute(
-                "INSERT INTO fibers (id, kind, record, state, expires_at, created_at, tag)
-                 VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6)",
-                params![id, kind, text, expires_at, now_ms(), tag],
+                "INSERT INTO fibers (id, kind, record, state, expires_at, created_at)
+                 VALUES (?1, ?2, ?3, 'active', ?4, ?5)",
+                params![id, kind, text, expires_at, now_ms()],
             )?;
             tx.audit(
                 cause,
@@ -680,13 +601,11 @@ impl Journal {
     ///
     /// A missing or inactive fiber, or a database error.
     pub fn set_expiry(&self, cause: &Cause, fiber: &str, expires_at: Option<i64>) -> Result<()> {
-        let row = self.load_fiber(fiber)?;
-        let text = serde_json::to_string(&row.record).map_err(|e| Error::Journal(e.to_string()))?;
-        let tag = self.tag(&fiber_bytes(fiber, &row.kind, &text, expires_at));
+        self.load_fiber(fiber)?;
         self.store.write(|tx| {
             let n = tx.conn().execute(
-                "UPDATE fibers SET expires_at = ?1, tag = ?2 WHERE id = ?3 AND state = 'active'",
-                params![expires_at, tag, fiber],
+                "UPDATE fibers SET expires_at = ?1 WHERE id = ?2 AND state = 'active'",
+                params![expires_at, fiber],
             )?;
             if n == 0 {
                 return Err(Error::Journal(format!("fiber `{fiber}` is not active")));
@@ -700,7 +619,7 @@ impl Journal {
         })
     }
 
-    /// The stored record of a fiber, verified.
+    /// The stored record of a fiber, checked.
     ///
     /// # Errors
     ///
@@ -723,21 +642,18 @@ impl Journal {
     }
 
     fn load_fiber(&self, id: &str) -> Result<FiberRecord> {
-        type Row = (String, String, Option<i64>, Option<Vec<u8>>);
-        let row: Option<Row> = self.store.read(|conn| {
+        let row: Option<(String, String, Option<i64>)> = self.store.read(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT kind, record, expires_at, tag FROM fibers WHERE id = ?1",
+                    "SELECT kind, record, expires_at FROM fibers WHERE id = ?1",
                     [id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?)
         })?;
-        let (kind, text, expires_at, tag) =
+        let (kind, text, expires_at) =
             row.ok_or_else(|| Error::Journal(format!("no fiber `{id}`")))?;
         let refused = |r: Refusal| Error::Journal(format!("fiber `{id}` refused: {r}"));
-        self.verify(&fiber_bytes(id, &kind, &text, expires_at), tag.as_deref())
-            .map_err(refused)?;
         let record: serde_json::Value = serde_json::from_str(&text)
             .map_err(|e| refused(Refusal(format!("record is not JSON: {e}"))))?;
         check_untrusted(&record).map_err(refused)?;
@@ -823,11 +739,6 @@ impl Journal {
                 ],
             )?;
             let id = tx.conn().last_insert_rowid();
-            let tag = self.tag(&effect_bytes(id, fiber, kind, version, Some(&text), None));
-            tx.conn().execute(
-                "UPDATE effects SET tag = ?1 WHERE id = ?2",
-                params![tag, id],
-            )?;
             tx.audit(
                 cause,
                 "journal.intent",
@@ -884,35 +795,25 @@ impl Journal {
         check_untrusted(value).map_err(|r| Error::Journal(format!("handle refused: {r}")))?;
         let text = value.to_string();
         self.store.write(|tx| {
-            let payload = tx
+            let held = tx
                 .conn()
                 .query_row(
-                    "SELECT payload, version FROM effects
-                     WHERE id = ?1 AND state = 'intent' AND owner = ?2 AND kind = ?3",
+                    "SELECT 1 FROM effects WHERE id = ?1 AND state = 'intent' AND owner = ?2
+                       AND kind = ?3 AND payload IS NOT NULL",
                     params![intent.id, self.owner, kind],
-                    |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, u32>(1)?)),
+                    |_| Ok(()),
                 )
-                .optional()?
-                .and_then(|(p, v)| p.map(|p| (p, v)));
-            let Some((payload, version)) = payload else {
+                .optional()?;
+            if held.is_none() {
                 return Err(Error::Journal(format!(
                     "intent {} is no longer held by this process",
                     intent.id
                 )));
-            };
-            let tag = self.tag(&effect_bytes(
-                intent.id,
-                &intent.fiber,
-                kind,
-                version,
-                Some(&payload),
-                Some(&text),
-            ));
+            }
             tx.conn().execute(
-                "UPDATE effects SET state = 'open', handle = ?1, owner = NULL, lease_until = NULL,
-                                    tag = ?2
-                 WHERE id = ?3",
-                params![text, tag, intent.id],
+                "UPDATE effects SET state = 'open', handle = ?1, owner = NULL, lease_until = NULL
+                 WHERE id = ?2",
+                params![text, intent.id],
             )?;
             tx.audit(
                 cause,
@@ -1022,7 +923,7 @@ impl Journal {
         };
         let rows: Vec<EffectRow> = self.store.read(|conn| {
             let mut stmt = conn.prepare(&format!(
-                "SELECT {EFFECT_COLUMNS} FROM effects WHERE fiber_id = ?1 AND state IN {LIVE}
+                "SELECT {EFFECT_COLUMNS} FROM effects WHERE fiber_id = ?1 AND state IN {UNDONE}
                  ORDER BY id DESC"
             ))?;
             let rows = stmt.query_map([fiber], effect_row)?;
@@ -1034,7 +935,7 @@ impl Journal {
         }
         let remaining: i64 = self.store.read(|conn| {
             Ok(conn.query_row(
-                &format!("SELECT COUNT(*) FROM effects WHERE fiber_id = ?1 AND state IN {LIVE}"),
+                &format!("SELECT COUNT(*) FROM effects WHERE fiber_id = ?1 AND state IN {UNDONE}"),
                 [fiber],
                 |r| r.get(0),
             )?)
@@ -1071,20 +972,8 @@ impl Journal {
     }
 
     fn check_row(
-        &self,
         row: &EffectRow,
     ) -> Result<(serde_json::Value, Option<serde_json::Value>), Refusal> {
-        self.verify(
-            &effect_bytes(
-                row.id,
-                &row.fiber_id,
-                &row.kind,
-                row.version,
-                row.payload.as_deref(),
-                row.handle.as_deref(),
-            ),
-            row.tag.as_deref(),
-        )?;
         let payload: serde_json::Value =
             serde_json::from_str(row.payload.as_deref().unwrap_or("null"))
                 .map_err(|e| Refusal(format!("payload is not JSON: {e}")))?;
@@ -1109,6 +998,9 @@ impl Journal {
                  WHERE id = ?2",
                 params![reason.0, row.id],
             )?;
+            if row.state == "refused" {
+                return Ok(()); // Tried again: the first refusal is on record.
+            }
             tx.audit(
                 cause,
                 "journal.refused",
@@ -1134,7 +1026,7 @@ impl Journal {
             report.pending_intents += 1;
             return Ok(());
         }
-        let (payload, handle) = match self.check_row(&row) {
+        let (payload, handle) = match Self::check_row(&row) {
             Ok(values) => values,
             Err(reason) => {
                 self.refuse(cause, &row, &reason)?;
@@ -1203,8 +1095,7 @@ impl Journal {
                 None => {
                     tx.conn().execute(
                         "UPDATE effects SET state = 'disposed', payload = NULL, handle = NULL,
-                                            owner = NULL, lease_until = NULL, last_error = NULL,
-                                            tag = NULL
+                                            owner = NULL, lease_until = NULL, last_error = NULL
                          WHERE id = ?1 AND owner = ?2",
                         params![row.id, self.owner],
                     )?;
@@ -1325,7 +1216,7 @@ impl Journal {
                 "SELECT {EFFECT_COLUMNS}, last_error FROM effects
                  WHERE state IN ('intent', 'open', 'disposing', 'failed', 'refused') ORDER BY id"
             ))?;
-            let rows = stmt.query_map([], |r| Ok((effect_row(r)?, r.get(10)?)))?;
+            let rows = stmt.query_map([], |r| Ok((effect_row(r)?, r.get(9)?)))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })?;
         for (row, last_error) in rows {
@@ -1340,7 +1231,7 @@ impl Journal {
                 report.refused.push(reference(last_error));
                 continue;
             }
-            if let Err(reason) = self.check_row(&row) {
+            if let Err(reason) = Self::check_row(&row) {
                 report.refused.push(reference(Some(reason.0)));
                 continue;
             }

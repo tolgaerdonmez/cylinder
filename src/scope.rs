@@ -4,12 +4,16 @@
 //! `ctx.project()` for the project's name, commit and policy state. The `policy` service stays
 //! shared with the root scope, so a policy provider the owner installed keeps applying.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cylinder_core::{Ctx, ScopeHandle, Service};
 
-use crate::kernel::{Decision, Kernel, ProjectState};
-use crate::policy::ProjectView;
+use crate::host::Host;
+use crate::kernel::{Capability, Decision, Kernel, ProjectState, Requester};
+use crate::output::{CyError, CyResult};
+use crate::policy::{Owner, ProjectView};
+use crate::project::{ProjectId, acceptance};
 
 /// What plugins in a project scope learn about the project.
 pub trait Project: Send + Sync {
@@ -83,5 +87,124 @@ impl ProjectScope {
     /// Decides `capability` for the project, inside its scope.
     pub async fn decide(&self, capability: &str) -> Decision {
         self.kernel.decide(&self.ctx(), capability).await
+    }
+}
+
+/// How one request is decided: by the owner's rules for whoever asks, tightened by the own policy
+/// of every project it touches. `cy grant` and `cy policy check` both decide through this.
+#[derive(Debug)]
+pub struct Decider {
+    ctx: Ctx,
+    kernel: Kernel,
+    projects: Vec<ProjectScope>,
+    /// Projects the owner listed whose policy could never be read, with the reason.
+    pub unread: Vec<String>,
+    views: Vec<ProjectView>,
+}
+
+/// The project a capability belongs to, when its resource starts with `owner/repo`.
+fn project_of(capability: &str) -> Option<ProjectId> {
+    let capability = Capability::parse(capability).ok()?;
+    let mut parts = capability.resource().split('/');
+    ProjectId::parse(&format!("{}/{}", parts.next()?, parts.next()?)).ok()
+}
+
+impl Decider {
+    /// The decider for `role` asking for `capabilities` on `repos`.
+    ///
+    /// Only projects with something to know are read: those in the owner's `[projects]`, with an
+    /// accepted policy, or whose default branch was read before. An ordinary repository is not
+    /// asked, so its grants need no network for this. The default branch is fetched, else the last
+    /// fetched commit counts. An unusable policy denies, except for a project that was only
+    /// listed and never read: nothing says it has one (see [`Decider::unread`]).
+    ///
+    /// `named` is a project the caller asks about: it is read and counts in any case.
+    ///
+    /// # Errors
+    ///
+    /// The accepted policies cannot be read, a project scope cannot be opened, or nothing provides
+    /// `project-source` for a project that needs it.
+    pub async fn new(
+        host: &Host,
+        owner: &Owner,
+        role: Requester,
+        repos: &[String],
+        capabilities: &[String],
+        named: Option<&ProjectId>,
+    ) -> CyResult<Self> {
+        let mut decider = Self {
+            ctx: host.ctx(),
+            kernel: owner.kernel(role),
+            projects: Vec::new(),
+            unread: Vec::new(),
+            views: Vec::new(),
+        };
+        let ids: BTreeSet<ProjectId> = named
+            .cloned()
+            .into_iter()
+            .chain(repos.iter().filter_map(|r| ProjectId::parse(r).ok()))
+            .chain(capabilities.iter().filter_map(|c| project_of(c)))
+            .collect();
+        let journal = host.journal().ok();
+        let store = journal.as_ref().map(|j| j.store().as_ref());
+        let source = host.project_source();
+        let mut read = Vec::new();
+        for id in &ids {
+            let accepted = match store {
+                Some(store) => acceptance::load(store, id)
+                    .map_err(CyError::internal)?
+                    .is_some(),
+                None => false,
+            };
+            let needed = accepted || named == Some(id);
+            let Some(source) = &source else {
+                if needed {
+                    return Err(CyError::new(
+                        "policy.error",
+                        format!(
+                            "no plugin provides `project-source`, which the policy of {id} needs"
+                        ),
+                    )
+                    .hint("enable `project-git` or install a source"));
+                }
+                continue;
+            };
+            let needed = needed || source.known(id);
+            if needed || owner.projects.contains_key(id) {
+                read.push(async move {
+                    let view = ProjectView::resolve(&**source, store, id, false).await;
+                    // Another process may have read it meanwhile.
+                    (needed || source.known(id), view)
+                });
+            }
+        }
+        for (needed, view) in futures::future::join_all(read).await {
+            let view = view.map_err(CyError::internal)?;
+            match &view.current {
+                Err(e) if !needed => decider.unread.push(format!("{}: {e}", view.id)),
+                _ => {
+                    let scope = ProjectScope::open(&decider.ctx, &decider.kernel, &view)
+                        .map_err(CyError::internal)?;
+                    decider.projects.push(scope);
+                    decider.views.push(view);
+                }
+            }
+        }
+        Ok(decider)
+    }
+
+    /// What was read of the project `id`, when it counts.
+    #[must_use]
+    pub fn view(&self, id: &ProjectId) -> Option<&ProjectView> {
+        self.views.iter().find(|v| v.id == *id)
+    }
+
+    /// Decides `capability`: the strictest of the answer without any project and each project's.
+    pub async fn decide(&self, capability: &str) -> Decision {
+        let mut decision = self.kernel.decide(&self.ctx, capability).await;
+        for project in &self.projects {
+            decision = decision.stricter(project.decide(capability).await);
+        }
+        decision
     }
 }

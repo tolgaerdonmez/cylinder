@@ -1,10 +1,9 @@
 //! The project layer: a project's current rules, its accepted rules, and how they combine.
 //!
-//! Project files live where agents write, so until the owner accepts their exact content they
-//! can only tighten: the verdict under unaccepted content is the strictest of the verdict without
-//! any project input, the verdict with the project's labels and every matching project rule.
-//! While an accepted content exists and differs, the verdict is the stricter of that and the
-//! verdict under the accepted content, so removing a rule or a label loosens nothing.
+//! Project files live where agents write, so they only ever tighten: the verdict is never looser
+//! than the one without any project input. While an accepted content exists and differs from the
+//! current one, the verdict is the stricter of the two, so removing a rule or a label counts only
+//! after the owner accepted the new content.
 
 use std::collections::BTreeSet;
 
@@ -115,11 +114,11 @@ impl Base<'_> {
         labels
     }
 
-    /// The owner's best rule, else the built-in one: its verdict and whether it is locked.
+    /// The owner's best rule, else the built-in one: its verdict.
     ///
     /// A locked built-in rule stricter than the owner's yields only to an owner rule requiring
     /// all of its labels: the owner unlocks it explicitly, never by a broad rule.
-    fn base(&self, capability: &str, labels: &BTreeSet<String>) -> (Verdict, bool) {
+    fn base(&self, capability: &str, labels: &BTreeSet<String>) -> Verdict {
         let owner = self.owner.best_with(capability, labels);
         let builtin = self.builtin.best_with(capability, labels);
         match (owner, builtin) {
@@ -128,10 +127,10 @@ impl Base<'_> {
                     && b.verdict > o.verdict
                     && !b.labels.iter().all(|l| o.labels.contains(l)) =>
             {
-                (b.verdict, true)
+                b.verdict
             }
-            (Some(r), _) | (None, Some(r)) => (r.verdict, r.locked),
-            (None, None) => (self.fallback, false),
+            (Some(r), _) | (None, Some(r)) => r.verdict,
+            (None, None) => self.fallback,
         }
     }
 
@@ -139,7 +138,7 @@ impl Base<'_> {
     pub fn plain(&self, capability: &str) -> Eval {
         let labels = self.base_labels(capability);
         Eval {
-            verdict: self.base(capability, &labels).0,
+            verdict: self.base(capability, &labels),
             labels,
         }
     }
@@ -159,18 +158,19 @@ impl Base<'_> {
         }
         let mut labels = plain.labels.clone();
         labels.extend(rules.rules.labels_for(capability));
-        let (with, locked) = self.base(capability, &labels);
+        let floor = plain.verdict.stricter(self.base(capability, &labels));
         let verdict = if trusted {
-            match rules.rules.best_with(capability, &labels) {
-                Some(rule) if rule.verdict > with || !locked => rule.verdict,
-                _ => with,
-            }
+            // Accepted content: the project's own best rule, as in every other layer.
+            rules
+                .rules
+                .best_with(capability, &labels)
+                .map_or(floor, |rule| floor.stricter(rule.verdict))
         } else {
             rules
                 .rules
                 .matching(capability, &labels)
                 .into_iter()
-                .fold(plain.verdict.stricter(with), |v, r| v.stricter(r.verdict))
+                .fold(floor, |v, r| v.stricter(r.verdict))
         };
         Eval { verdict, labels }
     }

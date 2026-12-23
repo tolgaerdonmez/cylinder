@@ -32,9 +32,10 @@ use crate::kernel::capability::without_git;
 use crate::kernel::prompt::{
     Explanation, MAX_WHAT, MAX_WHY, Prompt, StoredPrompt, one_line, quoted,
 };
-use crate::kernel::{Capability, Kernel, Requester, Verdict};
+use crate::kernel::{Capability, Requester, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
 use crate::policy;
+use crate::scope::Decider;
 use crate::workspace::{self, GrantFiles, NoPayload, Spec};
 
 /// Audit attribution for grant operations.
@@ -1235,10 +1236,15 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         mode = own_mode;
     }
     let host = Host::start(app).await?;
-    let kernel = Kernel::new(
-        app.config.kernel.clone(),
-        policy::layers(requester, &app.config.policy),
-    );
+    let decider = Decider::new(
+        &host,
+        &app.config.owner,
+        requester,
+        &repos,
+        &capabilities,
+        None,
+    )
+    .await?;
     let refused = match &parent {
         Some(parent) => partial::refused_to(&journal, parent)?,
         None => Vec::new(),
@@ -1248,7 +1254,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let mut decisions = Vec::new();
     let mut denial = None;
     for c in &capabilities {
-        let mut d = kernel.decide(&host.ctx(), c).await;
+        let mut d = decider.decide(c).await;
         partial::hold(&mut d, &refused);
         if d.verdict == Verdict::Deny && denial.is_none() {
             denial = Some(
@@ -1418,6 +1424,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 "profile": new.profile,
                 "requester": requester,
                 "verdict": verdict,
+                "unread_policies": decider.unread,
                 "summary": summary,
                 "reason": denial,
                 "explanation": explanation,
@@ -1513,31 +1520,83 @@ fn spec(app: &App, grant: &Grant) -> CyResult<Spec> {
     })
 }
 
-fn fail(journal: &Journal, id: &str, error: &CyError) -> CyResult<()> {
-    journal.store().write(|tx| {
+/// Why a grant was not issued, and whether something it was given is still there.
+struct NotIssued {
+    error: CyError,
+    left: bool,
+}
+
+impl<E: Into<CyError>> From<E> for NotIssued {
+    /// Nothing was given out.
+    fn from(error: E) -> Self {
+        Self {
+            error: error.into(),
+            left: false,
+        }
+    }
+}
+
+/// Undoes what `fiber` holds after `error`.
+async fn undo(journal: &Journal, cause: &Cause, fiber: &str, error: CyError) -> NotIssued {
+    let done = journal.dispose_fiber(cause, fiber).await;
+    NotIssued {
+        error,
+        left: !done.is_ok_and(|report| report.complete),
+    }
+}
+
+/// Records that `grant` was not issued. An approval someone gave is still good until its deadline
+/// when nothing was given out under it, so the grant stays `approved`; what policy allowed at
+/// once is asked for again just as easily, and fails.
+fn not_issued(journal: &Journal, grant: &Grant, why: NotIssued) -> CyResult<CyError> {
+    let NotIssued { mut error, left } = why;
+    let retry = !left
+        && grant
+            .decided_by
+            .as_deref()
+            .is_some_and(|by| by != DecidedBy::Policy.as_str());
+    let (state, action) = if retry {
+        (State::Approved, "grant.issue_failed")
+    } else {
+        (State::Failed, "grant.failed")
+    };
+    let kept = journal.store().write(|tx| {
         // A grant that was ended or expired meanwhile keeps that state.
-        tx.conn().execute(
-            "UPDATE grants SET state = 'failed', error = ?1 WHERE id = ?2 AND state = 'approved'",
-            params![error.message, id],
+        let n = tx.conn().execute(
+            "UPDATE grants SET state = ?3, error = ?1 WHERE id = ?2 AND state = 'approved'",
+            params![error.message, grant.id, state.as_str()],
         )?;
-        tx.audit(
-            &Cause::new(KERNEL),
-            "grant.failed",
-            id,
-            &json!({ "code": error.code, "error": error.message }),
-        )
+        if n == 1 {
+            tx.audit(
+                &Cause::new(KERNEL),
+                action,
+                &grant.id,
+                &json!({ "code": error.code, "error": error.message }),
+            )?;
+        }
+        Ok(n == 1)
     })?;
-    Ok(())
+    if kept && retry {
+        let until = grant
+            .approved_until
+            .map_or_else(String::new, |t| format!(" until {}", rfc3339(t)));
+        let again = format!(
+            "the approval still counts{until}: try again with `cy grant resume {}`",
+            grant.id
+        );
+        error.hint = Some(match error.hint {
+            Some(hint) => format!("{hint}; {again}"),
+            None => again,
+        });
+    }
+    Ok(error)
 }
 
 async fn issue(app: &App, host: &Host, grant: Grant) -> CyResult<Grant> {
     let journal = host.journal()?;
     match issue_inner(app, host, &grant).await {
         Ok(()) => get(&journal, &grant.id),
-        Err(e) => {
-            fail(&journal, &grant.id, &e)?;
-            Err(e)
-        }
+        Err(why) => Err(not_issued(&journal, &grant, why)?),
     }
 }
 
@@ -1574,7 +1633,7 @@ async fn installations(
     Ok(found)
 }
 
-async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
+async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> Result<(), NotIssued> {
     let cause = Cause::new(KERNEL);
     let spec = spec(app, grant)?;
     let installations = installations(host, grant, &cause)
@@ -1611,8 +1670,7 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
         created.map(|_| ())
     })();
     if let Err(e) = built {
-        let _ = journal.dispose_fiber(&cause, &fiber).await;
-        return Err(e);
+        return Err(undo(journal, &cause, &fiber, e).await);
     }
     let mut request = grant.request.clone();
     request.installations = installations;
@@ -1650,11 +1708,11 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> CyResult<()> {
             )
         })
         .map_err(|e| CyError::new("grant.issue", e.to_string()));
-    if activated.is_err() {
+    match activated {
+        Ok(()) => Ok(()),
         // Withdrawn or expired meanwhile: leave no workspace behind.
-        let _ = journal.dispose_fiber(&cause, &fiber).await;
+        Err(e) => Err(undo(journal, &cause, &fiber, e).await),
     }
-    activated
 }
 
 /// Whether an active grant is alive at `now`: its fiber is active and not past its expiry.
@@ -1865,10 +1923,7 @@ async fn end_one(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyRes
     let cause = Cause::new(KERNEL);
     match grant.state {
         State::Ended | State::Expired | State::Denied | State::Failed => {
-            return Ok(Report::ok(
-                json!({ "grant": id, "state": grant.state, "ended": false }),
-                format!("grant {id} is already {}", grant.state.as_str()),
-            ));
+            return Ok(already_over(&grant));
         }
         State::Pending | State::Approved => {
             let withdrawn = journal.store().write(|tx| {
@@ -1910,6 +1965,13 @@ async fn end_one(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyRes
     finish_end(app, &journal, &grant, &report, ending)
 }
 
+fn already_over(grant: &Grant) -> Report {
+    Report::ok(
+        json!({ "grant": grant.id, "state": grant.state, "ended": false }),
+        format!("grant {} is already {}", grant.id, grant.state.as_str()),
+    )
+}
+
 fn finish_end(
     app: &App,
     journal: &Journal,
@@ -1921,9 +1983,11 @@ fn finish_end(
         return Err(CyError::new(
             "grant.end_incomplete",
             format!(
-                "grant `{}` could not be fully undone ({} failed, {} missing compensators, {} busy)",
+                "grant `{}` could not be fully undone ({} failed, {} refused, {} missing \
+                 compensators, {} busy)",
                 grant.id,
                 report.failed,
+                report.refused,
                 report.missing.len(),
                 u8::from(report.busy)
             ),
@@ -1931,18 +1995,25 @@ fn finish_end(
         .hint("run `cy doctor`; `cy gc` retries"));
     }
     let pushed = pushes(journal, &grant.id)?;
-    journal.store().write(|tx| {
-        tx.conn().execute(
+    let changed = journal.store().write(|tx| {
+        let n = tx.conn().execute(
             "UPDATE grants SET state = 'ended', ended_at = ?1 WHERE id = ?2 AND state = 'active'",
             params![app.clock.now_ms(), grant.id],
         )?;
-        tx.audit(
-            &Cause::new(KERNEL),
-            "grant.ended",
-            &grant.id,
-            &ending.audit(json!({ "pushed": pushed, "disposed": report.disposed })),
-        )
+        if n == 1 {
+            tx.audit(
+                &Cause::new(KERNEL),
+                "grant.ended",
+                &grant.id,
+                &ending.audit(json!({ "pushed": pushed, "disposed": report.disposed })),
+            )?;
+        }
+        Ok(n == 1)
     })?;
+    if !changed {
+        // Another process finished it first, and recorded how.
+        return Ok(already_over(&get(journal, &grant.id)?));
+    }
     Ok(Report::ok(
         json!({ "grant": grant.id, "state": "ended", "ended": true, "pushed": pushed, "disposed": report.disposed }),
         format!(
@@ -2015,13 +2086,19 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
             None => true,
         };
         if gone {
-            journal.store().write(|tx| {
-                tx.conn().execute(
+            let changed = journal.store().write(|tx| {
+                let n = tx.conn().execute(
                     "UPDATE grants SET state = 'expired', ended_at = ?1 WHERE id = ?2 AND state = 'active'",
                     params![app.clock.now_ms(), grant.id],
                 )?;
-                tx.audit(&Cause::new(KERNEL), "grant.expired", &grant.id, &json!({}))
+                if n == 1 {
+                    tx.audit(&Cause::new(KERNEL), "grant.expired", &grant.id, &json!({}))?;
+                }
+                Ok(n == 1)
             })?;
+            if !changed {
+                continue; // Ended by another process, which recorded it.
+            }
             out.expired.push(grant.id.clone());
         }
     }

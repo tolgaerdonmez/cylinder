@@ -58,13 +58,13 @@
 - **Choice**: effect states `intent | open | disposing | disposed | failed | refused`; fiber states `active | disposing | disposed`; `lease_until` (unix ms) plus a random `owner` tag per process; default intent lease 15 min, claim lease 5 min, both configurable; a fiber-level claim serializes disposal of one fiber.
 - **Rationale**: design.md - "Garbage collection uses claim leases"; the fiber claim keeps reverse order even with concurrent disposers.
 
-### D8: Payload validation and row authentication
+### D8: Payload validation
 
 - **Options considered**:
   - Per-kind validation only.
-  - Typed payloads (`serde`, kinds should use `deny_unknown_fields`) plus a generic string check (absolute path, `~`, `$`, `..`, NUL) on every payload, handle and fiber record; optional HMAC-SHA256 tag per row.
-- **Choice**: both layers; `RowAuthenticator` trait with an `HmacSha256` implementation over a canonical row encoding; kinds declare `VERSION` and an `upgrade(from, value)` step.
-- **Rationale**: L-5 "never free-form payload", "payloads schema-validated and versioned", "rows authenticated with a cylinder-only key".
+  - Typed payloads (`serde`, kinds should use `deny_unknown_fields`) plus a generic string check (absolute path, `~`, `$`, `..`, NUL) on every payload, handle and fiber record.
+- **Choice**: both layers; kinds declare `VERSION` and an `upgrade(from, value)` step.
+- **Rationale**: L-5 "never free-form payload", "payloads schema-validated and versioned".
 
 ### D9: Audit hash chain
 
@@ -165,7 +165,7 @@ Migration steps: opening a database with `user_version = 0` creates the schema i
 - `compile_fail.rs` + `ui/` - "Wrong mode fails to compile" (three cases).
 - `config.rs` - "Later layer overrides", "Values are literal", "Invalid config is located", "Unknown plugin is refused", TOML syntax error with line, JSON Schema available.
 - `audit.rs` - "Audit failure fails the operation", "Full disk fails the operation", "Record names the plugin", "Tamper breaks the chain", "Update is refused".
-- `journal.rs` - "Intent before effect", "Commit attaches the handle", "Plugin unload leaves effects live", "Payload erased", "Concurrent disposal compensates once" (two journals on one file), "Failure is retryable", "Forged row with a home path", "Forged row under row authentication", "Old payload version upgraded", "Newer payload version refused", "Expired fiber", report lists missing compensators.
+- `journal.rs` - "Intent before effect", "Commit attaches the handle", "Plugin unload leaves effects live", "Payload erased", "Concurrent disposal compensates once" (two journals on one file), "Failure is retryable", "Forged row with a home path", "Old payload version upgraded", "Newer payload version refused", "Expired fiber", report lists missing compensators.
 - `journal_process.rs` - "A issues, B ends", "Exit leaves effects live", "Crash between intent and commit", "Crash during disposal" (real child processes).
 
 Root crate `tests/`:

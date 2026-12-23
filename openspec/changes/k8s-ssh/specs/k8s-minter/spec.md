@@ -46,7 +46,7 @@ An accepted minter SHALL be stored as a file readable only by its owner (0600) i
 - **THEN** `cy k8s check` reports the extra permission and exits non-zero
 
 ### Requirement: View kubeconfig
-`cy k8s kubeconfig <cluster> --out <file>` SHALL decide `k8s:<cluster>#view` through the kernel and, on `auto`, mint an `agent-viewer` token with the stored minter and write a kubeconfig holding only that token, the minter's server and CA, and the minter namespace, with mode 0600. It SHALL print the file path and expiry and never the token. A cluster with no stored minter SHALL fail with a hint to import one.
+`cy k8s kubeconfig <cluster> --out <file>` SHALL decide `k8s:<cluster>#view` through the kernel and, on `auto`, mint an `agent-viewer` token with the stored minter and write a kubeconfig holding only that token, the minter's server and CA, and the minter namespace, with mode 0600. It SHALL print the file path and expiry and never the token, and SHALL record the mint as `k8s.view.mint` in the audit log. A cluster with no stored minter SHALL fail with a hint to import one.
 
 #### Scenario: Auto view
 - **WHEN** the owner policy makes `k8s:*#view` `auto` and the orchestrator runs `cy k8s kubeconfig prod-data --out ./kubeconfig`
@@ -56,8 +56,12 @@ An accepted minter SHALL be stored as a file readable only by its owner (0600) i
 On `word` or `strong` the view command SHALL return pending (exit 3) and on `deny` it SHALL exit 4, minting nothing in either case.
 
 #### Scenario: Not auto
-- **WHEN** no rule makes `k8s:prod-data#view` `auto`
+- **WHEN** an owner rule makes `k8s:prod-data#view` `strong`
 - **THEN** the command exits 3 and no token is minted
+
+#### Scenario: Called from inside a grant
+- **WHEN** a job runs the command and the owner's `auto` rule does not say `requester = "job"`
+- **THEN** it exits 3, nothing is minted, and the hint says to run it outside `cy run` or to add such a rule
 
 #### Scenario: Denied
 - **WHEN** the owner policy makes `k8s:prod-data#view` `deny`

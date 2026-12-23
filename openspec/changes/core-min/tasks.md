@@ -28,7 +28,7 @@
 ## 6. Durable journal
 
 - [x] 6.1 Implement `Roots`, `Name` and the payload string check; verify the forged-row cases in `journal.rs` pass
-- [x] 6.2 Implement durable fibers, two-phase effects, compensator registry (as plugin effects), disposal with claims, gc, row authentication, version upgrade and the report; verify `journal.rs` passes
+- [x] 6.2 Implement durable fibers, two-phase effects, compensator registry (as plugin effects), disposal with claims, gc, version upgrade and the report; verify `journal.rs` passes
 - [x] 6.3 Add the self re-exec two-process harness; verify `journal_process.rs` passes
 
 ## 7. Kernel skeleton

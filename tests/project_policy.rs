@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cylinder::kernel::{
     Approval, DecideArgs, FactorRecord, Kernel, KernelConfig, KernelError, Layers, PolicyDecide,
-    ProjectState, Rule, RuleSet, Verdict,
+    ProjectState, Rule, RuleSet, Verdict, builtin,
 };
 use cylinder::policy::{Owner, ProjectView};
 use cylinder::project::acceptance::{self, AcceptError};
@@ -15,6 +15,18 @@ use cylinder_core::{Cause, Next, On, PluginSpec, Runtime, Service, Store};
 use futures::future::BoxFuture;
 
 const CAP: &str = "github:acme/app#contents=write";
+
+/// The kernel over the locked built-in rules and the owner's, without a requester's table.
+fn kernel(owner: &Owner) -> Kernel {
+    Kernel::new(
+        owner.kernel.clone(),
+        Layers {
+            builtin: builtin::rules(),
+            owner: owner.rules.clone(),
+            project: None,
+        },
+    )
+}
 
 fn inputs(policy: Option<&str>, manifest: Option<&str>) -> ProjectInputs {
     ProjectInputs {
@@ -48,8 +60,7 @@ async fn verdict(
     let id = ProjectId::parse(project).unwrap();
     let layer = project::layer(&id, &Ok(current.clone()), accepted);
     let rt = Runtime::new();
-    owner
-        .kernel()
+    kernel(owner)
         .with_project(layer)
         .decide(&rt.ctx(), capability)
         .await
@@ -100,11 +111,10 @@ async fn label_rule_outranks_a_specific_rule() {
         "[[label]]\ncapability = \"github:acme/app#*\"\nlabels = [\"env=prod\"]\n",
     );
     let rt = Runtime::new();
-    let d = owner.kernel().decide(&rt.ctx(), CAP).await;
+    let d = kernel(&owner).decide(&rt.ctx(), CAP).await;
     assert_eq!(d.verdict, Verdict::Strong);
     assert_eq!(d.labels, ["env=prod"]);
-    let other = owner
-        .kernel()
+    let other = kernel(&owner)
         .decide(&rt.ctx(), "github:acme/other#contents=write")
         .await;
     assert_eq!(other.verdict, Verdict::Strong, "unmatched → fallback");
@@ -123,8 +133,7 @@ async fn labels_from_both_files() {
     let id = ProjectId::parse("acme/app").unwrap();
     let layer = project::layer(&id, &Ok(current.clone()), Some(&current));
     let rt = Runtime::new();
-    let d = owner
-        .kernel()
+    let d = kernel(&owner)
         .with_project(layer)
         .decide(&rt.ctx(), "deploy:acme/app/web#run")
         .await;
@@ -139,12 +148,11 @@ async fn production_label_is_strong_unless_unlocked_explicitly() {
     let rt = Runtime::new();
     let cap = "deploy:acme/shop#run";
     assert_eq!(
-        broad.kernel().decide(&rt.ctx(), cap).await.verdict,
+        kernel(&broad).decide(&rt.ctx(), cap).await.verdict,
         Verdict::Strong
     );
     assert_eq!(
-        broad
-            .kernel()
+        kernel(&broad)
             .decide(&rt.ctx(), "deploy:acme/blog#run")
             .await
             .verdict,
@@ -158,7 +166,7 @@ async fn production_label_is_strong_unless_unlocked_explicitly() {
         config,
     );
     assert_eq!(
-        unlocked.kernel().decide(&rt.ctx(), cap).await.verdict,
+        kernel(&unlocked).decide(&rt.ctx(), cap).await.verdict,
         Verdict::Word
     );
 }
@@ -166,7 +174,7 @@ async fn production_label_is_strong_unless_unlocked_explicitly() {
 #[tokio::test]
 async fn other_repository_ignores_the_project_layer() {
     let owner = owner(&rule("github:*#contents=write", "word"), "");
-    let accepted = inputs(Some(&rule("github:*#contents=write", "auto")), None);
+    let accepted = inputs(Some(&rule("github:*#contents=write", "strong")), None);
     let mine = verdict(&owner, "acme/app", &accepted, Some(&accepted), CAP).await;
     let other = verdict(
         &owner,
@@ -186,11 +194,11 @@ async fn other_repository_ignores_the_project_layer() {
     .await;
     assert_eq!(
         (mine, other, prefix_trick),
-        (Verdict::Auto, Verdict::Word, Verdict::Word)
+        (Verdict::Strong, Verdict::Word, Verdict::Word)
     );
     // Declared resources extend the project's reach once accepted.
     let wider = inputs(
-        Some(&rule("github:*#contents=write", "auto")),
+        Some(&rule("github:*#contents=write", "strong")),
         Some("[project]\nresources = [\"acme/other\"]\n"),
     );
     assert_eq!(
@@ -202,7 +210,7 @@ async fn other_repository_ignores_the_project_layer() {
             "github:acme/other#contents=write"
         )
         .await,
-        Verdict::Auto
+        Verdict::Strong
     );
 }
 
@@ -252,18 +260,18 @@ async fn unaccepted_labels_only_tighten() {
     );
     assert_eq!(
         verdict(&owner, "acme/app", &current, Some(&current), CAP).await,
-        Verdict::Auto,
-        "once accepted the label applies as written"
+        Verdict::Word,
+        "accepted or not, a label loosens nothing"
     );
 }
 
 #[tokio::test]
-async fn accepted_rule_loosens_an_unlocked_rule() {
+async fn an_accepted_rule_loosens_nothing() {
     let owner = owner(&rule(CAP, "strong"), "");
     let current = inputs(Some(&rule(CAP, "auto")), None);
     assert_eq!(
         verdict(&owner, "acme/app", &current, Some(&current), CAP).await,
-        Verdict::Auto
+        Verdict::Strong
     );
 }
 
@@ -332,8 +340,7 @@ async fn syntax_error_denies() {
     let layer = project::layer(&id, &Ok(broken), None);
     assert_eq!(layer.state(), ProjectState::Malformed);
     let rt = Runtime::new();
-    let d = owner
-        .kernel()
+    let d = kernel(&owner)
         .with_project(layer)
         .decide(&rt.ctx(), CAP)
         .await;
@@ -349,8 +356,7 @@ async fn syntax_error_denies() {
     assert_eq!(layer.state(), ProjectState::Malformed);
     let unresolved = project::layer(&id, &Err("cannot fetch".to_owned()), None);
     assert_eq!(
-        owner
-            .kernel()
+        kernel(&owner)
             .with_project(unresolved)
             .decide(&rt.ctx(), CAP)
             .await
@@ -415,7 +421,7 @@ async fn acceptance_needs_a_factor_and_takes_effect() {
     );
     assert!(data.contains(&current.hash()), "{data}");
 
-    let owner = owner(&rule(CAP, "strong"), "");
+    let owner = owner(&rule(CAP, "auto"), "");
     assert_eq!(
         verdict(&owner, "acme/app", &current, Some(&loaded.inputs()), CAP).await,
         Verdict::Auto
@@ -457,9 +463,7 @@ async fn plugin_capability_tiered_per_project() {
     );
     let decide = |project: &str, current: ProjectInputs, cap: &'static str| {
         let id = ProjectId::parse(project).unwrap();
-        let kernel = owner
-            .kernel()
-            .with_project(project::layer(&id, &Ok(current), None));
+        let kernel = kernel(&owner).with_project(project::layer(&id, &Ok(current), None));
         let ctx = rt.ctx();
         async move { kernel.decide(&ctx, cap).await.verdict }
     };
@@ -478,6 +482,10 @@ async fn plugin_capability_tiered_per_project() {
 struct Fixed(Vec<(&'static str, ProjectInputs)>);
 
 impl ProjectSource for Fixed {
+    fn known(&self, _: &ProjectId) -> bool {
+        true
+    }
+
     fn resolve(
         &self,
         project: &ProjectId,
@@ -519,7 +527,7 @@ async fn custom_source_and_project_scopes() {
         .ready()
         .unwrap();
     let source = rt.ctx().service::<dyn ProjectSource>().unwrap();
-    let kernel: Kernel = owner.kernel();
+    let kernel: Kernel = kernel(&owner);
     let mut scopes = Vec::new();
     for name in ["acme/a", "acme/b"] {
         let id = ProjectId::parse(name).unwrap();

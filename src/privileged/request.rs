@@ -221,15 +221,6 @@ pub enum Op {
         /// The hook's input lines.
         refs: String,
     },
-    /// A job's granted secret values of one project (job).
-    Decrypt {
-        /// The grant.
-        grant: String,
-        /// The job's lease.
-        lease: String,
-        /// The project (`owner/repo`).
-        project: String,
-    },
     /// Approve a pending grant: with a reason (orchestrator) or the owner's passphrase at the
     /// terminal.
     Approve {
@@ -468,7 +459,6 @@ impl Op {
             Self::Run { .. } => "run",
             Self::Mint { .. } => "mint",
             Self::Pushed { .. } => "pushed",
-            Self::Decrypt { .. } => "decrypt",
             Self::Approve { .. } => "approve",
             Self::Accept { .. } => "accept",
             Self::Gc {} => "gc",
@@ -584,15 +574,6 @@ impl Op {
             } => {
                 check_grant(grant)?;
                 check_lease(l)
-            }
-            Self::Decrypt {
-                grant,
-                lease: l,
-                project,
-            } => {
-                check_grant(grant)?;
-                check_lease(l)?;
-                check_repo(project)
             }
             Self::Accept { project } => check_repo(project),
             Self::Signed { body, signature } => {

@@ -285,11 +285,11 @@ struct Env {
     journal: Arc<Journal>,
 }
 
-/// The kernel over the built-in and owner layers (`[kernel]`, `policy.toml` and the
-/// `[[label]]`s), as for every other command.
+/// The kernel for whoever runs this command (`[kernel]`, `policy.toml` and the `[[label]]`s), as
+/// for every other command.
 fn owner_kernel(dir: &Path) -> Result<Kernel, CyError> {
     crate::policy::Owner::load(Some(dir))
-        .map(|owner| owner.kernel())
+        .map(|owner| owner.kernel(crate::grant::requester_from_env().0))
         .map_err(|e| CyError::new("config", e.to_string()))
 }
 
@@ -441,6 +441,7 @@ async fn obtain(
     let staged = fetcher.fetch(&source).await?;
     let root = sources::plugin_root(&staged, &source)?;
     let mut cand = candidate(&root, &env.config.publishers(), unsigned)?;
+    trust::check_called(&cand.manifest)?;
     if let Some(expected) = expected
         && cand.hash != expected
     {
@@ -709,9 +710,11 @@ async fn dispatch(command: PluginCommand, dirs: &Dirs) -> Result<Option<Report>,
         }
         PluginCommand::Enable { name, .. } => {
             let mut env = env(dirs)?;
-            env.config
+            let pin = env
+                .config
                 .pin(&name)
                 .ok_or_else(|| TrustError::NotInstalled(name.clone()))?;
+            trust::check_called(&stored_manifest(&dirs.state, &pin)?.0)?;
             trust::audit(&env.journal, "plugin.enable", &name, &json!({}))?;
             env.config.set_enabled(&name, true);
             env.config.save()?;
@@ -942,6 +945,7 @@ async fn verify_pin(
         ))
         .into());
     }
+    trust::check_called(&manifest)?;
     if pin.signed {
         let publisher = trust::verify_signature(&pin.name, &dir, &pin.hash, publishers)?;
         if publisher != pin.publisher {
@@ -1174,7 +1178,8 @@ async fn doctor(dirs: &Dirs) -> Result<Option<Report>, CyError> {
 
 /// What keeps `pin` from running here: its stored tree, its approval or its interpreter.
 async fn plugin_status(dirs: &Dirs, pin: &Pin, approval: Option<&Approved>) -> Result<(), String> {
-    let (_, dir) = stored_manifest(&dirs.state, pin).map_err(|e| e.to_string())?;
+    let (manifest, dir) = stored_manifest(&dirs.state, pin).map_err(|e| e.to_string())?;
+    trust::check_called(&manifest).map_err(|e| e.to_string())?;
     match tree_hash(&dir) {
         Ok(h) if h == pin.hash => {}
         Ok(h) => {

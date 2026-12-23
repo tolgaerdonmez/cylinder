@@ -17,6 +17,25 @@ pub use cylinder_plugin_conformance::{copy_tree, python_fixture, repo};
 
 pub mod fixtures;
 
+/// Takes the parts of a sample's manifest that `cy plugin add` refuses, because nothing calls them:
+/// its providers and its listeners on the conformance suite's own events.
+pub fn only_called_parts(dir: &Path) {
+    let file = dir.join("cylinder-plugin.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut keep = true;
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.starts_with('[') {
+            keep = !line.starts_with("[[listen]]") && !line.starts_with("[providers.");
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    std::fs::write(file, out).unwrap();
+}
+
 pub fn options(call_timeout: Duration) -> HostOptions {
     HostOptions {
         start_timeout: Duration::from_secs(20),

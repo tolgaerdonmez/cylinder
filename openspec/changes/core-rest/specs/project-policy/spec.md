@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lets each project set its own approval tiers in its repository while guaranteeing that nothing an agent can commit loosens a verdict until the owner accepts that exact content.
+Lets each project set its own approval tiers in its repository while guaranteeing that nothing in a repository loosens a verdict, and that a stricter rule goes away only after the owner accepts that exact content.
 
 ## ADDED Requirements
 
@@ -49,8 +49,8 @@ The built-in layer SHALL contain a locked rule giving `strong` to any capability
 The project layer SHALL apply only to capabilities whose resource lies inside the project's resources: by default the project's `owner/repo` and everything under `owner/repo/`, plus the patterns listed in `[project] resources` of the project's `cylinder.toml`. For other capabilities the project's rules and labels SHALL be ignored.
 
 #### Scenario: Other repository ignores the project layer
-- **WHEN** the project `acme/app` has an accepted rule `github:*#contents=write` = `auto` and the owner rule is `word`
-- **THEN** `github:acme/app#contents=write` is `auto` and `github:acme/other#contents=write` is `word`
+- **WHEN** the project `acme/app` has an accepted rule `github:*#contents=write` = `strong` and the owner rule is `word`
+- **THEN** `github:acme/app#contents=write` is `strong` and `github:acme/other#contents=write` is `word`
 
 ### Requirement: Unaccepted project content only tightens
 While the project's current content is not the accepted content, the verdict under the current content SHALL be the strictest of: the verdict without any project input, the verdict with the project's labels, and the project rule's verdict. A looser project rule SHALL be ignored.
@@ -63,15 +63,32 @@ While the project's current content is not the accepted content, the verdict und
 - **WHEN** the owner rule is `auto` and an unaccepted project rule says `word`
 - **THEN** the verdict is `word`
 
-### Requirement: Accepted content may loosen unlocked rules
-When the project's current content is exactly the accepted content, a project rule SHALL replace the owner-resolved verdict unless that verdict comes from a rule marked `locked` and the project rule is looser. Project labels SHALL apply as written.
+### Requirement: Grants use the project's policy
+`cy grant` and `cy policy check` SHALL decide every capability with the rules for the requester's role and with the policy of every project the request names (its repositories and the `owner/repo` its capabilities start with). A project SHALL only make the result stricter, also with accepted content.
 
-#### Scenario: Accepted rule loosens
-- **WHEN** the owner rule is `strong`, unlocked, and the accepted project rule says `auto`
-- **THEN** the verdict is `auto`
+#### Scenario: Project tightens a grant
+- **WHEN** the listed project `acme/app` denies `github:*#contents=write` on its default branch and `cy grant job --repo acme/app` runs
+- **THEN** the grant is denied, and `cy policy check github:acme/app#contents=write` answers `deny`
 
-#### Scenario: Locked rule wins
-- **WHEN** the owner rule is `strong` and `locked`, and the accepted project rule says `auto`
+### Requirement: Which projects a grant reads
+A project SHALL be read when the owner lists it in `[projects]`, its policy was accepted, or its default branch was read before; other repositories SHALL NOT be fetched. When the remote cannot be reached the last fetched commit SHALL count.
+
+#### Scenario: Offline
+- **WHEN** the remote of a project that was read before is unreachable
+- **THEN** its last fetched policy decides the grant
+
+### Requirement: A project policy that cannot be read
+A policy that is known or accepted and cannot be used SHALL deny; a listed project that was never read and cannot be reached SHALL NOT stop a grant, and the grant's audit record SHALL name it.
+
+#### Scenario: Listed but never read
+- **WHEN** a project is only listed, was never read, and its remote is unreachable
+- **THEN** the grant is decided without it and its audit record names the project
+
+### Requirement: Accepted content loosens nothing
+Accepted project content SHALL only make a verdict stricter, like unaccepted content: the verdict is never looser than the one without any project input. Accepting content decides which removals count (see "Stricter of current and accepted"), and `cy policy accept` SHALL say so.
+
+#### Scenario: Accepted looser rule
+- **WHEN** the owner rule is `strong` and the accepted project rule says `auto`
 - **THEN** the verdict is `strong`
 
 ### Requirement: Stricter of current and accepted
@@ -104,7 +121,7 @@ An acceptance record SHALL store the project, the content hash, the commit, both
 
 #### Scenario: Accepted content takes effect
 - **WHEN** the owner accepts the current content with a factor record
-- **THEN** looser project rules in that content apply and the audit log has a `policy.accept` record with the content hash
+- **THEN** rules that this content no longer has stop counting and the audit log has a `policy.accept` record with the content hash
 
 ### Requirement: Project policy status
 `cy policy status <project>` SHALL report the resolved commit, the current and accepted content hashes and one state: `accepted`, `awaiting acceptance` (current differs from accepted or nothing is accepted yet while project files exist), `no project policy`, `malformed` with file and line, or `unresolved` with the reason the inputs could not be resolved.

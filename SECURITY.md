@@ -32,9 +32,9 @@ What crosses each boundary, and what cylinder checks there:
 | Boundary | Checked by cylinder |
 |---|---|
 | Owner to cylinder | `strong` actions need the owner's presence at a macOS prompt (Touch ID or the account password) on a Mac whose owner key is in the Keychain, else the owner passphrase at a terminal (or, on a NixOS box, a request signed with the owner key); `word` actions need an orchestrator's reason, recorded as its own decision, or the same proof of the owner. On a NixOS box `cy-priv` checks the caller's user before it takes a reason. |
-| Orchestrator to cylinder | Each grant is decided by the kernel against the owner's `policy.toml` and the project's accepted policy (`auto`, `word`, `strong`, `deny`). |
+| Orchestrator to cylinder | Each grant is decided by the kernel against the owner's `policy.toml` and tightened by the policy of each project it touches (`auto`, `word`, `strong`, `deny`). |
 | Job to cylinder | The credential helper and the `gh` shim answer only for the job's grant and only for the repositories it covers; secrets arrive only for the keys the grant names. |
-| Project repository to cylinder | Policy and secrets are read only from the default branch, fetched by `cy` itself (the caller's checkout, remotes and `GIT_*` variables are ignored). A project policy can loosen a verdict only after the owner accepted its exact content; a secret is read only when a manifest signed by the owner key covers its exact ciphertext. |
+| Project repository to cylinder | Policy and secrets are read only from the default branch, fetched by `cy` itself (the caller's checkout, remotes and `GIT_*` variables are ignored). A project policy only makes verdicts stricter, and removing a rule counts only after the owner accepted the new content; a secret is read only when a manifest signed by the owner key covers its exact ciphertext. |
 | Plugin source to cylinder | Installs run no plugin code (no npm lifecycle scripts, pure-Python wheels only), archives with unsafe paths or links are refused, and each install is pinned by content hash in the owner config and approved per machine. |
 | Cylinder to Kubernetes | A minter token is stored, and a role token handed out, only after the cluster's own rules review shows it can do no more than declared in the checked namespaces. |
 | Hub and approver devices to a box | A decision, command or roster counts only with a valid signature: a roster under the pinned owner key and newer than the held one, a decision under the decide key (or, to deny, the auth key) of a device on it, over the exact request bytes, for this box, before the deadline, and once. A device decides only the tiers the roster gives it. A refused one changes nothing and is audited. |
@@ -51,6 +51,7 @@ What crosses each boundary, and what cylinder checks there:
 - **Owner key and owner actions on macOS.** With the Keychain default (`cy keychain init`, or `cy keychain migrate --owner-key`) the owner signing key exists only in the Keychain item, and `cy` signs manifests and remote-box requests, approves `strong` grants and accepts project policy only after a LocalAuthentication prompt (Touch ID or the account password) that names the action. A same-user program can neither read the key nor answer the prompt. The check runs in `cy`'s own code, so it needs a hardened `cy` (the Nix build, or a cargo build signed with `scripts/sign-macos.sh`).
 - **Programs bound to secrets on macOS.** Once the box uses the Keychain root (`cy keychain init` or `cy keychain migrate`), the box identity and owner key live in a Keychain item only the current hardened `cy` can read, and a bound secret is handed, over a pipe, only to a running program whose code hash the owner approved. This relies on `cy` running with the macOS hardened runtime, which the Nix build gives it. A `cy` built with plain `cargo build` is not hardened until it is signed with `scripts/sign-macos.sh`; an unhardened `cy` refuses `cy keychain init|migrate|trust`, `cy bind add|remove` and `cy exec`, and `cy doctor` reports it.
 - **Kubernetes roles that stay narrow.** Declarations may not use `*`, Secrets, token requests, RBAC objects, `escalate`, `bind`, `impersonate` or `kube-system`, and every role token is re-checked against its declaration before its kubeconfig is written.
+- **The passphrase cannot be guessed at speed.** Every wrong owner passphrase is audited, and after three in a row a user waits before each further try, at most 30 seconds. On a NixOS box the worker user is not asked for it at all.
 - **An audit trail.** Grants, approvals, token mints, secret deliveries and plugin installs are recorded without values.
 
 ## What cylinder does not protect
@@ -87,6 +88,7 @@ They are removed when the job exits; after a crash or `kill -9` they stay on dis
 There is no plugin sandbox.
 Installs are pinned by content hash, approved per machine, `strong` by default and run no plugin code, but a plugin that is installed and loaded can do anything the owner's user can, including reading cylinder's state.
 Install only plugins you would run as yourself.
+Installed plugins take no part in grants, so none of them can guard one: `cy` refuses to install a plugin that listens to `policy/decide` or provides capabilities.
 
 ### Manifest rollback and the default branch
 
