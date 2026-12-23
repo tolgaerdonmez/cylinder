@@ -404,10 +404,15 @@ pub async fn command(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Va
         return Err(ApiError::invalid("a device posts its own commands"));
     }
     let body = &accepted.command;
+    let Some(grant) = &body.grant else {
+        return Err(refused(&Refusal::Unsupported(
+            "a command about a decision".to_owned(),
+        )));
+    };
     hub.write(|tx| {
         let known: bool = tx.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM grants WHERE box = ?1 AND id = ?2)",
-            [&name, &body.grant],
+            [&name, grant],
             |r| r.get(0),
         )?;
         if !known {
@@ -420,7 +425,7 @@ pub async fn command(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Va
             params![
                 body.id,
                 name,
-                body.grant,
+                grant,
                 device.id,
                 serde_json::to_string(&posted)?,
                 now,
@@ -431,7 +436,7 @@ pub async fn command(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Va
             return Err(refused(&Refusal::Replayed));
         }
         tx.event("command", Some(&name), &body.id, "queued")?;
-        grants::touch(tx, &name, &body.grant)
+        grants::touch(tx, &name, grant)
     })?;
     hub.wake_box(&name);
     let state = hub

@@ -381,8 +381,11 @@ pub(super) async fn command(app: &App, me: &Me, signed: &Signed) -> CyResult<Opt
         }
         Err(refusal) => return refuse_as(&claimed_id(signed), refusal.into()),
     };
-    let grant = accepted.command.grant.clone();
     let id = accepted.command.id.clone();
+    let Some(grant) = accepted.command.grant.clone() else {
+        let refusal = Refusal::Unsupported("a command about a decision".to_owned());
+        return refuse_as(&id, refusal.into());
+    };
     if let Err(e) = grant::get(&journal, &grant) {
         if e.code != "grant.not_found" {
             return Err(e);

@@ -6,11 +6,11 @@ The owner's choices are answered (design.md, Open Questions): nothing here waits
 
 ## 1. Contract and objects (45 min)
 
-- [ ] 1.1 Put the text of `contract.md` of this change into `openspec/changes/remote-approval/contract.md` and `docs/approval-contract.md` as 1.14; verify `diff` of the two files prints nothing
-- [ ] 1.2 Add `Request.hold_ms` (1000 to 30000, left out when absent), the command kinds `decision.undo` and `decision.hold` with `request`, `decision` and `hold_ms`, and which fields belong to which kind; verify the unit tests of `command.rs` and `request.rs` pass and the bytes of `command-grant-end.json` do not change
-- [ ] 1.3 Add `check_decision_command` (tier, digest, a hold only for a denial) and the digest of a decision; verify the unit tests `an_undo_*` in `check.rs` pass
-- [ ] 1.4 Add `Wait.holding`, `Resolution.held` and `Resolution.undone`; verify `a_held_report_reads_as_pending_without_the_new_fields` passes
-- [ ] 1.5 Generate `request-grant-hold.json`, `command-decision-undo.json` and `command-decision-hold.json` and add the negative cases of the contract; verify `positive_cases` and `negative_cases` pass and `generate` leaves the checked-in files unchanged
+- [x] 1.1 Put the text of `contract.md` of this change into `openspec/changes/remote-approval/contract.md` and `docs/approval-contract.md` as 1.14; verify `diff` of the two files prints nothing
+- [x] 1.2 Add `Request.hold_ms` (1000 to 30000, left out when absent), the command kinds `decision.undo` and `decision.hold` with `request`, `decision` and `hold_ms`, and which fields belong to which kind; verify the unit tests of `command.rs` and `request.rs` pass and the bytes of `command-grant-end.json` do not change
+- [x] 1.3 Add `check_decision_command` (tier, digest, a hold only for a denial) and the digest of a decision; verify the unit tests `an_undo_*` in `check.rs` pass
+- [x] 1.4 Add `Wait.holding`, `Resolution.held` and `Resolution.undone`; verify `a_held_report_reads_as_pending_without_the_new_fields` passes
+- [x] 1.5 Generate `request-grant-hold.json`, `command-decision-undo.json` and `command-decision-hold.json` and add the negative cases of the contract; verify `positive_cases` and `negative_cases` pass and `generate` leaves the checked-in files unchanged
 
 ## 2. The box (2 h)
 

@@ -188,6 +188,7 @@ pub fn build(
         expires_at,
         nonce: fsutil::random_hex(16),
         roster_version: me.roster.version,
+        hold_ms: None,
     };
     Signed::seal(&request, &me.key).map_err(refusal_error)
 }

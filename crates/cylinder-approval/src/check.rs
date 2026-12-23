@@ -6,8 +6,8 @@
 use crate::pairing::BoxPairing;
 use crate::sync::SyncBody;
 use crate::{
-    Command, Decision, KeyRole, MIN_TTL_CONSTRAINT_MS, OWNER_DEVICE, PublicKey, Refusal, Request,
-    Roster, RosterBox, SKEW_MS, Signed, Verb, Verified,
+    Command, CommandKind, Decision, KeyRole, MIN_TTL_CONSTRAINT_MS, OWNER_DEVICE, PublicKey,
+    Refusal, Request, Roster, RosterBox, SKEW_MS, Signed, Verb, Verified,
 };
 
 /// Accepts a roster signed by the pinned owner key. `held` is the version already held; pass
@@ -277,15 +277,53 @@ pub fn check_command(
     })
 }
 
+/// Decides whether an accepted command about a decision counts for `request`, whose decision
+/// `held` is held by its box or waits for it (contract 4.3). Whether the hold has ended is the
+/// box's to say.
+///
+/// # Errors
+/// The first [`Refusal`] in this order: a command that is not about a decision, box, request,
+/// tier, digest, and [`Refusal::Hold`] for an approval that should be held longer.
+pub fn check_decision_command(
+    accepted: &AcceptedCommand,
+    roster: &Roster,
+    request: &Request,
+    held: &Verified<Decision>,
+) -> Result<(), Refusal> {
+    let command = &accepted.command;
+    let Some((about, digest)) = command.about_decision() else {
+        return Err(Refusal::malformed("the command is not about a decision"));
+    };
+    if request.box_name != command.box_name {
+        return Err(Refusal::Box);
+    }
+    if about != request.id {
+        return Err(Refusal::Request);
+    }
+    if !roster
+        .device(&accepted.device)
+        .is_some_and(|d| d.may_decide(request.tier))
+    {
+        return Err(Refusal::Tier);
+    }
+    if digest != held.digest() {
+        return Err(Refusal::Digest);
+    }
+    if command.command == CommandKind::DecisionHold && held.decision != Verb::Deny {
+        return Err(Refusal::Hold);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::soft::{P256Key, ed25519_from_seed};
     use crate::sync::Audit;
     use crate::{
-        Access, Body, BoxKind, Capability, CommandKind, Constraints, Device, Explanation, Hub,
-        Kind, Platform, Presence, Prompt, Requester, Role, Scope, Severity, Signer, Subject, Tier,
-        Verdict, device_id,
+        Access, Body, BoxKind, Capability, Constraints, Device, Explanation, Hub, Kind, Platform,
+        Presence, Prompt, Requester, Role, Scope, Severity, Signer, Subject, Tier, Verdict,
+        device_id,
     };
 
     const T: i64 = 1_797_175_000_000;
@@ -388,6 +426,7 @@ mod tests {
             expires_at: T + HOUR,
             nonce: "0".repeat(32),
             roster_version: 7,
+            hold_ms: Some(6000),
         }
     }
 
@@ -673,7 +712,10 @@ mod tests {
             id: "cm_1".into(),
             command: CommandKind::GrantEnd,
             box_name: "devbox".into(),
-            grant: "g_1".into(),
+            grant: Some("g_1".into()),
+            request: None,
+            decision: None,
+            hold_ms: None,
             device: id(1),
             issued_at: T,
             expires_at: T + HOUR,
@@ -706,6 +748,149 @@ mod tests {
             bad.expires_at = T + lifetime;
             assert_eq!(Signed::seal(&bad, &soft(1)), Err(Refusal::Time));
         }
+    }
+
+    /// Checks a command of the device `n` about `held`, after `change`.
+    fn about(
+        w: &World,
+        held: &Verified<Decision>,
+        kind: CommandKind,
+        n: u8,
+        key: &dyn Signer,
+        change: impl Fn(&mut Command),
+    ) -> Result<(), Refusal> {
+        let mut body = Command {
+            v: 1,
+            id: "cm_1".into(),
+            command: kind,
+            box_name: "devbox".into(),
+            grant: None,
+            request: Some(w.request.id.clone()),
+            decision: Some(held.digest()),
+            hold_ms: (kind == CommandKind::DecisionHold).then_some(120_000),
+            device: id(n),
+            issued_at: T,
+            expires_at: T + HOUR,
+        };
+        change(&mut body);
+        let context = CommandContext {
+            box_name: "devbox",
+            roster: &w.roster,
+            now: T,
+        };
+        let accepted = check_command(Signed::seal(&body, key)?.signed(), &context, |_| false)?;
+        check_decision_command(&accepted, &w.roster, &w.request, held)
+    }
+
+    fn held(w: &World, verb: Verb) -> Verified<Decision> {
+        Signed::seal(&w.decision(&id(1), verb), &soft(2)).unwrap()
+    }
+
+    #[test]
+    fn an_undo_needs_no_presence_and_may_come_from_another_device() {
+        let undo = CommandKind::DecisionUndo;
+        let mut roster = roster_body();
+        roster
+            .devices
+            .push(device(7, Presence::Biometry, &[Tier::Word, Tier::Strong]));
+        let w = World {
+            roster: Signed::seal(&roster, &owner()).unwrap(),
+            ..World::new(Tier::Strong)
+        };
+        for verb in [Verb::Approve, Verb::Deny] {
+            let held = held(&w, verb);
+            for (n, key) in [(1, soft(1)), (1, soft(2)), (7, soft(7))] {
+                assert_eq!(about(&w, &held, undo, n, &key, |_| {}), Ok(()));
+            }
+        }
+    }
+
+    #[test]
+    fn an_undo_needs_the_tier_of_the_request() {
+        let undo = CommandKind::DecisionUndo;
+        let w = World::new(Tier::Strong);
+        let strong = held(&w, Verb::Approve);
+        // A word device, and one without presence although the roster lists `strong` for it.
+        for n in [3, 5] {
+            let refused = about(&w, &strong, undo, n, &soft(n), |_| {});
+            assert_eq!(refused, Err(Refusal::Tier));
+        }
+        let w = World::new(Tier::Word);
+        let word = held(&w, Verb::Deny);
+        assert_eq!(about(&w, &word, undo, 3, &soft(3), |_| {}), Ok(()));
+    }
+
+    #[test]
+    fn an_undo_from_a_strangers_key_is_refused() {
+        let w = World::new(Tier::Word);
+        let held = held(&w, Verb::Approve);
+        for foreign in [&soft(9) as &dyn Signer, &soft(3), &owner(), &box_key()] {
+            let refused = about(&w, &held, CommandKind::DecisionUndo, 1, foreign, |_| {});
+            assert_eq!(refused, Err(Refusal::Device));
+        }
+    }
+
+    #[test]
+    fn an_undo_names_the_request_and_the_decision() {
+        let undo = CommandKind::DecisionUndo;
+        let w = World::new(Tier::Word);
+        let approval = held(&w, Verb::Approve);
+        let denial = held(&w, Verb::Deny);
+        let refused = about(&w, &approval, undo, 1, &soft(1), |c| {
+            c.decision = Some(denial.digest());
+        });
+        assert_eq!(refused, Err(Refusal::Digest));
+        let refused = about(&w, &approval, undo, 1, &soft(1), |c| {
+            c.request = Some("ar_2".into());
+        });
+        assert_eq!(refused, Err(Refusal::Request));
+        let refused = about(&w, &approval, undo, 1, &soft(1), |c| {
+            *c = Command {
+                command: CommandKind::GrantEnd,
+                grant: Some("g_1".into()),
+                request: None,
+                decision: None,
+                ..c.clone()
+            };
+        });
+        assert_eq!(refused.unwrap_err().code(), "malformed");
+    }
+
+    #[test]
+    fn only_a_denial_is_held_longer() {
+        let w = World::new(Tier::Word);
+        let hold = |verb| {
+            let held = held(&w, verb);
+            about(&w, &held, CommandKind::DecisionHold, 1, &soft(1), |_| {})
+        };
+        assert_eq!(hold(Verb::Deny), Ok(()));
+        assert_eq!(hold(Verb::Approve), Err(Refusal::Hold));
+    }
+
+    #[test]
+    fn only_a_later_denial_of_the_same_device_follows_a_denial() {
+        let w = World::new(Tier::Word);
+        let first = w.decision(&id(1), Verb::Deny);
+        let later = |change: &dyn Fn(&mut Decision)| {
+            let mut d = first.clone();
+            d.decided_at += 1;
+            d.note = Some("use the reader profile".into());
+            change(&mut d);
+            d.follows(&first)
+        };
+        assert!(later(&|_| {}));
+        assert!(!later(&|d| d.decided_at -= 1));
+        assert!(!later(&|d| d.decision = Verb::Approve));
+        assert!(!later(&|d| d.device = id(3)));
+        // Not over an approval, and the owner key's are never held.
+        let approval = w.decision(&id(1), Verb::Approve);
+        let mut denial = first.clone();
+        denial.decided_at += 1;
+        assert!(!denial.follows(&approval));
+        let mut owners = w.decision(OWNER_DEVICE, Verb::Deny);
+        let held = owners.clone();
+        owners.decided_at += 1;
+        assert!(!owners.follows(&held));
     }
 
     #[test]

@@ -241,7 +241,10 @@ impl World {
             id: id.clone(),
             command: CommandKind::GrantEnd,
             box_name: name.to_owned(),
-            grant: grant.to_owned(),
+            grant: Some(grant.to_owned()),
+            request: None,
+            decision: None,
+            hold_ms: None,
             device: self.phone.id(),
             issued_at: self.now(),
             expires_at: self.now() + 60_000,
@@ -332,6 +335,8 @@ pub fn resolution(id: &str, state: ResolutionState, by: DecidedBy, at: i64) -> R
         note: None,
         refusal: None,
         signed: None,
+        held: None,
+        undone: None,
     }
 }
 
@@ -350,6 +355,8 @@ pub fn refusal(id: &str, at: i64, device: &str) -> Resolution {
             device: Some(device.to_owned()),
         }),
         signed: None,
+        held: None,
+        undone: None,
     }
 }
 
@@ -366,6 +373,7 @@ pub fn wait(id: &str, seconds: u32) -> Wait {
     Wait {
         request: id.to_owned(),
         seconds,
+        holding: None,
     }
 }
 

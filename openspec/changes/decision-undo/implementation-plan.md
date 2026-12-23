@@ -86,6 +86,15 @@ On a resolution with `undone` whose digest is the stored decision's: state `pend
 - **Options considered**: keep the unsigned stage for older boxes (design D7, rejected).
 - **Rationale**: spec `approver-undo`; one way an answer leaves the app.
 
+### D13: What the build added to the plan
+
+Found while building; each closes a way in which an answer could count that should not, or get lost.
+
+- **A decision that was taken back is remembered for good**, not only until the hub acknowledged it. The hub hands a decision out until it heard the result, and on a box with `cy-priv` a job carries the hub's answers and can keep an old one. Without the memory such a box would hold the decision anew, find its take-back handled already, and grant it. The digests stay in `approval_commands` (new column `decision`).
+- **A second denial must be the later one** (`decided_at`), so that the first, handed over again, neither drops the note nor starts the hold anew without end (`Decision::follows`).
+- **A second denial is judged by the deadline at the time of the first**, as a held answer is. Else a note written over `expires_at` would be lost.
+- **`decision.undo` lives 24 hours** and not ten minutes: a box that was away for an hour would else refuse the take-back and apply the answer that lies beside it.
+
 ## File / Module Layout
 
 - `crates/cylinder-approval/src/command.rs`, `check.rs`, `request.rs`, `sync.rs` (modified); `tests/generate.rs`, `tests/vectors.rs` (modified); `vectors/v1/request-grant-hold.json`, `command-decision-undo.json`, `command-decision-hold.json` (new), `negative.json` (modified).
@@ -143,12 +152,14 @@ Unit and vector tests in `crates/cylinder-approval`; box tests with the fake clo
 | | An approval taken back; A denial taken back | `tests/approvals.rs`: `an_approval_taken_back_waits_again`, `a_denial_taken_back_waits_again` |
 | | Signed without presence; Another device takes it back; A device that may not decide this tier; A key that is no device's | `crates/cylinder-approval/src/check.rs` unit tests `an_undo_*`; `tests/approvals.rs`: `any_device_that_may_decide_takes_back`, `a_word_device_cannot_take_back_strong`, `a_strangers_undo_is_refused_once` |
 | | Too late; It names another decision; The same command twice | `tests/approvals.rs`: `an_undo_after_the_end_is_expired`, `an_undo_names_its_decision`, `an_undo_applies_once` |
+| | The decision is handed over again; A box that was away | `tests/approvals.rs`: `a_decision_taken_back_never_counts_again`, `an_undo_an_hour_later_still_counts` |
 | | Taken back after the request ran out | `tests/approvals.rs`: `taken_back_after_the_deadline_expires` |
 | | Approved two seconds before the end; An answer after the end | `tests/approvals.rs`: `a_held_request_does_not_run_out`, and the existing `an_expired_request_is_not_decided` |
 | | Only this run | `tests/approvals.rs`: `once_counts_from_the_end_of_the_hold` |
 | | A partial approval taken back; A partial approval that stands | `tests/approvals.rs`: `a_partial_approval_taken_back_narrows_nothing`, `a_held_partial_approval_narrows_at_the_end` |
 | | Ended in the six seconds; Ended afterwards | `tests/approvals.rs`: `ending_a_held_request_drops_the_answer`, and the existing `a_device_ends_a_grant_and_its_children` with `w.settle()` |
 | | Say why; The app goes away while the note is written; The note comes too late | `tests/approvals.rs`: `a_note_follows_a_held_denial`, `a_denial_held_longer_counts_without_a_note`, `a_note_after_the_end_is_refused` |
+| | The first denial is handed over again; The note is written over the request's deadline | `tests/approvals.rs`: `an_older_denial_does_not_replace_a_newer_one`, `a_note_may_come_after_the_deadline` |
 | | An approval cannot be held longer; An approval over a held denial | `tests/approvals.rs`: `an_approval_is_not_held_longer`, `no_approval_over_a_held_denial` |
 | | Longer than two minutes | `crates/cylinder-approval/tests/vectors.rs`: `negative_cases` |
 | | The app sees a held answer; Taken back through the hub; The box has not fetched the answer yet | `crates/cylinder-hub/tests/decide.rs`: `a_held_decision_is_submitted_with_time_left`, `an_undo_goes_through_the_hub`, `an_undo_waits_with_its_decision` |

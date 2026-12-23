@@ -435,6 +435,7 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<(&str, u32)>) -> CyResult
     let wait = wait.map(|(request, seconds)| Wait {
         request: request.to_owned(),
         seconds: seconds.min(MAX_WAIT_SECONDS),
+        holding: None,
     });
     let wait_s = wait.as_ref().map_or(0, |w| w.seconds);
     let body = SyncBody {

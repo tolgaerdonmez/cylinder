@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::keys::is_hex;
-use crate::{Body, Domain, JsonText, Refusal, Signed};
+use crate::{Body, Domain, JsonText, Refusal, Signed, Verb};
 
 /// The longest wait a sync may ask for.
 pub const MAX_WAIT_SECONDS: u32 = 25;
@@ -85,6 +85,41 @@ pub struct Resolution {
     /// The signed decision, when the owner key made it. The hub has a device's decision already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed: Option<Signed>,
+    /// The decision the box holds, with the state [`ResolutionState::Pending`] (since 1.14). An
+    /// older hub reads past a pending resolution without a refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
+    /// The decision a device took back, with the state [`ResolutionState::Pending`] (since 1.14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone: Option<Undone>,
+}
+
+/// A device's decision that a box holds. The times are the box's clock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    /// Its digest.
+    pub decision: String,
+    /// Yes or no.
+    pub verb: Verb,
+    /// The device that decided.
+    pub device: String,
+    /// When the box took it.
+    pub at: i64,
+    /// When it counts.
+    pub until: i64,
+    /// The owner's note.
+    pub note: Option<String>,
+}
+
+/// A decision that was taken back while a box held it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undone {
+    /// Its digest.
+    pub decision: String,
+    /// The device that took it back.
+    pub device: String,
+    /// When, by the box's clock.
+    pub at: i64,
 }
 
 /// One audit record, as the box stores it.
@@ -151,14 +186,19 @@ pub struct Wait {
     pub request: String,
     /// At most [`MAX_WAIT_SECONDS`].
     pub seconds: u32,
+    /// The digest of the decision the box holds for it (since 1.14): the wait then ends with
+    /// another decision or a command about the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holding: Option<String>,
 }
 
 /// How much of what waits for the box the answer may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SyncScope {
-    /// Only decisions for requests this body names in `requests`, `resolutions` or `wait`, and no
-    /// commands: a job carries the answer, and it must not see what others asked for.
+    /// Only decisions, and commands about decisions, for requests this body names in `requests`,
+    /// `resolutions` or `wait`, and no other command: a job carries the answer, and it must not see
+    /// what others asked for.
     Requests,
 }
 
@@ -254,7 +294,7 @@ pub struct RefusedRequest {
 }
 
 /// The hub's answer. It is not signed: the box checks each signed object in it, the roster
-/// first, then decisions, then commands.
+/// first, then decisions, then commands about decisions, then the others.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncAnswer {
     /// What need not be sent again.
@@ -306,6 +346,7 @@ mod tests {
             wait: Some(Wait {
                 request: "ar_1".into(),
                 seconds: MAX_WAIT_SECONDS,
+                holding: None,
             }),
             scope: None,
         };
@@ -318,6 +359,7 @@ mod tests {
         longer.wait = Some(Wait {
             request: "ar_1".into(),
             seconds: MAX_WAIT_SECONDS + 1,
+            holding: None,
         });
         assert_eq!(Signed::seal(&longer, &key).unwrap_err().code(), "malformed");
     }
@@ -358,6 +400,62 @@ mod tests {
         let text = r#"{"acked":{"audit_seq":0,"requests":[],"resolutions":[],"commands":[]},"roster":null,"decisions":[],"commands":[],"time":1}"#;
         let read: SyncAnswer = serde_json::from_str(text).unwrap();
         assert_eq!(read.refused, []);
+    }
+
+    /// What a hub from before 1.14 reads of a resolution.
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Before {
+        request: String,
+        state: ResolutionState,
+        refusal: Option<RefusalReport>,
+    }
+
+    #[test]
+    fn a_held_report_reads_as_pending_without_the_new_fields() {
+        let mut report = Resolution {
+            request: "ar_1".into(),
+            state: ResolutionState::Pending,
+            decided_by: None,
+            device: None,
+            at: 1,
+            note: None,
+            refusal: None,
+            signed: None,
+            held: Some(Held {
+                decision: "sha256:0".into(),
+                verb: Verb::Approve,
+                device: "dv_1".into(),
+                at: 1,
+                until: 6001,
+                note: None,
+            }),
+            undone: None,
+        };
+        let check = |report: &Resolution| {
+            let text = serde_json::to_string(report).unwrap();
+            assert_eq!(&serde_json::from_str::<Resolution>(&text).unwrap(), report);
+            // Pending and no refusal: an older hub changes nothing.
+            let before: Before = serde_json::from_str(&text).unwrap();
+            assert_eq!(before.state, ResolutionState::Pending);
+            assert_eq!(before.refusal, None);
+            text
+        };
+        assert!(check(&report).contains(r#""held":{"decision":"sha256:0","verb":"approve""#));
+        report.held = None;
+        report.undone = Some(Undone {
+            decision: "sha256:0".into(),
+            device: "dv_1".into(),
+            at: 2,
+        });
+        assert!(check(&report).contains(r#""undone":{"#));
+        report.undone = None;
+        let text = check(&report);
+        assert!(!text.contains("held") && !text.contains("undone"));
+
+        let wait = |text: &str| serde_json::from_str::<Wait>(text).unwrap().holding;
+        assert_eq!(wait(r#"{"request":"ar_1","seconds":1}"#), None);
+        let holding = wait(r#"{"request":"ar_1","seconds":1,"holding":"sha256:0"}"#);
+        assert_eq!(holding.as_deref(), Some("sha256:0"));
     }
 
     #[test]

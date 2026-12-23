@@ -353,7 +353,14 @@ pub struct Request {
     pub nonce: String,
     /// The roster version the box held.
     pub roster_version: u64,
+    /// How long the box holds a device's decision before it counts, in [`HOLD_MS`]. Absent from a
+    /// box that applies it at once, and from boxes before contract 1.14.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_ms: Option<i64>,
 }
+
+/// The shortest and the longest time a box holds a decision.
+pub const HOLD_MS: std::ops::RangeInclusive<i64> = 1000..=30_000;
 
 impl Request {
     /// What it asks for: the exact strings a decision may name.
@@ -407,6 +414,8 @@ impl Body for Request {
             Err(Refusal::malformed("`nonce` is not 32 hex characters"))
         } else if self.created_at < 0 || self.expires_at <= self.created_at {
             Err(Refusal::malformed("`expires_at` is not after `created_at`"))
+        } else if self.hold_ms.is_some_and(|ms| !HOLD_MS.contains(&ms)) {
+            Err(Refusal::malformed("`hold_ms` is not 1000 to 30000"))
         } else if self
             .subject
             .partial

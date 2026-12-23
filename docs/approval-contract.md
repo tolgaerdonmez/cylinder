@@ -39,12 +39,13 @@ agents -> cy  (box "devbox")  --+   (tailnet)          (on the Mac)             
 11. **Offer a scope only when the signed request has `subject.scopes`**, and only the values listed there. Preselect `once`. Send the pick as `constraints.scope`. Without `subject.scopes`, send no scope: the box would refuse the decision.
 12. `subject.command` comes from the agent. Show it as the agent's text (rule 6), in a monospaced face, whole. Where the box is enforced, say next to it that cylinder limits the grant to one run and does not check which command runs.
 13. **Offer a choice of capabilities only when the signed request has `subject.partial`** and `GET /v1/info` says `features.partial`. Start with all of them on; on a dangerous request an app may start with only those whose verdict is `auto`. Send `constraints.capabilities` only when the owner switched something off, as the exact strings of `prompt.capabilities[].capability`. Show the ones in `subject.partial.required` as always included with the other capabilities of their resource, not as switches. With nothing left on, offer deny, not approve.
+14. **Offer Undo only when the signed request has `hold_ms` and `GET /v1/info` says `features.undo`.** Send every answer, yes or no, the moment it is given; keep none back. Draw the time to undo from `hold_ms`, counted from the tap, never longer than `resolution.held.left_ms` allows. Say that an answer was taken back only after the command's state is `applied`. Without `hold_ms` or without `features.undo`, offer neither Undo nor a note after the denial.
 
 ## 3. Keys and encodings
 
 | Key | Type | Lives | Used for |
 |---|---|---|---|
-| Device **auth key** | P-256 signing, Secure Enclave, usable without a prompt after first unlock | each device | every API call, `deny`, commands |
+| Device **auth key** | P-256 signing, Secure Enclave, usable without a prompt after first unlock | each device | every API call, `deny`, commands (also `decision.undo` and `decision.hold`) |
 | Device **decide key** | P-256 signing, Secure Enclave, user presence (`biometryCurrentSet` preferred): every signature on a Mac, on an iPhone at the latest five minutes after the last Face ID | each device | `approve` |
 | Device **kem key** | P-256 key agreement, Secure Enclave, no prompt | each device | **unused in milestone 1.** Registered at pairing so a later hosted relay can seal messages to the device without pairing again. Send it. |
 | Box key | ed25519 | each box | signs requests and the box's calls to the hub |
@@ -127,7 +128,8 @@ A box and the hub cannot see any of this: the signature is the same.
   "created_at": 1797175000000,
   "expires_at": 1797178600000,
   "nonce": "5f1c0a9e2b7d4c61a8f03e5d7b9c1a2f",
-  "roster_version": 7
+  "roster_version": 7,
+  "hold_ms": 6000
 }
 ```
 
@@ -142,6 +144,7 @@ A box and the hub cannot see any of this: the signature is the same.
   - `risk[].level`: `info`, `warn` or `danger`. `labels` are the owner's own words (free text): show them, do not interpret them.
   - `capabilities[].text`: the capability in plain words, written by cylinder ("Change code in acme/lib"). For a capability cylinder has no words for, it is the capability string itself. Show `text` first and the exact `capability` with it or one tap away. For a capability of an installed plugin the words are the plugin's, and cylinder puts `Plugin <name>: ` before them.
   - `capabilities[].plugin` (since 1.13): `{ "name": "tailscale", "version": "1.0.0" }`, the installed plugin that stands behind this capability and wrote its words. Left out for cylinder's own. `text` then starts with `Plugin <name>: `; a request where it does not is `malformed`. The words come from the version the owner installed, never from a running plugin. Show them as the plugin's and not as cylinder's, with the exact `capability` and cylinder's risk line about the plugin on the same screen. `access`, `severity`, `verdict` and every line of `risk` are cylinder's.
+- `hold_ms` (since 1.14): how long this box holds a device's decision before it counts (4.2, "A held decision"). Present when the box holds decisions; absent from a box older than 1.14 and from a box where holding is switched off. Such a box applies a decision at once. A value from 1000 to 30000.
 - `title`, `risk`, `severity` and, without `plugin`, `text` are written by cylinder. `requester.job`, `requester.harness` and `prompt.explanation` come from the agent.
 - **`prompt.explanation` is always present.** `what` (at most 160 characters) says what the agent wants to do; `why` (at most 400) says why it needs this access. Each is one line of plain text: line breaks and control characters become spaces. A grant that needs the owner is refused without both (`grant.explanation_missing`), so a request never reaches a device unexplained.
 - **Always on the decision screen:** box and requester; tier; the explanation, marked as the agent's; each capability with text, verdict, access and labels; risk lines; lifetime and mode; time left. The order is the app's choice within rule 6. One tap further: raw JSON, digest, box key fingerprint. A terminal prompt keeps the explanation last.
@@ -211,6 +214,18 @@ In `user` mode (`subject.mode`) a token is not revoked when a grant ends and rea
 
 A box accepts a decision only if all hold (for a device decision): the signature verifies under a key of a device on the box's current roster; for `approve` that key is the device's decide key; the device's `tiers` include the request's `tier`; `request_digest` equals the digest the box stored; `box` is the box's own name; the request is still pending and before `expires_at`; `decided_at` is between `created_at` and `expires_at`, with 10 minutes of skew allowed. A request is decided once.
 
+**A held decision (since 1.14).** A box whose request has `hold_ms` does not apply a device's decision when it takes it. It holds it:
+
+- From that moment the request is answered: every other decision for it is refused with `decided`, whoever signs it, and an orchestrator cannot decide it either.
+- Nothing is granted or denied yet. The requester sees the request as waiting.
+- The hold ends `hold_ms` after the box took the decision, on the box's clock. Then the box checks the decision once more against its roster and applies it. No device, app or hub is needed for that.
+- Until the hold ends, `decision.undo` (4.3) takes the decision back, and the request waits again as before. **A decision that was taken back never counts again**, however often it is handed over: the box remembers its digest. A new answer is a new decision with a new `decided_at`.
+- A decision the box took before `expires_at` is applied at the end of its hold, also when `expires_at` lies in between.
+- `constraints` and `note` are applied with the decision at the end. Lifetimes count from there.
+- **One decision may follow a held one:** a `deny` by the same device, with a later `decided_at`, for a request whose held decision is that device's `deny`. It takes the place of the first and is held for `hold_ms` from then, also when `expires_at` lies in between. This is how a note follows a denial. When it comes too late it is refused, and the first denial stands.
+
+A decision signed by the owner key is not held, and neither is one made at the box by an orchestrator or with the owner's factor. They count at once.
+
 ### 4.3 Command (made by a device)
 
 ```json
@@ -221,8 +236,36 @@ A box accepts a decision only if all hold (for a device decision): the signature
 }
 ```
 
-- Version 1 has one command: `grant.end`. It ends the grant and every grant made from it. It only takes access away, so the auth key may sign it.
-- `expires_at` is at most 24 hours after `issued_at`. A box applies a command once (by `id`).
+Version 1 has three commands.
+
+- `grant.end` ends the grant and every grant made from it. It only takes access away, so the auth key may sign it.
+- `decision.undo` (since 1.14) takes a held decision back:
+
+  ```json
+  {
+    "v": 1, "id": "cm_3m1x8d4b6n5h2k9q0v7c", "command": "decision.undo",
+    "box": "devbox", "request": "ar_5h2k9q0v7c3m1x8d4b6n",
+    "decision": "sha256:4c1d…64 hex", "device": "dv_3f9c21aa07be4d10",
+    "issued_at": 1797175402000, "expires_at": 1797261802000
+  }
+  ```
+
+  `decision = "sha256:" + lowercase hex(SHA-256(decision body bytes))`, over the decoded `body_b64` of the decision it takes back. It has no `grant`. A box applies it when the device's `tiers` include the request's tier, the box holds exactly that decision, and the hold has not ended. The request then waits again: same bytes, same `expires_at`, open to everyone who could decide it before. It gives no access and ends none, so the auth key may sign it, without a prompt.
+- `decision.hold` (since 1.14) keeps a held **denial** longer:
+
+  ```json
+  {
+    "v": 1, "id": "cm_0v7c3m1x8d4b6n5h2k9q", "command": "decision.hold",
+    "box": "devbox", "request": "ar_5h2k9q0v7c3m1x8d4b6n",
+    "decision": "sha256:4c1d…64 hex", "hold_ms": 120000,
+    "device": "dv_3f9c21aa07be4d10",
+    "issued_at": 1797175402000, "expires_at": 1797176002000
+  }
+  ```
+
+  `hold_ms`: from 1000 to 120000. The hold then ends `hold_ms` after the box took the denial, when that is later than its end now. A box refuses it for an approval. An app sends it while the owner writes a note, and sends the denial again with the note when he is done (4.2).
+- `grant.end` has `grant` and neither `request`, `decision` nor `hold_ms`; the other two have `request` and `decision` and no `grant`; only `decision.hold` has `hold_ms`. A box and a hub refuse a command with a field that does not belong to it.
+- `expires_at` is at most 24 hours after `issued_at`. A box applies a command once (by `id`). **Give a `decision.undo` the full 24 hours.** It can only hit the one decision it names, and only while that is held. A box that was away for an hour gets the answer and its take-back in one call, and a take-back that ran out by then would leave the answer standing.
 
 ### 4.4 Roster (made on the owner's Mac)
 
@@ -303,6 +346,7 @@ Every non-2xx response:
 | 403 | `vetoed` | reserved (a policy listener said no); not sent in milestone 1 |
 | 404 | `not_found` | no such request, grant, command or pairing |
 | 409 | `already_decided` | someone was first; the body also has `"request"` with its `resolution` |
+| 409 | `not_held` | no decision with this digest waits for or is held by the box: the request waits again, was answered anew, or is final. The body has `"request"`. |
 | 409 | `digest_mismatch` | the decision is for other bytes than the request the hub holds: reload |
 | 410 | `expired` | the request, command or pairing ran out of time |
 | 403 | `pairing_rejected` | the owner said no on the Mac |
@@ -337,13 +381,13 @@ List paging is the same everywhere: results are newest first by `seq` (a number 
 { "protocols": ["cylinder-hub/1"], "approval": ["cylinder-approval/1"],
   "hub_id": "hub_2c7e91d0", "owner_key_fingerprint": "9b1d44c07a2e51f3",
   "time_ms": 1797175400000,
-  "features": { "events": true, "push": false, "scope": true, "partial": true },
+  "features": { "events": true, "push": false, "scope": true, "partial": true, "undo": true },
   "limits": { "max_body_bytes": 65536, "max_wait_s": 300, "max_page": 200, "max_skew_ms": 600000 } }
 ```
 
 `owner_key_fingerprint` is `null` before the hub has its first roster.
 `features.push` is `true` only while the hub holds a push key that Apple takes.
-A hub without `features.scope` is older than 1.9 and refuses a decision with a scope as `invalid`. A hub without `features.partial` is older than 1.11 and refuses a decision with `constraints.capabilities` the same way.
+A hub without `features.scope` is older than 1.9 and refuses a decision with a scope as `invalid`. A hub without `features.partial` is older than 1.11 and refuses a decision with `constraints.capabilities` the same way. A hub without `features.undo` is older than 1.14 and refuses `decision.undo` and `decision.hold` as `unsupported_version`.
 
 #### Pairing
 
@@ -419,7 +463,7 @@ A hub without `features.scope` is older than 1.9 and refuses a decision with a s
   "next_before": null }
 ```
 
-- `state`: `pending`; `submitted` (a device decided, the box has not confirmed yet); `approved`; `denied`; `expired`; `withdrawn` (the requester gave up).
+- `state`: `pending`; `submitted` (a device decided, the box has not confirmed yet or holds the decision, see `resolution.held`); `approved`; `denied`; `expired`; `withdrawn` (the requester gave up).
 - `decidable`: whether **this** device's tiers cover the request. When `false`, say "this needs your Mac" instead of offering approve.
 - `signed` is present with `include=signed` (use it for the pending list: one call gives everything) and always in the detail call.
 - Default `state=pending`. It also lists `submitted` requests, which are still open; `pending` in `GET /v1/summary` counts only requests in state `pending`.
@@ -430,11 +474,14 @@ The row above with `signed`, plus:
 
 ```json
 { "resolution": { "decision": "approve", "decided_by": "device", "device": "dv_3f9c21aa07be4d10", "device_name": "phone",
-                  "at": 1797175400000, "note": "ok for today", "confirmed_by_box": true,
+                  "at": 1797175400000, "note": "ok for today", "confirmed_by_box": true, "held": null,
                   "signed": { "body_b64": "…", "sig": "…", "key": "p256:…" } },
   "last_refusal": null }
 ```
 
+- `held` (since 1.14): `{ "left_ms": 5200 }` while the box holds the decision, `null` otherwise and from a hub or box older than 1.14. `left_ms` is what was left of the hold when the hub wrote this answer, worked out from the box's own clock; `0` when the time is over and the box has not reported yet. `state` is `submitted` and `confirmed_by_box` stays `false` until the decision is final.
+- After `decision.undo` was applied the request is `pending` again with `resolution: null`. `last_refusal` is not touched.
+- The hub does not expire a request while its box holds a decision for it.
 - `decided_by`: `device`; `owner-key` (`cy approve` or `cy deny` on the Mac, Touch ID, signed with the owner key); `local-presence` and `local-passphrase` (the older local paths: a prompt or a passphrase checked by the box itself, no signature); `orchestrator` (an orchestrator decided a `word` request in its own name); `quote` (the orchestrator relayed the owner's word: only in records from before 1.9); `requester` (withdrawn); `system` (expired).
 - `resolution.signed` is the stored signed decision (for `decided_by` `device` and `owner-key`): enough to verify the entry on the device. For `owner-key` the box hands it in; the hub keeps it only if it opens under the pinned owner key and names this request and its digest, else `resolution.signed` is `null`.
 - With `decided_by: "orchestrator"`, `resolution.note` is the orchestrator's reason (one line, at most 200 characters). It is not the owner's note: label it as the orchestrator's. `device` and `signed` are `null`. An app that does not know the value treats it as an open value and shows it as it is.
@@ -449,6 +496,8 @@ Body: a signed decision `{ "body_b64", "sig", "key" }`. Response `200`: the requ
 |---|---|
 | accepted and applied | `200`, `state` `approved` or `denied` |
 | accepted, waiting for a remote box | `200`, `state` `submitted`; a `request` event follows |
+| accepted, the box holds it | `200`, `state` `submitted` with `resolution.held`; `approved` or `denied` follows as a `request` event when the hold ended |
+| a second denial of the same device over its held or waiting denial (4.2) | `200`, as the two rows above; the hold starts anew |
 | already decided | `409 already_decided`, with `request.resolution` (who, which way, when) |
 | expired | `410 expired` |
 | device not allowed for this tier | `403 tier_not_allowed` |
@@ -457,7 +506,7 @@ Body: a signed decision `{ "body_b64", "sig", "key" }`. Response `200`: the requ
 | clock skew | `401 clock_skew` |
 | vetoed by a listener | `403 vetoed` (reserved) |
 
-Posting the same signed decision again returns the same `200` (safe to retry). The hub waits up to 3 seconds for the box before it answers `submitted`.
+Posting the same signed decision again returns the same `200` (safe to retry); after it was taken back, the `200` has the request as it stands, and the decision is not taken again. The hub waits up to 3 seconds for the box to take the decision, not for the end of the hold, before it answers `submitted`. Any other decision for a `submitted` request gets `409 already_decided`.
 
 #### `GET /v1/activity?level=notable&box=&job=&profile=&from=&to=&before=&limit=`
 
@@ -477,6 +526,7 @@ Posting the same signed decision again returns the same `200` (safe to retry). T
 
 - `level`: `attention` (the owner was asked; a `strong` grant was approved; any denial by the owner; a refused decision; a grant ended from an app; a device, box or roster change; an action waiting for the owner at a terminal; a `word` grant approved by a device or the owner key), `notable` (a `word` grant approved by an orchestrator, or before 1.9 by a relayed quote; any denial by an orchestrator; a job got more without the owner being asked; policy or a plugin denied a request; a plugin refused a kubeconfig (`k8s.view.refused`, `k8s.role.refused`); a grant failed), `routine` (`auto` grants, token mints, pushes, expiry and normal ends).
 - The `title` of `grant.approved` names the scope of what a job asked for ("for one run", "until fix-123 ends"); `detail` does not repeat it. After a partial approval the title says "approved in part" and `detail` names what was refused. `detail` of an orchestrator's decision carries its reason.
+- `approval.held` (`routine`, since 1.14): a box took a device's decision into hold. `approval.undone` (`notable`, since 1.14): a device took its answer back; `title` names the request ("github-worker on acme/lib: answer taken back"), `detail` the device ("by phone"), `decided_by` is `device`.
 - `decided_by` on events: the values of 5.3 `resolution`, plus `policy` (granted or denied by policy alone, that is `auto` and `deny`) and `plugin` (refused by the guard of an installed plugin; `detail` names the plugin and carries its reason in quotes, which is the plugin's text and not cylinder's).
 - Default `level=notable`: `attention` and `notable` events one by one, `routine` only as one rollup per box per hour. `level=routine` lists every event (use `box`, `from`, `to` to open one rollup). `level=attention` lists only those.
 - `box`, `job`, `profile`, `decided_by` and `action` are the stable grouping keys.
@@ -531,6 +581,21 @@ Body: a signed command. Response `200`:
 ```
 
 `state`: `applied` (ended); `already_ended`; `queued` (a remote box has not fetched it yet: it applies at the box's next contact, within about a minute on a box with the sync timer); `refused` (`message` says why); `expired`. A `command` event follows a `queued` command. Posting the same command again returns its current state. As for a decision, the hub waits up to 3 seconds for the box before it answers `queued`.
+
+For `decision.undo` and `decision.hold` (since 1.14):
+
+| Result | How it arrives |
+|---|---|
+| the box did it | `200`, `state` `applied` |
+| the hold was over, or the command ran out | `200`, `state` `expired`: the decision is final |
+| the box refused it | `200`, `state` `refused`; `message` says why |
+| the box has not fetched it | `200`, `state` `queued`; a `command` event follows |
+| no such decision waits or is held | `409 not_held`, with `request` |
+| the request's box does not hold decisions | `400 invalid` |
+| this device may not decide the request's tier | `403 tier_not_allowed` |
+| no such request | `404 not_found` |
+
+`already_ended` is not used for these commands. The hub never changes a request because it took such a command: the request changes when its box reports.
 
 #### `GET /v1/events` (server-sent events)
 
@@ -610,18 +675,21 @@ A hub without a push key answers `501 push_unavailable`, and `features.push` is 
 - **Activity and grant lists are reports, not signed by boxes.** On a Mac where agents run as the owner's user, an agent could fake them. Decisions do not depend on them. The box-signed summary (reserved in `GET /v1/roster`) is the later fix.
 - **Only `kind: grant`.** Other owner actions (policy acceptance, Kubernetes roles, SSH key registration, plugin installs) appear in the activity feed as "waiting at a terminal" (`attention`), not as requests.
 - **No device removal from an app** (other than itself).
+- **No Undo from another device or from a terminal** in the apps and in `cy`. The protocol lets any device that may decide a request take its answer back.
 
 ## 7. Test vectors, software keys, reference server
 
-- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `request-grant-job.json` (a job's request with `command`, `scopes` and `once_ttl_ms`), `decision-approve.json`, `decision-approve-scope.json` (one decision per scope for that request), `request-grant-partial.json` (requests that can be approved in part), `decision-approve-partial.json` (partial approvals), `request-grant-plugin.json` (requests with capabilities of installed plugins), `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`, a scope that was not offered, an unknown scope, lists of capabilities that break 4.2, a plugin's words that are not marked). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
+- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `request-grant-job.json` (a job's request with `command`, `scopes` and `once_ttl_ms`), `decision-approve.json`, `decision-approve-scope.json` (one decision per scope for that request), `request-grant-partial.json` (requests that can be approved in part), `decision-approve-partial.json` (partial approvals), `request-grant-plugin.json` (requests with capabilities of installed plugins), `decision-deny.json`, `command-grant-end.json`, `request-grant-hold.json` (a request with `hold_ms`, an approval and a denial for it, and the denial again with a note), `command-decision-undo.json` and `command-decision-hold.json` (the commands for those decisions), `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`, a scope that was not offered, an unknown scope, lists of capabilities that break 4.2, a plugin's words that are not marked, commands with a field that is missing or belongs to another one, times to hold outside their limits). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
 - Software keys: every operation works with a plain P-256 key. `presence` is what the device declares; the hub cannot check it.
-- Reference server: `cy-hub serve --dev --dir <empty folder>` runs the real hub with no cylinder state. `cy-hub dev box …` plays a box (creates signed requests, reports grants and activity, applies decisions) and `cy-hub dev device …` plays a device with software keys. Use it instead of a fake once it exists; until then build the fake from this file.
+- Reference server: `cy-hub serve --dev --dir <empty folder>` runs the real hub with no cylinder state. `cy-hub dev box …` plays a box (creates signed requests, reports grants and activity, applies decisions) and `cy-hub dev device …` plays a device with software keys. Use it instead of a fake once it exists; until then build the fake from this file. `cy-hub dev box` holds decisions (`--hold-ms`, default 6000, `0` for a box that does not); `cy-hub dev device undo <request>` and `cy-hub dev device hold <request> --ms <n>` send the commands.
 
 ## 8. What a decision is worth, per box
 
 - On a box with `"enforced": true` (NixOS with `cy-priv`), agents cannot write cylinder's state, forge a request or apply a decision. A decision there is real.
 - On a box with `"enforced": false` (a Mac today), agents run as the same user as cylinder. They can approve their own requests without any app, and they can write a request for that box with any text in it. An approval from the app is then a convenience and a record, not a guard. Show such boxes as advisory. A decision made for such a box counts only on that box (it names the box and the digest).
 - The app cannot be made to approve something on an enforced box that it did not show: the box signed the bytes, the app showed those bytes, the decision names their digest, and the box compares.
+
+**What an undo is worth.** On an enforced box the time to undo is the box's own: no app, hub or agent can shorten it, and a take-back that the box applied is real. A take-back is carried, not guaranteed: if it does not reach the box in time, the decision counts, and the command's state says `expired`. On a box where a waiting job carries the hub's answers itself, that job can leave a take-back out. On a box that is not enforced the hold is a convenience, like the approval.
 
 ## 9. Answers to `app-needs.md`
 
@@ -679,8 +747,12 @@ Every box, the Mac's own included, calls `POST /v1/box/sync` with a body signed 
 
 - The sync answer has `refused`: `[ { "request": "ar_…", "code": "rate_limited", "message": "…", "retry_after_ms": 60000 } ]`, the requests the hub did not take. `request` is `null` when the id cannot be read. With `retry_after_ms: null` the same request would be refused again, so the box does not send it again.
 - `refused` also names grant snapshots the hub did not take: `{ "request": null, "grant": "g_…", "code": "invalid", "message": "…", "retry_after_ms": null }`. A snapshot must have every field of `GET /v1/grants` that the box knows and that may not be `null`, with its type; `children` may be left out. What the hub had stored for that grant stays.
-- A sync body may have `"scope": "requests"`, for a body that a job carries. The answer then holds the roster, only decisions for requests this body names (`requests`, `resolutions`, `wait`), and no commands. Without `scope` the answer holds everything that waits for the box. Any other value is refused.
-- Decisions and commands are handed out in every sync until the box reports what became of them. A box that gets one it has handled already reports its result again.
+- A sync body may have `"scope": "requests"`, for a body that a job carries. The answer then holds the roster, only decisions for requests this body names (`requests`, `resolutions`, `wait`), the `decision.undo` and `decision.hold` commands for those requests (since 1.14), and no other command. Such a body carries their results in `commands`. Without `scope` the answer holds everything that waits for the box. Any other value is refused.
+- Decisions and commands are handed out in every sync until the box reports what became of them. A box that gets one it has handled already reports its result again. A decision that it holds already stays held as it is; one that was taken back is not taken again.
+- A sync body's `wait` may carry `holding`, the digest of the decision the box holds for that request (since 1.14). The hub then answers the call as soon as another decision or a command for the request waits, or the request is closed.
+- A resolution may carry `held` (since 1.14): `{ "decision": "sha256:…", "verb": "approve", "device": "dv_…", "at": 1797175400000, "until": 1797175406000, "note": null }`, with `state: "pending"`. The times are the box's clock, like `time` of the same body. After a take-back it carries `undone`: `{ "decision": "sha256:…", "device": "dv_…", "at": 1797175403000 }`, where `device` took it back. Both fields are left out when they do not apply. A hub older than 1.14 ignores a `pending` resolution without a refusal, so it ignores these.
+- A box takes an answer in the order roster, decisions, commands about decisions, other commands. So a decision and its take-back in one answer leave the request waiting.
+- A box older than 1.14 refuses the two new commands as `unsupported_version` and reports them `refused`.
 - A resolution carries `signed`, the signed decision, when `decided_by` is `owner-key`; otherwise the field is left out.
 - A hub from before 1.9 refuses a sync that carries `decided_by: "orchestrator"`. Update the hub before the boxes, or together with them.
 - For a grant that a plugin refused, a box says `decided_by: "policy"` with `plugin` beside it, because a hub from before 1.12 knows no `plugin` value and would not take the snapshot. A hub from 1.12 on shows `decided_by: "plugin"`.
@@ -762,6 +834,13 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - Such capabilities can be in `subject.partial` like any other. `required` may name some of them: a plugin can say that an access comes along with the others of its resource.
   - Event `grant.access.issued` (`routine`): a plugin handed out access; `detail` names the plugin and the capability.
   - Vector `request-grant-plugin.json` and negative cases (section 7).
+- 2026-12-23, 1.14: an answer counts when the box has it, and can be taken back for six seconds there. Additions only.
+  - Request: `hold_ms` (4.1). A held decision, and the second denial of the same device (4.2).
+  - Commands `decision.undo` and `decision.hold` (4.3). Rule 14 (section 2).
+  - `features.undo`, `resolution.held`, error `not_held`, the command results for the new commands, `approval.held` and `approval.undone` in the activity (5.2, 5.3).
+  - Sync: `wait.holding`, `held` and `undone` in a resolution, commands about decisions in a scoped answer (appendix).
+  - Vectors `request-grant-hold.json`, `command-decision-undo.json`, `command-decision-hold.json`, and negative cases (section 7).
+  - Update order: none. Every mix of older and newer boxes, hubs and apps works; Undo is offered only when box and hub are both 1.14.
 - 2026-12-23, 1.15: the hub pushes. No new field, path or code; the text of 5.3 "Push target" says what is true now.
   - `features.push` is `true` while the hub holds a key that Apple takes. `501 push_unavailable` also names a missing key for the environment and a registration that Apple refused (5.2, 5.3).
   - The unit of `apns-expiration`; the background push also for expired and withdrawn requests, and not kept for a phone that is away (5.3).
