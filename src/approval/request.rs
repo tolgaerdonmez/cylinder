@@ -123,7 +123,8 @@ pub fn check_capabilities<'a>(capabilities: impl IntoIterator<Item = &'a String>
 
 /// Builds and signs the request of a pending grant. What a job asks for offers both scopes, and
 /// `once_ttl_ms` is how long it lives at most with `once`: every way to use such a grant goes
-/// through [`grant::scope`], on this machine and through `cy-priv`.
+/// through [`grant::scope`], on this machine and through `cy-priv`. `hold_ms` is how long this box
+/// holds a device's decision, 0 for not at all.
 ///
 /// # Errors
 ///
@@ -135,6 +136,7 @@ pub fn build(
     stored: &StoredPrompt,
     seen: Option<grant::Observed>,
     once_ttl_ms: i64,
+    hold_ms: i64,
 ) -> CyResult<Verified<Request>> {
     let tier = match grant.verdict {
         Verdict::Word => Tier::Word,
@@ -188,7 +190,7 @@ pub fn build(
         expires_at,
         nonce: fsutil::random_hex(16),
         roster_version: me.roster.version,
-        hold_ms: None,
+        hold_ms: (hold_ms > 0).then_some(hold_ms),
     };
     Signed::seal(&request, &me.key).map_err(refusal_error)
 }

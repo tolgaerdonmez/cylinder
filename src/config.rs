@@ -14,6 +14,7 @@
 //! pending_ttl = "1h"
 //! approved_ttl = "1h"
 //! once_ttl = "1h"
+//! hold = "6s"                         # how long a device's answer can be taken back; "0" is off
 //!
 //! [profiles.worker]
 //! capabilities = ["github:{repo}#contents=write", "github:{repo}#pull-requests=write"]
@@ -47,6 +48,8 @@ use crate::privileged::PrivConfig;
 pub const CONFIG_FILE: &str = "cylinder.toml";
 /// The owner policy file name.
 pub const POLICY_FILE: &str = "policy.toml";
+/// The default of `[grants] hold`: six seconds.
+const HOLD: i64 = 6000;
 
 /// Who commits made under a grant show as.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -84,6 +87,9 @@ pub struct GrantsConfig {
     pub approved_ttl: Option<String>,
     /// The longest life of a grant for one run (default `1h`).
     pub once_ttl: Option<String>,
+    /// How long an approver device's answer is held before it counts, so that it can be taken back
+    /// (default `6s`, at most `30s`, `0` for not at all).
+    pub hold: Option<String>,
 }
 
 /// A grant profile: capability templates (`{repo}` expands to each requested repository).
@@ -209,7 +215,7 @@ impl Config {
             top.sources,
             top.indexes,
         );
-        Ok(Self {
+        let config = Self {
             dir: dir.to_path_buf(),
             set,
             box_name: top.box_name,
@@ -221,7 +227,10 @@ impl Config {
             privileged: top.privileged,
             policy: owner.rules.clone(),
             owner,
-        })
+        };
+        // How long an answer can be taken back is never guessed, whichever command runs.
+        config.hold()?;
+        Ok(config)
     }
 
     /// Whether `[plugins.<name>] enabled` is not `false`.
@@ -314,6 +323,27 @@ impl Config {
         Self::duration(self.grants.once_ttl.as_ref(), HOUR, "grants.once_ttl")
     }
 
+    /// `[grants] hold` in milliseconds; 0 when answers count at once.
+    ///
+    /// # Errors
+    ///
+    /// An unparsable duration, or one that is not 0 or 1 to 30 seconds.
+    pub fn hold(&self) -> Result<i64, CyError> {
+        let value = self.grants.hold.as_deref().map(str::trim);
+        if value.is_some_and(|v| matches!(v, "0" | "0s" | "0m" | "0h" | "0d")) {
+            return Ok(0);
+        }
+        let hold = Self::duration(self.grants.hold.as_ref(), HOLD, "grants.hold")?;
+        if cylinder_approval::HOLD_MS.contains(&hold) {
+            Ok(hold)
+        } else {
+            Err(CyError::new(
+                "config.invalid",
+                "grants.hold: an answer is held for 1 to 30 seconds, or `0` for not at all",
+            ))
+        }
+    }
+
     /// The developer identity: `[identity]`, else git's global `user.name`/`user.email` (never
     /// under `cy-priv`, which reads only its own config).
     ///
@@ -341,6 +371,35 @@ impl Config {
                 "no developer identity for agent commits",
             )
             .hint("set [identity] name and email in cylinder.toml, or git's global user.name and user.email")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hold_is_zero_or_one_to_thirty_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let hold = |value: Option<&str>| {
+            let text = value.map_or_else(String::new, |v| format!("[grants]\nhold = \"{v}\"\n"));
+            std::fs::write(dir.path().join(CONFIG_FILE), text).unwrap();
+            Config::load(dir.path())?.hold()
+        };
+        for (value, ms) in [
+            (None, 6000),
+            (Some("0"), 0),
+            (Some("0s"), 0),
+            (Some("1s"), 1000),
+            (Some("30s"), 30_000),
+        ] {
+            assert_eq!(hold(value).unwrap(), ms, "{value:?}");
+        }
+        for bad in ["31s", "45s", "1m", "6", "-1s", "off", ""] {
+            let e = hold(Some(bad)).unwrap_err();
+            assert_eq!(e.code, "config.invalid", "{bad}");
+            assert!(e.message.contains("grants.hold"), "{e}");
         }
     }
 }
