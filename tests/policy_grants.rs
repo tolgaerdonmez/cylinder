@@ -80,6 +80,28 @@ fn a_listed_project_that_was_never_read_does_not_stop_a_grant() {
     assert!(data.contains("acme/app: "), "{data}");
 }
 
+/// Remotes that take the connection and say nothing hold a grant up for one limit, not for one each.
+#[test]
+fn hanging_remotes_hold_a_grant_up_only_once() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || listener.incoming().collect::<Vec<_>>());
+    let env = Env::new();
+    let repos = ["acme/app", "acme/lib", "acme/one", "acme/two"];
+    let projects = repos
+        .map(|r| format!("[projects.\"{r}\"]\nurl = \"{silent}/{r}.git\"\n"))
+        .concat();
+    env.write_config(&projects);
+    let start = std::time::Instant::now();
+    let mut args = vec!["policy", "check"];
+    let capabilities = repos.map(|r| format!("github:{r}#contents=write"));
+    args.extend(capabilities.iter().map(String::as_str));
+    let (_, v, out) = env.json(&args);
+    let took = start.elapsed().as_secs();
+    assert_eq!(v["decisions"][3]["verdict"], "auto", "{}", show(&out));
+    assert!((5..12).contains(&took), "{took} s");
+}
+
 /// A repository nobody listed, accepted or read before is not fetched for a grant.
 #[test]
 fn an_ordinary_repository_is_not_fetched() {

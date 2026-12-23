@@ -1236,7 +1236,15 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         mode = own_mode;
     }
     let host = Host::start(app).await?;
-    let decider = Decider::new(&host, &app.config.owner, requester, &repos, &capabilities).await?;
+    let decider = Decider::new(
+        &host,
+        &app.config.owner,
+        requester,
+        &repos,
+        &capabilities,
+        None,
+    )
+    .await?;
     let refused = match &parent {
         Some(parent) => partial::refused_to(&journal, parent)?,
         None => Vec::new(),

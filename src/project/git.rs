@@ -4,11 +4,15 @@
 //! `<state>/projects/<owner>/<repo>.git` as `refs/cylinder/default` and reads the policy files
 //! from the fetched commit. The caller's current directory, its repository's remotes and refs and
 //! every inherited `GIT_*` variable are ignored, and git never prompts. When the URL cannot be
-//! reached, the last fetched commit is used and marked stale.
+//! reached or does not answer in time ([`ANSWER_WITHIN`]), the last fetched commit is used and
+//! marked stale. Nothing is downloaded when the default branch did not move.
 
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 
@@ -20,6 +24,13 @@ pub const REF: &str = "refs/cylinder/default";
 /// The largest policy file read, in bytes.
 pub const MAX_FILE: usize = 1 << 20;
 
+/// How long the remote has to say where its default branch is. A network that hangs shows here.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long a changed default branch may take to download, once the remote has answered. A
+/// transfer over HTTP that stalls is given up after [`ANSWER_WITHIN`].
+const DOWNLOAD_WITHIN: Duration = Duration::from_secs(20);
+
 /// The default `project-source`: fetches into private bare repositories.
 #[derive(Debug, Clone)]
 pub struct GitSource {
@@ -27,7 +38,7 @@ pub struct GitSource {
     urls: BTreeMap<ProjectId, String>,
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+fn command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -36,21 +47,84 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     }
     // Under `cy-priv`: a cleared environment, the fixed PATH, a private HOME.
     crate::privileged::harden(&mut cmd);
-    let out = cmd
-        .env("GIT_TERMINAL_PROMPT", "0")
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_DIR", dir)
         .current_dir(dir)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    cmd
+}
+
+fn answer(what: &str, out: std::process::Output) -> Result<Vec<u8>, String> {
+    if out.status.success() {
+        return Ok(out.stdout);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    Err(format!("git {what} failed: {}", first.trim()))
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = command(dir, args)
         .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let first = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-        Err(format!("git {} failed: {}", args[0], first.trim()))
+    answer(args[0], out)
+}
+
+/// `git <what> <args>` for calls to a remote: after `limit` git and everything it started are
+/// killed.
+fn git_within(limit: Duration, dir: &Path, what: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let stall = format!("http.lowSpeedTime={}", ANSWER_WITHIN.as_secs());
+    let mut all = vec!["-c", "http.lowSpeedLimit=1", "-c", &stall, what];
+    all.extend(args);
+    let mut child = command(dir, &all)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Its helpers (`git-remote-https`, `ssh`) hold the connection and the pipes.
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot run git: {e}"))?;
+    let group = rustix::process::Pid::from_child(&child);
+    let (done, waiting) = std::sync::mpsc::channel();
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
+        child.stdout.take().map(|p| Box::new(p) as _),
+        child.stderr.take().map(|p| Box::new(p) as _),
+    ];
+    for (i, pipe) in pipes.into_iter().enumerate() {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            let _ = done.send((i, bytes));
+        });
     }
+    let until = Instant::now() + limit;
+    let mut read = [Vec::new(), Vec::new()];
+    for _ in 0..read.len() {
+        let left = until.saturating_duration_since(Instant::now());
+        if let Ok((i, bytes)) = waiting.recv_timeout(left) {
+            read[i] = bytes;
+            continue;
+        }
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = child.wait();
+        return Err(format!(
+            "git {what}: no answer within {} s",
+            limit.as_secs()
+        ));
+    }
+    let status = child.wait().map_err(|e| format!("cannot run git: {e}"))?;
+    let [stdout, stderr] = read;
+    answer(
+        what,
+        std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+    )
 }
 
 /// `url` without its user information (`https://user:token@host/...` → `https://***@host/...`).
@@ -156,32 +230,43 @@ impl GitSource {
         git(dir, &["init", "--bare", "--quiet"]).map(drop)
     }
 
+    /// The commit fetched last, if there is one.
+    fn fetched(dir: &Path) -> Option<String> {
+        let commit = format!("{REF}^{{commit}}");
+        git(dir, &["rev-parse", "--verify", "--quiet", &commit])
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
     fn fetch(dir: &Path, url: &str) -> Result<(), String> {
-        let head =
-            String::from_utf8_lossy(&git(dir, &["ls-remote", "--symref", "--", url, "HEAD"])?)
-                .into_owned();
+        let asked = ["--symref", "--", url, "HEAD"];
+        let head = git_within(ANSWER_WITHIN, dir, "ls-remote", &asked)?;
+        let head = String::from_utf8_lossy(&head).into_owned();
         let branch = head
             .lines()
             .find_map(|l| l.strip_prefix("ref: refs/heads/"))
             .and_then(|l| l.split('\t').next())
             .filter(|b| valid_branch(b))
             .ok_or_else(|| format!("{url} reports no usable default branch"))?;
+        let known = Self::fetched(dir);
+        let there = head.lines().find_map(|l| l.strip_suffix("\tHEAD"));
+        if known.is_some() && known.as_deref() == there {
+            return Ok(());
+        }
         let refspec = format!("+refs/heads/{branch}:{REF}");
-        git(
-            dir,
-            &[
-                "fetch",
-                "--quiet",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-recurse-submodules",
-                "--force",
-                "--",
-                url,
-                &refspec,
-            ],
-        )
-        .map(drop)
+        let mut args = vec![
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--force",
+        ];
+        if known.is_none() {
+            // Only files of the newest commit are read, so the first fetch leaves out the history.
+            args.push("--depth=1");
+        }
+        args.extend(["--", url, &refspec]);
+        git_within(DOWNLOAD_WITHIN, dir, "fetch", &args).map(drop)
     }
 
     fn file(dir: &Path, commit: &str, path: &str) -> Result<Option<String>, String> {
@@ -227,22 +312,11 @@ impl GitSource {
                 .err()
                 .map(|e| scrub(&format!("cannot fetch {url}: {e}"), &url))
         };
-        let commit = match git(
-            &dir,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{REF}^{{commit}}"),
-            ],
-        ) {
-            Ok(out) => String::from_utf8_lossy(&out).trim().to_owned(),
-            Err(_) => {
-                return Err(match stale {
-                    Some(why) => format!("{why}; no earlier commit of {project} was fetched"),
-                    None => format!("{project}: the fetched default branch has no commit"),
-                });
-            }
+        let Some(commit) = Self::fetched(&dir) else {
+            return Err(match stale {
+                Some(why) => format!("{why}; no earlier commit of {project} was fetched"),
+                None => format!("{project}: the fetched default branch has no commit"),
+            });
         };
         Ok(ProjectInputs {
             policy: Self::file(&dir, &commit, POLICY_FILE)?,
@@ -256,17 +330,7 @@ impl GitSource {
 impl ProjectSource for GitSource {
     fn known(&self, project: &ProjectId) -> bool {
         let dir = self.repo_dir(project);
-        dir.join("HEAD").exists()
-            && git(
-                &dir,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("{REF}^{{commit}}"),
-                ],
-            )
-            .is_ok()
+        dir.join("HEAD").exists() && Self::fetched(&dir).is_some()
     }
 
     fn resolve(
@@ -274,8 +338,17 @@ impl ProjectSource for GitSource {
         project: &ProjectId,
         offline: bool,
     ) -> BoxFuture<'static, Result<ProjectInputs, String>> {
-        let result = self.resolve_sync(project, offline);
-        Box::pin(async move { result })
+        // On a thread of its own, started now: several projects are fetched at the same time.
+        let (done, result) = futures::channel::oneshot::channel();
+        let (source, project) = (self.clone(), project.clone());
+        std::thread::spawn(move || {
+            let _ = done.send(source.resolve_sync(&project, offline));
+        });
+        Box::pin(async move {
+            result
+                .await
+                .unwrap_or_else(|_| Err("reading the project failed".to_owned()))
+        })
     }
 
     fn file(

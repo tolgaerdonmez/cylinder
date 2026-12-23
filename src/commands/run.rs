@@ -267,15 +267,12 @@ async fn deliver(app: &App, journal: &Journal, grant: &Grant) -> CyResult<Delive
         let service = host
             .secrets()
             .ok_or_else(|| secrets_error("no plugin provides `secrets`".to_owned()))?;
-        let mut sets = Vec::new();
-        for (project, caps) in &by_project {
-            let set = service
-                .read(project, caps)
-                .await
-                .map_err(|e| secrets_error(format!("cannot read the grant's secrets: {e}")))?;
-            sets.push(set);
-        }
-        Ok::<_, CyError>(sets)
+        let reads = by_project
+            .iter()
+            .map(|(project, caps)| service.read(project, caps));
+        futures::future::try_join_all(reads)
+            .await
+            .map_err(|e| secrets_error(format!("cannot read the grant's secrets: {e}")))
     }
     .await;
     host.stop().await;

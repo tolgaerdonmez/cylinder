@@ -263,13 +263,11 @@ pub async fn status(app: &App, projects: &[String], offline: bool) -> CyResult<R
                 .map(|p| ProjectId::parse(p).map_err(policy_error))
                 .collect::<CyResult<Vec<_>>>()?
         };
-        let mut outs = Vec::new();
-        for id in ids {
-            outs.push(ProjectOut::of(
-                &view(&host, journal.as_deref(), &id, offline).await?,
-            ));
-        }
-        Ok::<_, CyError>(outs)
+        let views = ids
+            .iter()
+            .map(|id| view(&host, journal.as_deref(), id, offline));
+        let views = futures::future::try_join_all(views).await?;
+        Ok::<_, CyError>(views.iter().map(ProjectOut::of).collect::<Vec<_>>())
     }
     .await;
     host.stop().await;
@@ -326,21 +324,15 @@ pub async fn check(
     reason: Option<&str>,
     role: Option<Requester>,
 ) -> CyResult<Report> {
-    let (host, journal) = boot(app).await?;
+    let (host, _) = boot(app).await?;
     let decided = async {
         let role = role.unwrap_or_else(|| crate::grant::requester_from_env().0);
         let named = project
             .map(|name| ProjectId::parse(name).map_err(policy_error))
             .transpose()?;
-        let mut decider = Decider::new(&host, &app.config.owner, role, &[], capabilities).await?;
-        let view = match &named {
-            Some(id) => {
-                let view = view(&host, journal.as_deref(), id, false).await?;
-                decider.add(&view)?;
-                Some(view)
-            }
-            None => None,
-        };
+        let owner = &app.config.owner;
+        let decider = Decider::new(&host, owner, role, &[], capabilities, named.as_ref()).await?;
+        let view = named.as_ref().and_then(|id| decider.view(id)).cloned();
         let mut decisions: Vec<Decision> = Vec::new();
         for c in capabilities {
             decisions.push(decider.decide(c).await);

@@ -121,7 +121,7 @@ Limits that are true today (the threat model is in [SECURITY.md](../SECURITY.md)
 
 - A job can read its own grant's GitHub token in plain text: `cy git-credential get` answers anyone inside the workspace for the granted repositories. In `user` mode that token is the box's user token: it works on every repository the box App is installed on and the developer can reach, not only the granted ones, and only the helper and the shim enforce the grant's repositories. Use `app-bot` mode when a job must not hold more than its repositories.
 - Separation on Linux needs the NixOS module (`cy-priv`, see [Linux boxes](#linux-boxes-and-remote-boxes)). Without it agents run as the same user as cylinder, as on macOS, and `cy doctor` says `separation: unknown`.
-- Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, the last fetched commit is used.
+- Project policy and secrets come from the default branch as `cy` last fetched it: when the remote cannot be reached, or does not answer within 5 seconds, the last fetched commit is used.
 - On macOS agents run as the same user as cylinder: tiers, role checks and audit are advisory (`cy doctor` says `separation: none`), and any same-user process can read the root store, forge the passphrase hash or write the journal (so the Touch ID prompt guards what `cy` does, not cylinder's state). Secrets are the exception once the box uses the Keychain root (`separation: keychain-bound (secrets only)`, see [Programs bound to secrets](#programs-bound-to-secrets)).
 - Against a compromised orchestrator `word` is the same as `auto`: it decides these requests itself, and its reason is recorded, not checked.
 - In `user` mode ending a grant cannot revoke the box's user token at GitHub without breaking every other grant; cylinder stops serving it to that job and the token expires within 8 hours. `app-bot` mode revokes each job's installation tokens.
@@ -212,7 +212,8 @@ A project's own `.cylinder/policy.toml` and `.cylinder/cylinder.toml` are read o
 They make a grant for that project stricter, never looser. Removing a rule or label counts only after you accept the new content with `cy policy accept owner/repo` (Touch ID on a Mac whose owner key is in the Keychain, else your passphrase at a terminal); before the first acceptance it counts at once.
 
 `cy` reads a project's policy when you list it (`[projects."owner/repo"]` in `cylinder.toml`), accepted it, or looked at it once with `cy policy status owner/repo`. It does not fetch other repositories for a grant.
-Offline, the last fetched version counts; a policy that is known but broken denies.
+Several projects are asked at the same time, each for at most 5 seconds; a changed branch then has 20 seconds to download.
+Offline or after that, the last fetched version counts; a policy that is known but broken denies.
 A listed project that `cy` could never read does not stop a grant; the grant's audit record names it (`unread_policies`).
 
 `cy policy check <capability>… [--project owner/repo]` says what a grant gets, for you or, with `--as job`, for a running job. An owner rule without `requester = "job"` never loosens anything for a job.
@@ -582,5 +583,6 @@ cargo test
 ```
 
 The tests run a fake GitHub (REST, OAuth and git smart HTTP through `git http-backend`) and plugin-source fixtures on 127.0.0.1 and real plugins, and need `git`, `openssl`, `ssh-keygen`, `sops` 3.10 or newer, `bun` and `python3` on `PATH`; no test needs the internet.
+`CYLINDER_TEST_OLD_CY=/path/to/older/cy cargo test --test old_version` checks that an older `cy` and this one can use one database in turn; run it after changing what is stored.
 After changing the protocol types or the SDKs, `CYLINDER_REGENERATE=1 cargo test -p cylinder-plugin-sdk --test generated` rewrites the generated SDK constants and the samples' vendored SDK copies.
 Changes are planned with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`; see [AGENTS.md](../AGENTS.md).

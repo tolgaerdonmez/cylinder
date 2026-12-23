@@ -99,6 +99,7 @@ pub struct Decider {
     projects: Vec<ProjectScope>,
     /// Projects the owner listed whose policy could never be read, with the reason.
     pub unread: Vec<String>,
+    views: Vec<ProjectView>,
 }
 
 /// The project a capability belongs to, when its resource starts with `owner/repo`.
@@ -117,74 +118,85 @@ impl Decider {
     /// fetched commit counts. An unusable policy denies, except for a project that was only
     /// listed and never read: nothing says it has one (see [`Decider::unread`]).
     ///
+    /// `named` is a project the caller asks about: it is read and counts in any case.
+    ///
     /// # Errors
     ///
-    /// The accepted policies cannot be read or a project scope cannot be opened.
+    /// The accepted policies cannot be read, a project scope cannot be opened, or nothing provides
+    /// `project-source` for a project that needs it.
     pub async fn new(
         host: &Host,
         owner: &Owner,
         role: Requester,
         repos: &[String],
         capabilities: &[String],
+        named: Option<&ProjectId>,
     ) -> CyResult<Self> {
         let mut decider = Self {
             ctx: host.ctx(),
             kernel: owner.kernel(role),
             projects: Vec::new(),
             unread: Vec::new(),
+            views: Vec::new(),
         };
-        let ids: BTreeSet<ProjectId> = repos
-            .iter()
-            .filter_map(|r| ProjectId::parse(r).ok())
+        let ids: BTreeSet<ProjectId> = named
+            .cloned()
+            .into_iter()
+            .chain(repos.iter().filter_map(|r| ProjectId::parse(r).ok()))
             .chain(capabilities.iter().filter_map(|c| project_of(c)))
             .collect();
         let journal = host.journal().ok();
         let store = journal.as_ref().map(|j| j.store().as_ref());
         let source = host.project_source();
-        for id in ids {
+        let mut read = Vec::new();
+        for id in &ids {
             let accepted = match store {
-                Some(store) => acceptance::load(store, &id)
+                Some(store) => acceptance::load(store, id)
                     .map_err(CyError::internal)?
                     .is_some(),
                 None => false,
             };
+            let needed = accepted || named == Some(id);
             let Some(source) = &source else {
-                if accepted {
+                if needed {
                     return Err(CyError::new(
                         "policy.error",
                         format!(
-                            "{id} has an accepted policy, but no plugin provides `project-source`"
+                            "no plugin provides `project-source`, which the policy of {id} needs"
                         ),
-                    ));
+                    )
+                    .hint("enable `project-git` or install a source"));
                 }
                 continue;
             };
-            let known = accepted || source.known(&id);
-            if !known && !owner.projects.contains_key(&id) {
-                continue;
+            let needed = needed || source.known(id);
+            if needed || owner.projects.contains_key(id) {
+                read.push(async move {
+                    let view = ProjectView::resolve(&**source, store, id, false).await;
+                    // Another process may have read it meanwhile.
+                    (needed || source.known(id), view)
+                });
             }
-            let view = ProjectView::resolve(&**source, store, &id, false)
-                .await
-                .map_err(CyError::internal)?;
+        }
+        for (needed, view) in futures::future::join_all(read).await {
+            let view = view.map_err(CyError::internal)?;
             match &view.current {
-                Err(e) if !known && !source.known(&id) => {
-                    decider.unread.push(format!("{id}: {e}"));
+                Err(e) if !needed => decider.unread.push(format!("{}: {e}", view.id)),
+                _ => {
+                    let scope = ProjectScope::open(&decider.ctx, &decider.kernel, &view)
+                        .map_err(CyError::internal)?;
+                    decider.projects.push(scope);
+                    decider.views.push(view);
                 }
-                _ => decider.add(&view)?,
             }
         }
         Ok(decider)
     }
 
-    /// Lets the policy of `view` tighten every decision from now on.
-    ///
-    /// # Errors
-    ///
-    /// The project scope cannot be opened.
-    pub fn add(&mut self, view: &ProjectView) -> CyResult<()> {
-        self.projects
-            .push(ProjectScope::open(&self.ctx, &self.kernel, view).map_err(CyError::internal)?);
-        Ok(())
+    /// What was read of the project `id`, when it counts.
+    #[must_use]
+    pub fn view(&self, id: &ProjectId) -> Option<&ProjectView> {
+        self.views.iter().find(|v| v.id == *id)
     }
 
     /// Decides `capability`: the strictest of the answer without any project and each project's.
