@@ -31,8 +31,18 @@ struct Flow {
 impl Flow {
     /// A box with approvals on, and its hub. With `local`, the hub starts the box's sync.
     async fn new(local: bool) -> Self {
+        Self::holding(local, "").await
+    }
+
+    /// [`Flow::new`] with `[grants] hold`; `""` for the time a box has by default.
+    async fn holding(local: bool, hold: &str) -> Self {
+        let mut extra_config =
+            "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n".to_owned();
+        if !hold.is_empty() {
+            let _ = writeln!(extra_config, "[grants]\nhold = \"{hold}\"");
+        }
         let env = Env::with(&Setup {
-            extra_config: "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n".to_owned(),
+            extra_config,
             ..Setup::default()
         });
         let secret = cylinder::secrets::Value::new(PASSPHRASE.to_owned());
@@ -158,11 +168,37 @@ impl Flow {
     async fn state(&self, grant: &str) -> String {
         text(&self.cy(&["grant", "show", grant]).await.1, "state")
     }
+
+    /// How often the audit log has `action` for `grant`.
+    fn audited(&self, action: &str, grant: &str) -> usize {
+        let of = |r: &&Value| r["action"] == action && r["subject"] == grant;
+        self.env.audit().iter().filter(of).count()
+    }
 }
 
 fn parsed(out: std::process::Output) -> (Option<i32>, Value, std::process::Output) {
     let v = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
     (out.status.code(), v, out)
+}
+
+/// Waits until the hub shows a request the way `ready` wants it.
+async fn seen(device: &DevDevice, request: &str, ready: impl Fn(&Value) -> bool) -> Value {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let row = device
+            .get(&format!("/v1/requests/{request}"))
+            .await
+            .unwrap();
+        if ready(&row) {
+            return row;
+        }
+        assert!(Instant::now() < until, "{row}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn is_held(row: &Value) -> bool {
+    row["state"] == "submitted" && row["resolution"]["held"]["left_ms"].is_i64()
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -519,4 +555,128 @@ async fn off_and_on_again_with_the_same_hub() {
         items.iter().all(|i| i["action"] != "box.audit_gap"),
         "{feed}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_answer_survives_a_new_process() {
+    let mut flow = Flow::holding(false, "3s").await;
+    let device = flow.pair().await;
+    let (grant, request) = flow.ask("deployer", &[]).await;
+    let mut syncing = {
+        let answer = device.decide(&request, Verb::Approve, None);
+        let sync = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            flow.command(&["approvals", "sync"]).spawn().unwrap()
+        };
+        let (answer, syncing) = tokio::join!(answer, sync);
+        assert!(is_held(&answer.unwrap().body));
+        syncing
+    };
+    // The process that took it dies, and the hub goes away.
+    syncing.start_kill().unwrap();
+    syncing.wait().await.unwrap();
+    flow.hub = None;
+    assert_eq!(flow.audited("approval.held", &grant), 1);
+    assert_eq!(flow.audited("grant.approved", &grant), 0);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(flow.state(&grant).await, "approved");
+    assert_eq!(flow.audited("grant.approved", &grant), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sync_that_took_an_answer_applies_it() {
+    let flow = Flow::holding(false, "2s").await;
+    let device = flow.pair().await;
+    let (grant, request) = flow.ask("deployer", &[]).await;
+    device.decide(&request, Verb::Approve, None).await.unwrap();
+    let started = Instant::now();
+    let (code, v, out) = flow.cy(&["approvals", "sync"]).await;
+    let took = started.elapsed();
+    assert_eq!(code, Some(0), "{}", show(&out));
+    assert!(took >= Duration::from_secs(2) && took < Duration::from_secs(8));
+    // It is applied and told, by this one run.
+    assert_eq!(flow.audited("grant.approved", &grant), 1, "{v}");
+    let row = seen(&device, &request, |_| true).await;
+    assert_eq!(row["state"], "approved", "{row}");
+    assert_eq!(row["resolution"]["confirmed_by_box"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_knows_nothing_of_holding_still_decides() {
+    let flow = Flow::holding(false, "3s").await;
+    let device = flow.pair().await;
+    let (grant, request) = flow.ask("deployer", &[]).await;
+    let waiting = flow
+        .command(&["grant", "wait", &grant, "--timeout", "60s"])
+        .spawn()
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // An app from before 1.14 posts, reads `state`, and looks again after the next event.
+    let answer = device.decide(&request, Verb::Approve, None).await.unwrap();
+    assert_eq!(answer.status, 200, "{}", answer.text);
+    assert_eq!(answer.body["state"], "submitted");
+    assert_eq!(flow.audited("grant.approved", &grant), 0);
+    assert_eq!(flow.state(&grant).await, "pending");
+    let (code, v, out) = parsed(waiting.wait_with_output().await.unwrap());
+    assert_eq!(
+        (code, &v["state"]),
+        (Some(0), &json!("active")),
+        "{}",
+        show(&out)
+    );
+    let row = seen(&device, &request, |r| r["state"] == "approved").await;
+    assert_eq!(row["resolution"]["confirmed_by_box"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_taken_back_at_the_local_box() {
+    let flow = Flow::holding(true, "4s").await;
+    let device = flow.pair().await;
+    let (grant, request) = flow.ask("deployer", &[]).await;
+    for verb in [Verb::Approve, Verb::Deny] {
+        let answer = device.decide(&request, verb, None).await.unwrap();
+        assert!(is_held(&answer.body), "{}", answer.text);
+        let undone = device.about(&request, None).await.unwrap();
+        assert_eq!(undone.body["state"], "applied", "{}", undone.text);
+        let row = seen(&device, &request, |_| true).await;
+        assert_eq!(row["state"], "pending", "{row}");
+        assert!(row["resolution"].is_null());
+    }
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    assert_eq!(flow.state(&grant).await, "pending");
+    assert_eq!(flow.audited("approval.undone", &grant), 2);
+    for final_one in ["grant.approved", "grant.denied"] {
+        assert_eq!(flow.audited(final_one, &grant), 0);
+    }
+    let feed = device.get("/v1/activity").await.unwrap().to_string();
+    assert!(feed.contains("answer taken back"), "{feed}");
+    // The request is what it was: it can be answered, and that counts.
+    device.decide(&request, Verb::Approve, None).await.unwrap();
+    seen(&device, &request, |r| r["state"] == "approved").await;
+    let late = device.about(&request, None).await.unwrap();
+    assert_eq!(late.body["error"]["code"], "not_held", "{}", late.text);
+    assert_eq!(flow.state(&grant).await, "approved");
+}
+
+/// Somebody who swipes through several requests: no answer waits for the hold of the one before.
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_in_a_row_are_each_held_at_once() {
+    let flow = Flow::holding(true, "8s").await;
+    let device = flow.pair().await;
+    let mut asked = Vec::new();
+    for _ in 0..3 {
+        asked.push(flow.ask("deployer", &[]).await);
+    }
+    for (_, request) in &asked {
+        let answer = device.decide(request, Verb::Approve, None).await.unwrap();
+        assert!(is_held(&answer.body), "{}", answer.text);
+    }
+    let undone = device.about(&asked[1].1, None).await.unwrap();
+    assert_eq!(undone.body["state"], "applied", "{}", undone.text);
+    for i in [0, 2] {
+        seen(&device, &asked[i].1, |r| r["state"] == "approved").await;
+    }
+    let row = seen(&device, &asked[1].1, |_| true).await;
+    assert_eq!(row["state"], "pending");
+    assert_eq!(flow.state(&asked[1].0).await, "pending");
 }

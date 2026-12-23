@@ -99,16 +99,18 @@ CREATE INDEX IF NOT EXISTS approval_refusals_subject ON approval_refusals (subje
 ///
 /// - `held_*`: a device's decision that does not count yet, when it was taken and when it counts.
 ///   They mean something only while the request is `pending`.
-/// - `undone` of a request: the last answer that was taken back, for the hub.
+/// - `undone` of a request: the last answer that was taken back, for the hub. `replaced`: the
+///   digests of held denials another one took the place of. They never count again either.
 /// - `request` of a command: the request it is about. `undone`: the digest of the decision it took
 ///   back. That decision never counts again, so the row stays.
-const COLUMNS_SINCE: [(&str, &str, &str); 8] = [
+const COLUMNS_SINCE: [(&str, &str, &str); 9] = [
     ("approval_requests", "held_body", "BLOB"),
     ("approval_requests", "held_sig", "TEXT"),
     ("approval_requests", "held_key", "TEXT"),
     ("approval_requests", "held_at", "INTEGER"),
     ("approval_requests", "held_until", "INTEGER"),
     ("approval_requests", "undone", "TEXT"),
+    ("approval_requests", "replaced", "TEXT"),
     ("approval_commands", "request", "TEXT"),
     ("approval_commands", "undone", "TEXT"),
 ];
@@ -809,21 +811,22 @@ pub(super) fn over(conn: &Connection, now: i64) -> cylinder_core::Result<Vec<Sto
     )?)
 }
 
-/// Holds `signed` for the open request `id`, in the place of what was held before. `false` when
-/// the request was closed meanwhile.
+/// Holds `signed` for the open request `id`, in the place of the held decision with the digest
+/// `replaces`. `false` when the request was closed meanwhile.
 pub(super) fn hold(
     tx: &Tx<'_>,
     id: &str,
     signed: &Signed,
-    at: i64,
-    until: i64,
+    (at, until): (i64, i64),
+    replaces: Option<&str>,
 ) -> cylinder_core::Result<bool> {
     let body = signed.body_bytes().map_err(super::failed)?;
     let n = tx.conn().execute(
         "UPDATE approval_requests SET held_body = ?2, held_sig = ?3, held_key = ?4, held_at = ?5,
-                                      held_until = ?6, undone = NULL, resolution_sent = 0
+                                      held_until = ?6, undone = NULL, resolution_sent = 0,
+                                      replaced = NULLIF(CONCAT_WS(' ', replaced, ?7), '')
          WHERE id = ?1 AND state = 'pending'",
-        params![id, body, signed.sig, signed.key, at, until],
+        params![id, body, signed.sig, signed.key, at, until, replaces],
     )?;
     Ok(n == 1)
 }
@@ -864,6 +867,20 @@ pub(super) fn drop_held(
 pub(super) fn was_undone(conn: &Connection, request: &str, digest: &str) -> rusqlite::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM approval_commands WHERE request = ?1 AND undone = ?2)",
+        [request, digest],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the decision with this digest was held and another one took its place.
+pub(super) fn was_replaced(
+    conn: &Connection,
+    request: &str,
+    digest: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM approval_requests
+                        WHERE id = ?1 AND INSTR(replaced, ?2) > 0)",
         [request, digest],
         |r| r.get(0),
     )
