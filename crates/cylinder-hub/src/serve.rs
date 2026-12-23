@@ -14,9 +14,10 @@ use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
+use crate::apns::{self, Apns};
 use crate::error::{ApiError, ApiResult};
 use crate::store::{self, DAY_MS, Store, Tx, retain, sweep};
-use crate::{api_box, api_client, events, feed, grants, local};
+use crate::{api_box, api_client, events, feed, grants, local, push};
 
 /// The longest a summary call may wait.
 pub const MAX_WAIT_S: i64 = 300;
@@ -79,6 +80,8 @@ pub struct Options {
     pub local: Option<Local>,
     /// The command to run for each new pending request.
     pub on_pending: Option<String>,
+    /// Apple's keys, to tell devices about requests while their app is closed.
+    pub push: Option<apns::Config>,
     /// How long a decision or command waits for its box before the answer says so.
     pub confirm_wait: Duration,
     /// The time.
@@ -96,6 +99,7 @@ impl Options {
             owner_key: None,
             local: None,
             on_pending: None,
+            push: None,
             confirm_wait: Duration::from_secs(3),
             clock: Clock::default(),
         }
@@ -111,6 +115,8 @@ pub struct Hub {
     pub options: Options,
     /// This hub's random name.
     pub id: String,
+    /// The way to Apple, when there is a usable key.
+    pub(crate) apns: Option<Apns>,
     roster: RwLock<Option<Arc<Verified<Roster>>>>,
     changes: watch::Sender<i64>,
     local_wake: Arc<Notify>,
@@ -288,9 +294,11 @@ pub async fn start(options: Options) -> Result<Running, String> {
     let store =
         Store::open(dir, (options.clock.0)()).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (id, roster) = load(&store, options.owner_key.as_ref()).map_err(|e| e.message)?;
+    let apns = options.push.as_ref().and_then(Apns::open);
     let hub = Arc::new(Hub {
         store,
         id,
+        apns,
         roster: RwLock::new(roster.map(Arc::new)),
         changes: watch::Sender::new(0),
         local_wake: Arc::new(Notify::new()),
@@ -319,6 +327,9 @@ pub async fn start(options: Options) -> Result<Running, String> {
         tasks.spawn(async move { report(axum::serve(listener, app).await) });
     }
     tasks.spawn(clockwork(Arc::clone(&hub)));
+    if hub.apns.is_some() {
+        tasks.spawn(push::run(Arc::clone(&hub)));
+    }
     if let Some(l) = &hub.options.local {
         tasks.spawn(local::run(l.program.clone(), Arc::clone(&hub.local_wake)));
     }
@@ -439,7 +450,7 @@ fn routes(hub: Shared) -> Router {
         .route("/v1/devices/self", delete(api_client::leave))
         .route(
             "/v1/devices/self/push",
-            put(api_client::push).delete(api_client::push),
+            put(push::register).delete(push::unregister),
         )
         .route("/v1/box/sync", post(api_box::sync))
         .route("/v1/box/roster", put(api_box::put_roster))

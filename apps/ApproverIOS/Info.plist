@@ -35,6 +35,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
+		<string>remote-notification</string>
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
@@ -59,5 +60,7 @@
 	<string>$(APPROVER_KEYCHAIN_GROUP)</string>
 	<key>ApproverAppGroup</key>
 	<string>$(APPROVER_APP_GROUP)</string>
+	<key>ApproverPush</key>
+	<string>$(APPROVER_PUSH)</string>
 </dict>
 </plist>

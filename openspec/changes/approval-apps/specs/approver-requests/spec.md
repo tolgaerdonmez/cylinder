@@ -24,6 +24,10 @@ The iPhone app SHALL show the waiting requests as a deck, the whole request on o
 - **WHEN** the owner comes back to the app after it was in the background
 - **THEN** the deck is in the order of the list again
 
+#### Scenario: Back through a notification
+- **WHEN** the owner comes back by a tap on the notification of a request, or by a link to it
+- **THEN** the card of that request is on top, also when it is over, and the others are in the order of the list
+
 ### Requirement: The Mac's list is one quiet line for each request
 In the Mac app a waiting request SHALL be one line that begins with cylinder's plain words for the gravest capability it asks for and says how many more there are, never cut. It SHALL say the time left, and SHALL have a warning symbol when the owner should look closely. No text an agent wrote SHALL stand in the line. A line SHALL open the request. Under the pointer it SHALL offer to deny, and it SHALL NOT offer to approve.
 

@@ -10,7 +10,8 @@ final class Notifications: NSObject, NotificationDelivery {
     /// The deck is on screen, where a new request joins the others, so a banner would say nothing new.
     var showsDeck: () -> Bool = { false }
 
-    private nonisolated static let category = "waiting"
+    /// The one a push names too (contract 5.3).
+    private nonisolated static let category = "cylinder.request"
     private nonisolated static let open = "open"
     private nonisolated static let link = "link"
     private var center: UNUserNotificationCenter { .current() }
@@ -26,6 +27,14 @@ final class Notifications: NSObject, NotificationDelivery {
         ])
     }
 
+    func isAllowed() async -> Bool? {
+        switch await center.notificationSettings().authorizationStatus {
+        case .notDetermined: nil
+        case .denied: false
+        default: true
+        }
+    }
+
     func ask() async { _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge]) }
 
     /// Nothing can wait for a device that is not paired.
@@ -36,17 +45,29 @@ final class Notifications: NSObject, NotificationDelivery {
 
     func deliver(_ changes: NotificationChanges) async {
         if !changes.remove.isEmpty { center.removeDeliveredNotifications(withIdentifiers: changes.remove) }
+        let shown = changes.post.isEmpty ? [] : await delivered()
         for notification in changes.post {
             let content = UNMutableNotificationContent()
             content.title = notification.title
             content.body = notification.body
-            content.sound = .default
+            // A push told him already and could not say more: this only gives it its text.
+            if shown.contains(notification.id) {
+                content.interruptionLevel = .passive
+            } else {
+                content.sound = .default
+            }
             content.categoryIdentifier = Self.category
             if let link = notification.link { content.userInfo = [Self.link: link.absoluteString] }
             // Without permission this fails, and the requests are in the app.
             try? await center.add(UNNotificationRequest(identifier: notification.id, content: content, trigger: nil))
         }
         try? await center.setBadgeCount(changes.badge)
+    }
+
+    private func delivered() async -> Set<String> {
+        await withCheckedContinuation { answer in
+            center.getDeliveredNotifications { answer.resume(returning: Set($0.map(\.request.identifier))) }
+        }
     }
 }
 
@@ -57,7 +78,8 @@ extension Notifications: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
-        Task { @MainActor in completionHandler(showsDeck() ? [.list] : [.list, .banner, .sound]) }
+        let isQuiet = notification.request.content.interruptionLevel == .passive
+        Task { @MainActor in completionHandler(isQuiet || showsDeck() ? [.list] : [.list, .banner, .sound]) }
     }
 
     nonisolated func userNotificationCenter(
@@ -65,9 +87,11 @@ extension Notifications: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let isOpening = [UNNotificationDefaultActionIdentifier, Self.open].contains(response.actionIdentifier)
-        let link = response.notification.request.content.userInfo[Self.link] as? String
+        let info = response.notification.request.content.userInfo
+        // Our own ones carry a link, a push the id of its request.
+        let link = (info[Self.link] as? String).flatMap(URL.init(string:)) ?? PushMessage(info)?.link
         Task { @MainActor in
-            if isOpening, let link, let url = URL(string: link) { await opened(url) }
+            if isOpening, let link { await opened(link) }
             completionHandler()
         }
     }

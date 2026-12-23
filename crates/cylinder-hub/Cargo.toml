@@ -18,7 +18,9 @@ clap = { version = "4.6.7", features = ["derive"] }
 cylinder-approval = { path = "../cylinder-approval", features = ["soft"] }
 futures = "0.3"
 getrandom = "0.3"
+h2 = "0.4"
 jiff = "0.2"
+jsonwebtoken = { version = "11", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 rustix = { version = "1", features = ["fs", "process"] }

@@ -65,9 +65,9 @@ nix_tool() {
 }
 
 # Builds a scheme without signing, whatever the local file says.
-#   build_unsigned ApproverIOS 'generic/platform=iOS' Release
+#   build_unsigned ApproverIOS 'generic/platform=iOS' Release [SETTING=value]…
 build_unsigned() {
-  local platform log
+  local platform log settings=("${@:4}")
   platform=$(printf '%s' "$2" | tr -c 'A-Za-z0-9\n' '-')
   log=$BUILD/logs/$1-$3-$platform.log
   mkdir -p "$BUILD/logs"
@@ -75,7 +75,7 @@ build_unsigned() {
   xcodebuild build -quiet -project "$PROJECT" -scheme "$1" -destination "$2" -configuration "$3" \
     -derivedDataPath "$BUILD/DerivedData" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= \
-    >"$log" 2>&1 || {
+    ${settings[@]+"${settings[@]}"} >"$log" 2>&1 || {
     grep -E 'error:|warning:' "$log" >&2 || tail -40 "$log" >&2
     die "$1 does not compile; full log: $log"
   }

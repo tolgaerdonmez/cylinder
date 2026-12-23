@@ -192,7 +192,7 @@ pub async fn off(
         text,
         "\nthe hub: stop it, with its login service if it has one, and take only its own port out \
          of Tailscale Serve. Then delete its folder (~/.local/state/cylinder-hub, or its --dir): it \
-         holds copies only"
+         holds copies only, and your push key if you put it there (Apple gives it out once)"
     );
     if let Some(why) = &done.hub_error {
         let _ = write!(
@@ -241,8 +241,8 @@ pub(crate) fn carrier(app: &App, me: &store::Me) -> CyResult<Http> {
     Ok(Http::new(&sync::hub_urls(app, me)?))
 }
 
-/// Whether the hub answers at `url`, and which one it is.
-async fn probe(url: &str, owner_fingerprint: &str) -> Result<(), String> {
+/// Whether the hub answers at `url`, and which one it is. Says whether it pushes to iPhones.
+async fn probe(url: &str, owner_fingerprint: &str) -> Result<bool, String> {
     let call = Call {
         method: Method::Get,
         path: "/v1/info".to_owned(),
@@ -258,7 +258,7 @@ async fn probe(url: &str, owner_fingerprint: &str) -> Result<(), String> {
         Some(other) if other != owner_fingerprint => {
             Err("this hub belongs to another owner key".to_owned())
         }
-        _ if info["protocols"].is_array() => Ok(()),
+        _ if info["protocols"].is_array() => Ok(info["features"]["push"] == true),
         _ => Err("not a hub".to_owned()),
     }
 }
@@ -280,9 +280,12 @@ pub async fn status(app: &App) -> CyResult<Report> {
     let owner = roster.owner_key.fingerprint();
     let mut hubs = Vec::new();
     for url in sync::hub_urls(app, &me)? {
-        let problem = probe(&url, &owner).await.err();
+        let (push, problem) = match probe(&url, &owner).await {
+            Ok(push) => (Some(push), None),
+            Err(problem) => (None, Some(problem)),
+        };
         hubs.push(json!({
-            "url": url, "answers": problem.is_none(), "problem": problem,
+            "url": url, "answers": problem.is_none(), "problem": problem, "push": push,
             "for_everyone": roster.hub.urls.contains(&url),
         }));
     }
@@ -318,7 +321,8 @@ pub async fn status(app: &App) -> CyResult<Report> {
     );
     for hub in &hubs {
         let state = match hub["problem"].as_str() {
-            None => "answers".to_owned(),
+            None if hub["push"] == true => "answers, push is on".to_owned(),
+            None => "answers, push is off".to_owned(),
             Some(why) => why.to_owned(),
         };
         let _ = writeln!(text, "hub: {}  {state}", hub["url"].as_str().unwrap_or(""));

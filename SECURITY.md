@@ -173,6 +173,13 @@ Remote approvals ([guide](docs/guide.md#remote-approvals)) let paired devices ap
 
 **Requests can flood you.** The hub keeps at most fifty open requests per box and announces each once, but many real requests can still tire you into approving. One job can have three open requests at a time.
 
+**Push goes through Apple.** With a push key on the hub, Apple carries "a request is waiting" to your iPhone.
+
+- **Apple learns** when a request begins to wait and that it is over, a request id that means nothing to it, and which device gets the push. It never gets a title, a box, a job or an agent's words. The iPhone fetches those from your hub and checks the signatures before it shows any.
+- **The key is a file that programs of your user can read,** like the hub's other data. Whoever has it, and your device's token from the hub's folder, can make your iPhone show any text as if it came from the app. They cannot approve with it: that takes the signed request in the app and your face or finger.
+- **Use a topic-specific key.** It works only for this app. A team-scoped key can push to every app of your team.
+- The hub refuses a key file that others can read. If you think somebody has the key, revoke it in your Apple account and make another.
+
 **The hub runs where you run it.** While that Mac sleeps or is off the tailnet, devices see nothing, and decisions and `end` commands do not reach other boxes; requests wait at their box, where you can still decide. A decision takes effect at the box's next sync, so an ended grant can go on for up to a minute on a box with the timer, and until the next `cy` command on one without.
 
 **Some owner actions are never remote:**

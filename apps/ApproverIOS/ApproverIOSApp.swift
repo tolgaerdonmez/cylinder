@@ -6,9 +6,10 @@ import VisionKit
 
 @main
 struct ApproverIOSApp: App {
-    /// Made here and not in a view: iOS also starts the app in the background, and the
-    /// notification that started it is handed over before the first view appears.
-    @State private var app = AppModel.make()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    /// Here and not in a view: the notification that started the app is handed over before the first
+    /// view appears.
+    private let app = AppModel.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
