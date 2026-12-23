@@ -122,11 +122,14 @@ enum KeyStoresImplementation {
     /// The keys may declare any presence, so tests can play a phone with Face ID: `onPresence` is
     /// then the face. An app's debug build does not come here and declares `none`.
     static func inMemory(
+        platform: DevicePlatform, uptime: @escaping @Sendable () -> ContinuousClock.Instant,
         onPresence: @escaping @Sendable (PresencePrompt) async throws(KeyError) -> Void
     ) -> any KeyStore {
         PairingKeyStore(
             kind: .software,
-            source: SoftwareKeySource(presences: [.absent, .biometry, .passcode], onPresence: onPresence),
+            source: SoftwareKeySource(
+                presences: [.absent, .biometry, .passcode], onPresence: onPresence, platform: platform,
+                uptime: uptime),
             storage: MemoryStorage())
     }
     #endif

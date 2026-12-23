@@ -92,6 +92,30 @@ extension CoreTests {
             #expect(flow.readiness == .notPossible)
         }
 
+        /// What waits for the owner alone comes before a dangerous request that an orchestrator may
+        /// decide too, also when that one ends sooner.
+        @Test func whatOnlyTheOwnerDecidesComesFirst() async throws {
+            let rig = try await Rig.live(.quiet)
+            let base = rig.request(.parserFix)
+            func add(_ id: String, _ tier: Tier, _ severity: Severity, minutes: Int64) async throws {
+                _ = try await rig.hub.addRequest(
+                    ApprovalRequest(
+                        id: FakeID.make("ar_"), box: base.box, tier: tier, title: id, requester: base.requester,
+                        subject: try #require(base.subject),
+                        prompt: RequestPrompt(
+                            severity: severity, capabilities: base.prompt.capabilities, risk: [],
+                            explanation: base.prompt.explanation),
+                        createdAt: base.createdAt, expiresAt: UnixMs(rig.clock.now.addingTimeInterval(Double(minutes) * 60)),
+                        nonce: base.nonce, rosterVersion: 1))
+            }
+            try await add("harmless", .word, .normal, minutes: 5)
+            try await add("risky", .word, .high, minutes: 10)
+            try await add("strong, later", .strong, .high, minutes: 50)
+            try await add("strong, sooner", .strong, .normal, minutes: 40)
+            await until("they are there") { rig.session.pending.requests.count == 4 }
+            #expect(titles(rig.session.pending.requests) == ["strong, sooner", "strong, later", "risky", "harmless"])
+        }
+
         /// Admin access that the policy grants by itself: nothing asks for the owner's word, yet it is
         /// dangerous, so everything is ticked.
         @Test func dangerWithoutAnythingToAskForNeedsEveryTick() async throws {

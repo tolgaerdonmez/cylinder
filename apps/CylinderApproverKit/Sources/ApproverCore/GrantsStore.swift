@@ -110,16 +110,23 @@ final class GrantsStore: GrantsProviding {
             explanation: grant.explanation.map(AgentExplanation.init), claimedJob: grant.job.map(AgentText.init),
             claimedHarness: grant.harness.map(AgentText.init), requester: grant.requester,
             profile: grant.profile.map(clean), repos: grant.repos.map(clean), mode: clean(grant.mode),
-            capabilities: grant.capabilities.map {
-                RequestedCapability(
-                    capability: clean($0.capability), text: clean($0.text), verdict: $0.verdict,
-                    labels: $0.labels.map(clean), access: $0.access, severity: $0.severity)
-            },
+            capabilities: grant.capabilities.map(Self.cleaned),
             decidedBy: grant.decidedBy, deviceName: link.deviceName(grant.device),
             parent: grant.parentGrant.map { GrantRef(box: grant.box, id: $0) },
             children: grant.children.map { GrantRef(box: grant.box, id: $0) }, createdAt: grant.createdAt.date,
             lastUsedAt: grant.lastUsedAt?.date, idleExpiresAt: grant.idleExpiresAt?.date,
-            maxExpiresAt: grant.maxExpiresAt?.date, ending: ending, reportedAt: grant.reportedAt.date)
+            maxExpiresAt: grant.maxExpiresAt?.date, ending: ending, reportedAt: grant.reportedAt.date,
+            scope: grant.scope, command: grant.command.map(AgentCommand.init),
+            startedAt: grant.issuedAt?.date, decidedAt: grant.decidedAt?.date,
+            refused: (grant.refused ?? []).map(Self.cleaned))
+    }
+
+    /// The hub's lists are not signed.
+    private static func cleaned(_ one: RequestedCapability) -> RequestedCapability {
+        let clean = PlainLine.clean
+        return RequestedCapability(
+            capability: clean(one.capability), text: clean(one.text), verdict: one.verdict,
+            labels: one.labels.map(clean), access: one.access, severity: one.severity)
     }
 
     // MARK: Ending

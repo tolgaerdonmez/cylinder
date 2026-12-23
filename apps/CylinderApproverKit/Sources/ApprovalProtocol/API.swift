@@ -84,6 +84,16 @@ public struct Tier: OpenCode {
     public static let deny = Tier(rawValue: "deny")
 }
 
+/// What an approval of a job's request covers (contract 1.9).
+public struct GrantScope: OpenCode {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    /// One run: the grant ends with it.
+    public static let once = GrantScope(rawValue: "once")
+    /// Until the job's own grant ends.
+    public static let job = GrantScope(rawValue: "job")
+}
+
 public struct RequestKind: OpenCode {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -367,14 +377,38 @@ public struct GrantSubject: Codable, Hashable, Sendable {
     public let repos: [String]
     public let mode: String
     public let idleTtlMs: Int64
+    /// For a job's request already cut to what is left of its own grant.
     public let maxTtlMs: Int64
-    public init(grant: String, profile: String?, repos: [String], mode: String, idleTtlMs: Int64, maxTtlMs: Int64) {
+    /// The program and arguments a job says it needs the access for. The agent's words, which nobody
+    /// checks: show them through `AgentCommand`.
+    public let command: [String]?
+    /// The scopes a decision may pick, only on a job's request. Ignore those you do not know.
+    public let scopes: [GrantScope]?
+    /// The longest life of the grant with the scope `once`. Present with `scopes`.
+    public let onceTtlMs: Int64?
+    /// Set when a decision may allow only some of the capabilities (contract 1.11). Ask
+    /// `ApprovalRequest.partialChoice` what can be picked.
+    public let partial: PartialOffer?
+    public init(
+        grant: String, profile: String?, repos: [String], mode: String, idleTtlMs: Int64, maxTtlMs: Int64,
+        command: [String]? = nil, scopes: [GrantScope]? = nil, onceTtlMs: Int64? = nil,
+        partial: PartialOffer? = nil
+    ) {
         self.grant = grant
         self.profile = profile
         self.repos = repos
         self.mode = mode
         self.idleTtlMs = idleTtlMs
         self.maxTtlMs = maxTtlMs
+        self.command = command
+        self.scopes = scopes
+        self.onceTtlMs = onceTtlMs
+        self.partial = partial
+    }
+
+    /// Whether a decision may name `scope`.
+    public func offers(_ scope: GrantScope) -> Bool {
+        scopes?.contains { $0.rawValue.isExactly(scope.rawValue) } ?? false
     }
 }
 
@@ -658,8 +692,18 @@ public enum Verifier {
 
 public struct DecisionConstraints: Codable, Hashable, Sendable {
     public static let shortestMaxTtlMs: Int64 = 300_000
-    public let maxTtlMs: Int64
-    public init(maxTtlMs: Int64) { self.maxTtlMs = maxTtlMs }
+    public let maxTtlMs: Int64?
+    /// One of the scopes the request offers. A decision without one on such a request counts as
+    /// `once`.
+    public let scope: GrantScope?
+    /// The capabilities that are allowed, exact strings of the request; the others are refused.
+    /// `nil`: all of them.
+    public let capabilities: [String]?
+    public init(maxTtlMs: Int64? = nil, scope: GrantScope? = nil, capabilities: [String]? = nil) {
+        self.maxTtlMs = maxTtlMs
+        self.scope = scope
+        self.capabilities = capabilities
+    }
 }
 
 public enum DecisionRefusal: Error, Hashable, Sendable {
@@ -667,6 +711,10 @@ public enum DecisionRefusal: Error, Hashable, Sendable {
     case notApprovable
     /// Outside 300000 ms to the request's own maximum.
     case maxTtlOutOfRange
+    /// The signed request does not offer this scope.
+    case scopeNotOffered
+    /// The signed request does not take this list of capabilities.
+    case capabilitiesNotOffered
     /// Longer than 200 characters or more than one line.
     case badNote
 }

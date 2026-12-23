@@ -45,24 +45,30 @@ protocol KeySource: Sendable {
     /// Fails when this device cannot use the auth key, or when a public key is not the stored one.
     func authSigner(for material: KeyMaterial) throws(KeyError) -> any MessageSigner
     /// Never fails: what is wrong with a decide key shows when it signs, and reading goes on.
-    func decideSigner(for material: KeyMaterial, prompt: PresencePrompt) -> any MessageSigner
+    func decideSigner(
+        for material: KeyMaterial, prompt: PresencePrompt, memory: PresenceMemory?
+    ) -> any MessageSigner
+    /// `nil` where every signature has to ask.
+    func makeMemory(for material: KeyMaterial) -> PresenceMemory?
 }
 
 /// The `DeviceKeys` of every backend.
 struct SourcedDeviceKeys: DeviceKeys {
     let material: KeyMaterial
     let auth: any MessageSigner
+    let presenceMemory: PresenceMemory?
     private let source: any KeySource
 
     init(_ material: KeyMaterial, from source: any KeySource) throws(KeyError) {
         self.material = material
         self.source = source
         auth = try source.authSigner(for: material)
+        presenceMemory = source.makeMemory(for: material)
     }
 
     var publicKeys: DevicePublicKeys { material.publicKeys }
     var presence: DevicePresence { material.presence }
-    func decide(prompt: PresencePrompt) -> any MessageSigner {
-        source.decideSigner(for: material, prompt: prompt)
+    func decide(prompt: PresencePrompt, isRemembered: Bool) -> any MessageSigner {
+        source.decideSigner(for: material, prompt: prompt, memory: isRemembered ? presenceMemory : nil)
     }
 }

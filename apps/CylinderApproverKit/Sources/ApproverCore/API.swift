@@ -105,6 +105,33 @@ public struct RequestContent: Hashable, Sendable {
     }
 }
 
+extension RequestContent {
+    /// The command a job says it needs the access for. The agent's words: nobody checks what runs.
+    public var command: AgentCommand? { grant?.command.map(AgentCommand.init) }
+}
+
+/// What the owner may pick for a request of a running job (contract 1.9).
+public struct ScopeOffer: Hashable, Sendable {
+    /// In the order to show them, never empty. Only scopes this app knows.
+    public let choices: [GrantScope]
+    /// With `once` the grant ends with its run, after this time at the latest.
+    public let onceLimit: Duration
+    /// With `job` it ends with the job's grant, after this time at the latest.
+    public let jobLimit: Duration
+    /// `false`: the hub is too old to carry a pick, so `once` is the only choice, and the decision
+    /// goes without a scope. The box takes that as one run.
+    public let isSent: Bool
+    public init(choices: [GrantScope], onceLimit: Duration, jobLimit: Duration, isSent: Bool = true) {
+        self.choices = choices
+        self.onceLimit = onceLimit
+        self.jobLimit = jobLimit
+        self.isSent = isSent
+    }
+
+    /// `once` when it is a choice, else nothing: the owner has to pick the wide one himself.
+    public var preselected: GrantScope? { choices.contains(.once) ? .once : nil }
+}
+
 /// Everything a screen can say about a request.
 public struct RequestModel: Hashable, Sendable, Identifiable {
     public let id: String
@@ -119,7 +146,8 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
     /// `false`: a kind or version this app does not know. "Update the app to decide this."
     public let isSupported: Bool
     public let decidability: Decidability
-    /// The lifetimes to offer instead of the full one, 5 minutes to the request's maximum.
+    /// The lifetimes to offer instead of the full one, 5 minutes to the request's maximum. Ask
+    /// `lifetimes(for:)`: one run has none.
     public let shorterLifetimes: [Duration]
     /// Set when a box refused an earlier decision and the request can be decided again.
     public let lastRefusal: BoxRefusal?
@@ -128,11 +156,17 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
     public let rawJSON: String
     public let digest: String
     public let boxKeyFingerprint: String?
+    /// `nil`: the request offers no scopes. Then there is nothing to pick.
+    public let scopes: ScopeOffer?
+    /// What can be allowed or refused by itself, from the verified bytes. `nil`: a yes is for
+    /// everything, because the box or the hub takes no other.
+    public let partial: PartialChoice?
 
     public init(
         id: String, box: String, boxIsEnforced: Bool?, content: RequestContent?, failure: VerificationFailure?,
         isSupported: Bool, decidability: Decidability, shorterLifetimes: [Duration], lastRefusal: BoxRefusal?,
-        rawJSON: String, digest: String, boxKeyFingerprint: String?
+        rawJSON: String, digest: String, boxKeyFingerprint: String?, scopes: ScopeOffer? = nil,
+        partial: PartialChoice? = nil
     ) {
         self.id = id
         self.box = box
@@ -146,6 +180,13 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
         self.rawJSON = rawJSON
         self.digest = digest
         self.boxKeyFingerprint = boxKeyFingerprint
+        self.scopes = scopes
+        self.partial = partial
+    }
+
+    /// The lifetimes to offer with the scope that is picked, `DecisionProviding.scope`.
+    public func lifetimes(for scope: GrantScope?) -> [Duration] {
+        scope == .once || scope == nil && scopes != nil ? [] : shorterLifetimes
     }
 
     /// From signed fields only: tier `strong` or severity `high`. An unreadable request counts.
@@ -163,14 +204,50 @@ public struct RequestModel: Hashable, Sendable, Identifiable {
 
     public var canDeny: Bool { decidability == .onThisDevice }
 
-    /// The capabilities the owner has to tick before approve, as positions in
-    /// `content.capabilities`: on a dangerous request every one that is not automatic, or all of
-    /// them when none needs him by itself. Empty for any other request.
+    /// The capabilities the owner has to tick before approve when he can only take everything, as
+    /// positions in `content.capabilities`: on a dangerous request every one that is not automatic,
+    /// or all of them when none needs him by itself. Empty for any other request, and when he can
+    /// allow a part (`partial`).
     public var capabilitiesToConfirm: Set<Int> {
-        guard isDangerous, let capabilities = content?.capabilities else { return [] }
+        guard partial == nil, isDangerous, let capabilities = content?.capabilities else { return [] }
         let asked = capabilities.indices.filter { capabilities[$0].verdict != .auto }
         return Set(asked.isEmpty ? Array(capabilities.indices) : asked)
     }
+
+    /// Everything with a tick, as positions. With `partial` a missing tick means refused, without it
+    /// that approve waits.
+    public var tickable: Set<Int> { partial?.pickable ?? capabilitiesToConfirm }
+
+    /// The ticks a request starts with: with `partial` all of them, on a dangerous request only what
+    /// is automatic. Without `partial` none.
+    public var startingTicks: Set<Int> {
+        guard let partial else { return [] }
+        return isDangerous ? partial.pickable.filter { isAutomatic($0) } : partial.pickable
+    }
+
+    /// What a yes with these ticks says.
+    public func answer(with ticks: Set<Int>) -> ApprovalAnswer {
+        let all = Set((content?.capabilities ?? []).indices)
+        guard let partial else {
+            return ApprovalAnswer(allowed: all, refused: [], ticked: all.count, tickable: all.count, worksAsApp: false)
+        }
+        /// A capability that is listed twice counts once.
+        func count(_ positions: Set<Int>) -> Int { Set(positions.map { partial.same(as: $0) }).count }
+        let allowed = partial.allowed(by: ticks)
+        return ApprovalAnswer(
+            allowed: allowed, refused: partial.refused(by: ticks),
+            ticked: count(allowed.intersection(partial.pickable)), tickable: count(partial.pickable),
+            worksAsApp: partial.worksAsApp(with: ticks))
+    }
+
+    /// Whether these ticks give the agent something it does not get by itself. A yes to nothing is a no.
+    func givesSomething(_ ticks: Set<Int>) -> Bool {
+        guard let partial else { return true }
+        let asked = partial.pickable.filter { !isAutomatic($0) }
+        return !ticks.isDisjoint(with: asked.isEmpty ? partial.pickable : asked)
+    }
+
+    private func isAutomatic(_ position: Int) -> Bool { content?.capabilities[position].verdict == .auto }
 }
 
 // MARK: - Deciding
@@ -183,7 +260,12 @@ public struct ResolutionModel: Hashable, Sendable {
     public let decidedBy: DecidedBy
     public let deviceName: String?
     public let at: Date
+    /// The owner's note.
     public let note: String?
+    /// Why an orchestrator decided this by itself: `decidedBy` is `orchestrator`. An agent's words,
+    /// and nothing the owner said.
+    public let orchestratorReason: AgentText?
+    /// `note` as the hub reports it. It goes to where it belongs by `decidedBy`.
     public init(
         state: RequestState, decision: DecisionVerdict?, decidedBy: DecidedBy, deviceName: String?, at: Date,
         note: String?
@@ -193,7 +275,31 @@ public struct ResolutionModel: Hashable, Sendable {
         self.decidedBy = decidedBy
         self.deviceName = deviceName
         self.at = at
-        self.note = note
+        let isOrchestrators = decidedBy == .orchestrator
+        self.note = isOrchestrators ? nil : note
+        orchestratorReason = isOrchestrators ? note.map(AgentText.init) : nil
+    }
+}
+
+/// What a yes says, as positions in `content.capabilities`. The screen shows this, and what is signed is
+/// the same.
+public struct ApprovalAnswer: Hashable, Sendable {
+    /// The ticked ones, and those that come along with them (`PartialChoice.included`).
+    public let allowed: Set<Int>
+    /// Hand these back in `ApprovalOptions.refused`.
+    public let refused: Set<Int>
+    /// For "Allow 1 of 2".
+    public let ticked: Int
+    public let tickable: Int
+    /// Pushes and pull requests of the agent will appear under the name of the box's App and not the
+    /// owner's. Say so next to the ticks.
+    public let worksAsApp: Bool
+    public init(allowed: Set<Int>, refused: Set<Int>, ticked: Int, tickable: Int, worksAsApp: Bool) {
+        self.allowed = allowed
+        self.refused = refused
+        self.ticked = ticked
+        self.tickable = tickable
+        self.worksAsApp = worksAsApp
     }
 }
 
@@ -205,11 +311,23 @@ public struct DecisionReceipt: Hashable, Sendable {
     public let digest: String
     /// The grant an approval made or activated.
     public let grant: GrantRef?
-    public init(decision: DecisionVerdict, at: Date, digest: String, grant: GrantRef?) {
+    /// What a job's request was approved for. `nil` for any other decision.
+    public let scope: GrantScope?
+    /// What the signed decision allows. Empty for a denial.
+    public let allowed: [RequestedCapability]
+    /// What an approval left out. Empty when it allows everything, and for a denial.
+    public let refused: [RequestedCapability]
+    public init(
+        decision: DecisionVerdict, at: Date, digest: String, grant: GrantRef?, scope: GrantScope? = nil,
+        allowed: [RequestedCapability] = [], refused: [RequestedCapability] = []
+    ) {
         self.decision = decision
         self.at = at
         self.digest = digest
         self.grant = grant
+        self.scope = scope
+        self.allowed = allowed
+        self.refused = refused
     }
 }
 
@@ -258,13 +376,23 @@ public enum DecisionNotice: Hashable, Sendable {
 
 /// What the owner may add to an approval.
 public struct ApprovalOptions: Hashable, Sendable {
-    /// One of `RequestModel.shorterLifetimes`, `nil` for the full lifetime.
+    /// One of `RequestModel.lifetimes(for: scope)`, `nil` for the full lifetime.
     public var lifetime: Duration?
     /// One line of at most 200 characters. The agent reads it.
     public var note: String?
-    public init(lifetime: Duration? = nil, note: String? = nil) {
+    /// `DecisionProviding.scope` as it is on screen. Another value approves nothing. `nil` on a
+    /// request that offers scopes means `once`.
+    public var scope: GrantScope?
+    /// `DecisionProviding.answer.refused` as it is on screen. Another value approves nothing, so a
+    /// screen that does not show what is refused can only approve everything.
+    public var refused: Set<Int>
+    public init(
+        lifetime: Duration? = nil, note: String? = nil, scope: GrantScope? = nil, refused: Set<Int> = []
+    ) {
         self.lifetime = lifetime
         self.note = note
+        self.scope = scope
+        self.refused = refused
     }
 }
 
@@ -279,7 +407,13 @@ public enum ApprovalReadiness: Hashable, Sendable {
     case notConnected
     /// These capabilities are not ticked yet.
     case unconfirmed(Set<Int>)
-    /// Not on screen, or in the first second there. It starts again when the request changes.
+    /// The request offers no `once`, and the owner has not picked what it does offer.
+    case noScopePicked
+    /// Of a request that can be approved in part nothing is ticked, or only what the owner's rules
+    /// allow anyway. Offer deny.
+    case nothingAllowed
+    /// Not on screen, or in the first second there. It starts again when the request or the picked
+    /// scope changes.
     case settling
 }
 
@@ -297,19 +431,30 @@ public protocol DecisionProviding: AnyObject, Observable {
     /// Rises when other bytes than before are shown. Go to the top and empty the note then; the
     /// ticks are cleared here.
     var revision: Int { get }
-    /// The capabilities the owner ticked, as positions in `content.capabilities`.
+    /// The capabilities that are ticked, as positions in `content.capabilities`. They start as
+    /// `RequestModel.startingTicks`, and start again when the request changes.
     var confirmed: Set<Int> { get }
+    /// What a yes with these ticks says now. Show what it refuses.
+    var answer: ApprovalAnswer { get }
+    /// The scope picked for a job's request, at first `RequestModel.scopes.preselected`. `nil` when
+    /// the request offers none, or while nothing is picked.
+    var scope: GrantScope? { get }
     /// For the approve button.
     var readiness: ApprovalReadiness { get }
+    /// While `phase` is `working`: signed, so nobody is asked for anything any more, and on its way.
+    var isSending: Bool { get }
 
     /// Call it with `true` when the request appears and `false` when it goes. Approve works only
     /// in between, and leaving takes a presence prompt down.
     func setOnScreen(_ isOnScreen: Bool)
-    /// Ticks or unticks a capability of `shown`.
+    /// Ticks or unticks one of `shown.tickable`.
     func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel)
+    /// Picks one of `shown.scopes.choices`. Another pick than before makes approve wait a second
+    /// again.
+    func pick(_ scope: GrantScope, of shown: RequestModel)
     func reload() async
-    /// Shows the presence prompt once, then signs and sends. Does nothing unless `readiness` is
-    /// `ready` and the options are allowed.
+    /// Shows the presence prompt once, unless `SessionProviding.presence` says that it will not, then
+    /// signs and sends. Does nothing unless `readiness` is `ready` and the options are allowed.
     func approve(_ shown: RequestModel, _ options: ApprovalOptions) async
     /// No prompt.
     func deny(_ shown: RequestModel, note: String?) async
@@ -334,6 +479,26 @@ public enum ListState: Hashable, Sendable {
     case stale(asOf: Date?, HubProblem)
 }
 
+/// A request that is over, for reading only: nothing here can be decided or opened for a decision.
+/// How it ended is what the hub reports.
+public struct EarlierRequestModel: Hashable, Sendable, Identifiable {
+    public let id: String
+    public let box: String
+    /// Written by cylinder. Only reported by the hub when `content` is `nil`.
+    public let title: String
+    /// From signed bytes that verify now, the agent's words included. `nil` when they do not, for
+    /// example because the box left the roster: then there is no agent text to show.
+    public let content: RequestContent?
+    public let resolution: ResolutionModel
+    public init(id: String, box: String, title: String, content: RequestContent?, resolution: ResolutionModel) {
+        self.id = id
+        self.box = box
+        self.title = title
+        self.content = content
+        self.resolution = resolution
+    }
+}
+
 @MainActor
 public protocol PendingProviding: AnyObject, Observable {
     var state: ListState { get }
@@ -352,6 +517,9 @@ public protocol PendingProviding: AnyObject, Observable {
     func bringBack(_ requestID: String)
     /// When the owner was last asked, for the many times nothing is pending.
     var lastAskedAt: Date? { get }
+    /// The last requests that are over, newest first, at most 20. Loaded after `requests` and apart
+    /// from them: while that takes time or fails this keeps its last content, or is empty.
+    var earlier: [EarlierRequestModel] { get }
     func refresh() async
 }
 
@@ -399,13 +567,27 @@ public struct GrantModel: Hashable, Sendable, Identifiable {
     public let ending: GrantEnding?
     /// When the box last told the hub about it.
     public let reportedAt: Date
+    /// What the owner approved a job's request for: one run, or until the job of `parent` ends.
+    /// `nil` for any other grant.
+    public let scope: GrantScope?
+    /// What the job said it would run. The agent's words.
+    public let command: AgentCommand?
+    /// When the agent began to use it, right after the approval. `nil` before that. `createdAt` is when
+    /// it was asked for.
+    public let startedAt: Date?
+    /// When it was approved. `nil` from a box of before contract 1.11: then only the request's
+    /// `ResolutionModel.at` says it.
+    public let decidedAt: Date?
+    /// What a partial approval left out. `capabilities`, `repos` and `mode` are what the grant has.
+    public let refused: [RequestedCapability]
     public init(
         id: GrantRef, state: GrantState, tier: Tier, title: String, summary: String,
         explanation: AgentExplanation?, claimedJob: AgentText?, claimedHarness: AgentText?,
         requester: RequesterRole, profile: String?, repos: [String], mode: String,
         capabilities: [RequestedCapability], decidedBy: DecidedBy?, deviceName: String?, parent: GrantRef?,
         children: [GrantRef], createdAt: Date, lastUsedAt: Date?, idleExpiresAt: Date?, maxExpiresAt: Date?,
-        ending: GrantEnding?, reportedAt: Date
+        ending: GrantEnding?, reportedAt: Date, scope: GrantScope? = nil, command: AgentCommand? = nil,
+        startedAt: Date? = nil, decidedAt: Date? = nil, refused: [RequestedCapability] = []
     ) {
         self.id = id
         self.state = state
@@ -430,6 +612,11 @@ public struct GrantModel: Hashable, Sendable, Identifiable {
         self.maxExpiresAt = maxExpiresAt
         self.ending = ending
         self.reportedAt = reportedAt
+        self.scope = scope
+        self.command = command
+        self.startedAt = startedAt
+        self.decidedAt = decidedAt
+        self.refused = refused
     }
 }
 
@@ -503,6 +690,8 @@ public struct ActivityEventModel: Hashable, Sendable, Identifiable {
     public let action: String
     public let title: String
     public let detail: String?
+    /// Why an orchestrator decided this by itself, instead of `detail`. An agent's words.
+    public let orchestratorReason: AgentText?
     public let tier: Tier?
     public let decidedBy: DecidedBy?
     public let deviceName: String?
@@ -511,6 +700,7 @@ public struct ActivityEventModel: Hashable, Sendable, Identifiable {
     public let profile: String?
     public let grant: GrantRef?
     public let requestID: String?
+    /// `detail` as the hub reports it. It goes to where it belongs by `decidedBy`.
     public init(
         id: Int64, level: ActivityLevel, at: Date, box: String, action: String, title: String, detail: String?,
         tier: Tier?, decidedBy: DecidedBy?, deviceName: String?, claimedJob: AgentText?, profile: String?,
@@ -522,7 +712,9 @@ public struct ActivityEventModel: Hashable, Sendable, Identifiable {
         self.box = box
         self.action = action
         self.title = title
-        self.detail = detail
+        let isOrchestrators = decidedBy == .orchestrator
+        self.detail = isOrchestrators ? nil : detail
+        orchestratorReason = isOrchestrators ? detail.map(AgentText.init) : nil
         self.tier = tier
         self.decidedBy = decidedBy
         self.deviceName = deviceName
@@ -887,6 +1079,8 @@ public protocol SessionProviding: AnyObject, Observable {
     var roster: any RosterProviding { get }
     var notifications: any NotificationsProviding { get }
     var push: any PushProviding { get }
+    /// Whether the next approval asks for Face ID or Touch ID.
+    var presence: any PresenceProviding { get }
     /// Follows one request. Ask once per screen and keep the result.
     func decision(for requestID: String) -> any DecisionProviding
 
@@ -916,6 +1110,36 @@ public protocol SessionProviding: AnyObject, Observable {
     func unpair() async
 }
 
+/// Whether the next yes asks for the owner's face or finger. On an iPhone one Face ID can count for five
+/// minutes; each approval is still a signature of its own. A Mac asks every time.
+@MainActor
+public protocol PresenceProviding: AnyObject, Observable {
+    /// Until when approvals ask for nothing. `nil`: the next one asks. It never moves later, and becomes
+    /// `nil` when the phone locks, after `forget`, and when the time is over.
+    var rememberedUntil: Date? { get }
+    /// `false`: every approval asks, always.
+    var canRemember: Bool { get }
+    /// The next approval asks again.
+    func forget()
+}
+
+extension PresenceProviding {
+    /// While this is `false` nothing stands between a touch and the signature: the screen has to ask for
+    /// more than a tap.
+    public var willAsk: Bool { rememberedUntil == nil }
+}
+
+/// Tells that the phone locks. The app has one, because only UIKit knows it.
+@MainActor
+public protocol LockWatching: AnyObject, Sendable {
+    /// Set by the session. Call it when the phone locks, and as soon as you could no longer notice that.
+    var onLock: () -> Void { get set }
+    /// The app went to the background while a Face ID is remembered: stay awake to watch, or call
+    /// `onLock` when that is not possible.
+    func appLeft()
+    func appIsBack()
+}
+
 /// What an app passes in. Everything about the build comes from its Info.plist.
 public struct SessionConfiguration: Sendable {
     public let platform: DevicePlatform
@@ -929,12 +1153,16 @@ public struct SessionConfiguration: Sendable {
     public let notifier: (any NotificationDelivery)?
     /// `nil` unless the build carries the push entitlement.
     public let push: PushConfiguration?
+    /// Lets one Face ID count for five minutes, on an iPhone. `nil`: every approval asks. Pass one only
+    /// with screens on which a yes without Face ID takes more than a tap (`PresenceProviding.willAsk`).
+    public let lockWatch: (any LockWatching)?
     /// Replaces the network in tests: the fake hub's transport. `nil` in the apps.
     public let transport: (@Sendable (HubEndpoint) -> any HubTransport)?
     public let now: @Sendable () -> Date
     public init(
         platform: DevicePlatform = .current, deviceModel: String, cacheDirectory: URL, keyStore: any KeyStore,
         notifier: (any NotificationDelivery)? = nil, push: PushConfiguration? = nil,
+        lockWatch: (any LockWatching)? = nil,
         transport: (@Sendable (HubEndpoint) -> any HubTransport)? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -944,6 +1172,7 @@ public struct SessionConfiguration: Sendable {
         self.keyStore = keyStore
         self.notifier = notifier
         self.push = push
+        self.lockWatch = lockWatch
         self.transport = transport
         self.now = now
     }
@@ -967,10 +1196,11 @@ public enum DeviceAdminPhase: Hashable, Sendable {
     case starting
     /// Show the link as a QR code.
     case offer(link: String, expiresAt: Date)
-    /// Compare the words with the device's screen, then confirm in the prompt of `cy`.
+    /// A device took the offer. `cy` now asks up to three times, each time with six words of which some
+    /// are wrong on purpose; the right ones are only on the device's own screen. There are none here, so
+    /// that no screen of this Mac can give them away.
     /// `replaces`: the device id of the same name that goes away.
-    case claimed(
-        name: String, platform: DevicePlatform, presence: DevicePresence, words: [String], replaces: String?)
+    case claimed(name: String, platform: DevicePlatform, presence: DevicePresence, replaces: String?)
     case confirmed(deviceID: String)
     case removing(name: String)
     case removed(name: String)

@@ -8,7 +8,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-SOURCES=(CylinderApproverKit/Sources/ApproverUI ApproverMac ApproverIOS ApproverWidget ApproverNotificationService)
+SOURCES=(CylinderApproverKit/Sources/ApproverUI Gallery/Sources ApproverMac ApproverIOS ApproverWidget ApproverNotificationService)
 ALLOWLIST=Config/glass-allowlist.txt
 
 # Never, also not in a file of the allowlist: "what it is|pattern".
@@ -17,6 +17,7 @@ never=(
   'a custom background of a bar or sheet|\.(toolbarBackground|toolbarBackgroundVisibility|toolbarColorScheme|presentationBackground)\('
   'a custom background of a bar or sheet|(UITabBar|UINavigationBar|UIToolbar|UIBar)Appearance|barTintColor|titlebarAppearsTransparent'
   'the tab bar is hidden, as for a hand-built one|\.toolbar\( *\.hidden *, *for: *\.tabBar'
+  'the tab bar is hidden|\.toolbarVisibility\([^)]*\.tabBar'
   'code for a system before 26.0|[#@](un)?available\([^)]*(iOS|macOS) *(1[0-9]|2[0-6])([^0-9]|$)'
 )
 # Only in a file of the allowlist.
@@ -102,6 +103,7 @@ Text("x").toolbarBackgroundVisibility(.hidden, for: .tabBar)
 Text("x").presentationBackground(.thinMaterial)
 let look = UITabBarAppearance()
 TabView {}.toolbar(.hidden, for: .tabBar)
+ScrollView {}.toolbarVisibility(.hidden, for: .tabBar)
 Button("x") {}.buttonStyle(.glass(.clear))
 if #available(iOS 26.0, *) {} else {}
 @available(macOS 15, *) struct Old {}

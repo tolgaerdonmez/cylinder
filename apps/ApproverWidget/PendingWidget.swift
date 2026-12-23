@@ -38,8 +38,9 @@ struct Provider: TimelineProvider {
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
         let identity = AppIdentity(info: Bundle.main.infoDictionary)
         // The gallery shows an example before anything is paired.
-        let known = context.isPreview ? nil : identity.flatMap { WidgetSnapshot.load(from: $0.cacheDirectory()) }
-        completion(known.map { Self.entries(for: $0)[0] } ?? placeholder(in: context))
+        let example = WidgetSnapshot(pending: 2, nextExpiryAt: .now.addingTimeInterval(40 * 60), asOf: .now)
+        let known = identity.flatMap { WidgetSnapshot.load(from: $0.cacheDirectory()) }
+        completion(Self.entries(for: context.isPreview ? example : known)[0])
     }
 
     func getTimeline(in context: Context, completion: @escaping @Sendable (Timeline<Entry>) -> Void) {
@@ -67,7 +68,7 @@ struct PendingView: View {
 
     var body: some View {
         switch family {
-        case .accessoryInline: Label(words, systemImage: "key")
+        case .accessoryInline: Label { Text(inline) } icon: { Image(systemName: "key") }
         case .accessoryCircular: circle
         case .accessoryRectangular: details.font(.caption)
         default: square
@@ -78,12 +79,24 @@ struct PendingView: View {
         ZStack {
             AccessoryWidgetBackground()
             VStack(spacing: 0) {
-                Image(systemName: "key").font(.caption2)
-                Text(isPaired ? "\(waiting)" : "–").font(.title2.bold()).widgetAccentable()
+                HStack(spacing: 2) {
+                    Image(systemName: "key").font(.caption2)
+                    Text(isPaired ? "\(waiting)" : "–").font(.title3.bold()).widgetAccentable()
+                }
+                if let asOf = entry.asOf { Text(asOf, style: .time).font(.caption2).minimumScaleFactor(0.6) }
             }
+            .lineLimit(1)
+            .padding(4)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(words)
+        .accessibilityLabel(inline)
+    }
+
+    /// One line with the age, because old counts look like new ones.
+    private var inline: String {
+        guard let asOf = entry.asOf else { return words }
+        let time = asOf.formatted(date: .omitted, time: .shortened)
+        return waiting == 0 ? "None at \(time)" : "\(waiting) waiting at \(time)"
     }
 
     private var square: some View {
@@ -107,7 +120,7 @@ struct PendingView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(words).font(.headline).minimumScaleFactor(0.7)
             if waiting > 0, let end = entry.nextExpiryAt {
-                Text("Until \(end, style: .time)")
+                Text("\(waiting == 1 ? "Ends" : "First ends") \(end, style: .time)")
             }
             if let asOf = entry.asOf {
                 Text("As of \(asOf, style: .time)").foregroundStyle(.secondary)

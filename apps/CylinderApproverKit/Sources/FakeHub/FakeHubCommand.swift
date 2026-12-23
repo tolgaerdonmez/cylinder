@@ -22,7 +22,8 @@ public enum FakeHubCommand {
         Type a scene to change to it, or:
           request <name>   a new request arrives        pair       a new pairing link
           yes, no          answer a waiting device      remove     remove the paired devices
-          help, quit
+          decisions        what the devices answered    help, quit
+          orchestrator <request id>                     the orchestrator approves it
         """
 
     struct Options: Equatable {
@@ -169,12 +170,28 @@ public enum FakeHubCommand {
                     try? await hub.removeDevice(device.entry.id)
                     say("removed \(device.entry.name)")
                 }
+            case "decisions":
+                let answers = await hub.receivedDecisions.compactMap { signed -> String? in
+                    guard let body = signed.body, let fields = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+                    else { return nil }
+                    return fields["decision"] as? String
+                }
+                say("decisions: \(answers.joined(separator: " "))")
             case "request":
                 guard words.count == 2, let sample = SampleRequest(rawValue: words[1]) else {
                     say("requests: \(SampleRequest.allCases.map(\.rawValue).joined(separator: ", "))")
                     break
                 }
                 if let row = try? await hub.addRequest(sample.request(now: hub.now)) { say("\(row.id): \(row.title)") }
+            case "orchestrator":
+                guard words.count == 2 else {
+                    say("which request? orchestrator <id>")
+                    break
+                }
+                do {
+                    try await hub.orchestratorDecides(words[1], .approve, reason: FakeHub.orchestratorsReason)
+                    say("the orchestrator approved \(words[1])")
+                } catch { say("\(error)") }
             case let word?:
                 guard words.count == 1, let scene = FakeScene(rawValue: word) else {
                     say("'\(line)'? Type help. Scenes: \(FakeScene.allCases.map(\.rawValue).joined(separator: ", "))")

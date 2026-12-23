@@ -8,7 +8,8 @@ import Foundation
 public enum KeyRole: String, Sendable, CaseIterable {
     /// API calls, deny, commands. No prompt, usable after the first unlock.
     case auth
-    /// Approve. One presence prompt per signature.
+    /// Approve. Each approval is its own signature, and each needs presence: a prompt, or on an
+    /// iPhone the Face ID of the last five minutes (`PresenceMemory`).
     case decide
     /// Key agreement for a later relay. Registered at pairing, unused in milestone 1.
     case kem
@@ -43,7 +44,18 @@ public protocol DeviceKeys: Sendable {
     /// Signs with the decide key. Every `sign` shows `prompt` once; cancelling the task takes the
     /// prompt down and throws `KeyError.presenceCancelled`. Use it only while the request screen
     /// or the pairing screen is in the foreground.
-    func decide(prompt: PresencePrompt) -> any MessageSigner
+    ///
+    /// `isRemembered`: a Face ID that `presenceMemory` holds is used instead of the prompt, and the
+    /// one of this prompt starts it. Without a memory it changes nothing.
+    func decide(prompt: PresencePrompt, isRemembered: Bool) -> any MessageSigner
+    /// `nil`: every signature asks. So it is on every Mac, for a key without Face ID or Touch ID, and
+    /// for an iPhone app that runs on a Mac.
+    var presenceMemory: PresenceMemory? { get }
+}
+
+extension DeviceKeys {
+    /// Always asks, and nothing is remembered.
+    public func decide(prompt: PresencePrompt) -> any MessageSigner { decide(prompt: prompt, isRemembered: false) }
 }
 
 /// Everything that decides whom this device trusts. It is stored only in the Keychain item, next
@@ -161,11 +173,14 @@ public enum KeyStores {
 
     #if DEBUG
     /// Software keys in memory, for tests, previews and the fake hub. Not in release builds.
-    /// `onPresence` runs once per signature with a decide key; throw from it to play a cancel.
+    /// `onPresence` runs once per prompt; throw from it to play a cancel. With `platform` `ios` the
+    /// keys remember a Face ID as an iPhone does, by the clock `uptime`.
     public static func inMemory(
-        onPresence: @escaping @Sendable (PresencePrompt) async throws(KeyError) -> Void = { _ in }
+        platform: DevicePlatform = .current,
+        onPresence: @escaping @Sendable (PresencePrompt) async throws(KeyError) -> Void = { _ in },
+        uptime: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) -> any KeyStore {
-        KeyStoresImplementation.inMemory(onPresence: onPresence)
+        KeyStoresImplementation.inMemory(platform: platform, uptime: uptime, onPresence: onPresence)
     }
     #endif
 }

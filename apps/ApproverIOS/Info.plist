@@ -30,6 +30,16 @@
 	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Face ID confirms each approval.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>The camera reads the pairing code on your Mac.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

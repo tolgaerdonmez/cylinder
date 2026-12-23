@@ -188,17 +188,26 @@ final class Rig {
     let folder = FileManager.default.temporaryDirectory.appending(path: "approver-core-\(UUID().uuidString)")
     let platform: DevicePlatform
     let push: PushConfiguration?
+    let lockWatch: PlayedLock?
     var session: Session
     let others = OtherAddresses()
 
     init(
         _ scene: FakeScene = .quiet, platform: DevicePlatform = .ios, push: PushConfiguration? = nil,
-        keys: (any KeyStore)? = nil
+        keys: (any KeyStore)? = nil, lockWatch: PlayedLock? = nil
     ) {
         hub = FakeHubs.make(scene: scene, now: Clock.start)
         wire = Wire(hub.transport)
         let prompts = prompts
-        self.keys = keys ?? KeyStores.inMemory { (prompt) async throws(KeyError) in try await prompts.show(prompt) }
+        let clock = clock
+        let start = (ContinuousClock.now, clock.now)
+        self.keys =
+            keys
+            ?? KeyStores.inMemory(
+                platform: platform,
+                onPresence: { (prompt) async throws(KeyError) in try await prompts.show(prompt) },
+                uptime: { start.0.advanced(by: .seconds(clock.now.timeIntervalSince(start.1))) })
+        self.lockWatch = lockWatch
         self.platform = platform
         self.push = push
         session = Session(
@@ -212,7 +221,7 @@ final class Rig {
         let (wire, clock, others) = (wire, clock, others)
         return SessionConfiguration(
             platform: platform, deviceModel: "test1,1", cacheDirectory: folder, keyStore: keys, notifier: notifier,
-            push: push, transport: { others[$0.description] ?? wire }, now: { clock.now })
+            push: push, lockWatch: lockWatch, transport: { others[$0.description] ?? wire }, now: { clock.now })
     }
 
     /// The app is started again: same keys and files.
@@ -247,9 +256,9 @@ final class Rig {
     /// Paired, in front and with every list loaded.
     static func live(
         _ scene: FakeScene, platform: DevicePlatform = .ios, address: String = Rig.tailnet,
-        tiers: [Tier] = [.word, .strong]
+        tiers: [Tier] = [.word, .strong], lockWatch: PlayedLock? = nil
     ) async throws -> Rig {
-        let rig = Rig(scene, platform: platform)
+        let rig = Rig(scene, platform: platform, lockWatch: lockWatch)
         try await rig.pair(hub: address, tiers: tiers)
         await rig.goLive()
         return rig
@@ -293,13 +302,16 @@ final class Rig {
 extension DecisionFlow {
     func tickAll() {
         guard let request else { return }
-        for capability in request.capabilitiesToConfirm { confirm(capability, true, of: request) }
+        for capability in request.tickable { confirm(capability, true, of: request) }
     }
 
     /// Everything a careful owner does.
     func tickAndApprove(_ options: ApprovalOptions = ApprovalOptions()) async throws {
         tickAll()
         #expect(readiness == .ready)
+        // As a screen does: it hands back what it shows as refused.
+        var options = options
+        options.refused = answer.refused
         await approve(try #require(request), options)
     }
 }
@@ -309,4 +321,16 @@ extension SignedObject {
     var fields: [String: Any] {
         (try? JSONSerialization.jsonObject(with: body ?? Data())) as? [String: Any] ?? [:]
     }
+}
+
+/// The phone's lock, as an app reports it.
+@MainActor
+final class PlayedLock: LockWatching {
+    var onLock: () -> Void = {}
+    /// The system gives no time in the background.
+    var isBlind = false
+    private(set) var isWatching = false
+    nonisolated init() {}
+    func appLeft() { if isBlind { onLock() } else { isWatching = true } }
+    func appIsBack() { isWatching = false }
 }

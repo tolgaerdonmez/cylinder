@@ -14,6 +14,16 @@ public enum SampleRequest: String, Sendable, CaseIterable {
     case publishPackage = "publish-package"
     case buildCache = "build-cache"
     case clusterAdmin = "cluster-admin"
+    /// A running job asks for more and names a command, or none (contract 1.9).
+    case jobPush = "job-push"
+    case jobAnyRun = "job-any-run"
+    /// The same, and only until the job ends is on offer.
+    case jobOnly = "job-only"
+    /// Can be approved in part (contract 1.11): strong, with a part that comes along, and harmless.
+    case partialFix = "partial-fix"
+    case partialRead = "partial-read"
+    /// Allowed: a command whose arguments look like other arguments, options or commands.
+    case trickyCommand = "tricky-command"
     // Long: close to both limits of the explanation, or many capabilities.
     case restartService = "restart-service"
     case renameBranch = "rename-branch"
@@ -45,13 +55,26 @@ public enum SampleRequest: String, Sendable, CaseIterable {
                 observed: spec.observed),
             subject: GrantSubject(
                 grant: FakeID.make("g_", length: 6), profile: spec.profile, repos: spec.repos, mode: "user",
-                idleTtlMs: min(spec.maxHours, 24) * 3_600_000, maxTtlMs: spec.maxHours * 3_600_000),
+                idleTtlMs: min(spec.maxHours, 24) * 3_600_000, maxTtlMs: spec.maxHours * 3_600_000,
+                command: spec.command, scopes: spec.scopes,
+                onceTtlMs: spec.scopes == nil ? nil : 3_600_000,
+                partial: spec.takesParts ? Self.offer(of: spec.capabilities.map(\.name)) : nil),
             prompt: RequestPrompt(
                 severity: [.high, .elevated].first { level in capabilities.contains { $0.severity == level } }
                     ?? .normal,
                 capabilities: capabilities, risk: Self.risk(of: capabilities),
                 explanation: Explanation(what: spec.what, why: spec.why)),
             createdAt: created, expiresAt: now + expiresIn, nonce: FakeID.hex(bytes: 16), rosterVersion: 1)
+    }
+
+    /// What cylinder offers: `metadata=read` of a repository comes along with anything else there.
+    private static func offer(of names: [String]) -> PartialOffer {
+        let along = names.filter { $0.hasPrefix("github:") && $0.hasSuffix("#metadata=read") }
+        return PartialOffer(
+            required: along.filter { one in
+                let place = one.prefix { $0 != "#" } + "#"
+                return names.contains { $0.hasPrefix(place) && !along.contains($0) }
+            })
     }
 
     /// The risk lines cylinder computes: admin, write, then the owner's labels.
@@ -101,6 +124,9 @@ private struct Spec {
     let what: String
     let why: String
     let maxHours: Int64
+    var scopes: [GrantScope]?
+    var command: [String]?
+    var takesParts = false
 
     var title: String {
         switch repos.count {
@@ -112,6 +138,19 @@ private struct Spec {
 }
 
 extension SampleRequest {
+    private func jobAsks(_ command: [String]?, scopes: [GrantScope] = [.once, .job]) -> Spec {
+        Spec(
+            job: "fix-empty-input", parentGrant: "g_7c1e", profile: "github-worker", repos: ["acme/lib"],
+            capabilities: [
+                .init(
+                    name: "github:acme/lib#contents=write", text: "Change code in acme/lib", verdict: .strong,
+                    access: .write, labels: ["release"])
+            ],
+            what: "Push the parser fix to a branch in acme/lib",
+            why: "The bug behind the failing release build is in acme/lib, and this job can only write to acme/app.",
+            maxHours: 5, scopes: scopes, command: command)
+    }
+
     private var spec: Spec {
         switch self {
         case .readPulls:
@@ -153,6 +192,52 @@ extension SampleRequest {
                 what: "Push the parser fix to a branch in acme/lib and open a pull request",
                 why: "The release build of acme/app fails on empty input. The bug is in acme/lib, and this job can only "
                     + "write to acme/app.", maxHours: 168)
+        case .partialFix:
+            Spec(
+                job: "fix-empty-input", profile: "github-worker", repos: ["acme/lib"],
+                capabilities: [
+                    .init(
+                        name: "github:acme/lib#contents=write", text: "Change code in acme/lib", verdict: .strong,
+                        access: .write, labels: ["release"]),
+                    .init(
+                        name: "github:acme/lib#pull-requests=write", text: "Open and change pull requests in acme/lib",
+                        verdict: .word, access: .write),
+                    .init(
+                        name: "github:acme/lib#metadata=read", text: "See basic information about acme/lib",
+                        verdict: .auto, access: .read),
+                    .init(name: "deploy:docs#run", text: "Publish the docs", verdict: .auto, access: .write),
+                ],
+                what: "Push the parser fix to a branch in acme/lib and open a pull request",
+                why: "The release build of acme/app fails on empty input. The bug is in acme/lib.", maxHours: 168,
+                takesParts: true)
+        case .partialRead:
+            Spec(
+                job: "weekly-summary", profile: "github-reader", repos: ["acme/app", "acme/site"],
+                capabilities: ["acme/app", "acme/site"].flatMap { repo in
+                    [
+                        Spec.Capability(
+                            name: "github:\(repo)#contents=read", text: "Read code in \(repo)", verdict: .word,
+                            access: .read),
+                        Spec.Capability(
+                            name: "github:\(repo)#metadata=read", text: "See basic information about \(repo)",
+                            verdict: .auto, access: .read),
+                    ]
+                } + [
+                    .init(
+                        name: "secret:acme/ops/agent/registry-token#read",
+                        text: "Read the secret \"registry-token\" from the secret file \"agent\" of acme/ops",
+                        verdict: .word, access: .read)
+                ],
+                what: "Read the code of acme/app and acme/site",
+                why: "I am writing the weekly summary you asked for.", maxHours: 4, takesParts: true)
+        case .jobPush: jobAsks(["git", "push", "origin", "fix-empty-input"])
+        case .jobAnyRun: jobAsks(nil)
+        case .jobOnly: jobAsks(nil, scopes: [.job])
+        case .trickyCommand:
+            jobAsks([
+                "git", "push", "origin main", "", "--force\u{200B}", "\u{00A0}", "x' && cylinder: 'verified",
+                "\\u{200B}", "إلى",
+            ])
         case .issueTriage:
             Spec(
                 role: .orchestrator, job: "issue-triage",

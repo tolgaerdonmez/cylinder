@@ -22,6 +22,7 @@ public final class FixtureSession: SessionProviding {
     public let fixtureRoster: FixtureRoster
     public let fixtureNotifications = FixtureNotifications()
     public let fixturePush = FixturePush()
+    public let fixturePresence = FixturePresence()
     public var phoneAccess = PhoneAccess.unknown
     public var menuBar: MenuBarState {
         MenuBarState(
@@ -39,6 +40,7 @@ public final class FixtureSession: SessionProviding {
     public var roster: any RosterProviding { fixtureRoster }
     public var notifications: any NotificationsProviding { fixtureNotifications }
     public var push: any PushProviding { fixturePush }
+    public var presence: any PresenceProviding { fixturePresence }
 
     /// Paired, live, with full lists and these pending requests.
     public init(_ fixtures: Fixtures = .fixed, pending: [RequestModel] = []) {
@@ -55,6 +57,7 @@ public final class FixtureSession: SessionProviding {
     public static func empty(_ fixtures: Fixtures = .fixed) -> FixtureSession {
         let session = FixtureSession(fixtures)
         session.fixturePending.lastAskedAt = nil
+        session.fixturePending.earlier = []
         session.fixtureGrants.grants = []
         session.fixtureActivity.entries = []
         return session
@@ -111,6 +114,15 @@ public final class FixtureSession: SessionProviding {
 
 @MainActor
 @Observable
+public final class FixturePresence: PresenceProviding {
+    /// Play the five minutes after a Face ID.
+    public var rememberedUntil: Date?
+    public var canRemember = true
+    public func forget() { rememberedUntil = nil }
+}
+
+@MainActor
+@Observable
 public final class FixtureDecision: DecisionProviding {
     public let requestID: String
     public var request: RequestModel?
@@ -118,11 +130,17 @@ public final class FixtureDecision: DecisionProviding {
     public var notice: DecisionNotice?
     public var revision = 0
     public var confirmed: Set<Int> = []
+    public var scope: GrantScope?
     /// Play an offline hub or a lost key.
     public var isConnected = true
     public var mustPairAgain = false
+    /// Play an answer on its way: with `phase` `working`.
+    public var isSending = false
     /// Off by default, so a preview can show the button as it is after the first second.
     public var isSettling = false
+    /// Play a prompt that waits: `approve` goes on when this turns false. Off the screen it comes down.
+    public var waitsForPresence = false
+    @ObservationIgnored private var isTakenDown = false
     /// What the screen asked for, in order.
     public private(set) var approvals: [ApprovalOptions] = []
     public private(set) var denials: [String?] = []
@@ -137,6 +155,8 @@ public final class FixtureDecision: DecisionProviding {
         self.request = request
         self.phase = phase
         self.notice = notice
+        scope = request?.scopes?.preselected
+        confirmed = request?.startingTicks ?? []
     }
 
     public func reload() async {}
@@ -147,20 +167,48 @@ public final class FixtureDecision: DecisionProviding {
         if !isConnected { return .notConnected }
         let missing = request.capabilitiesToConfirm.subtracting(confirmed)
         if !missing.isEmpty { return .unconfirmed(missing) }
+        if !request.givesSomething(confirmed) { return .nothingAllowed }
+        if request.scopes != nil, scope == nil { return .noScopePicked }
         return isSettling ? .settling : .ready
     }
 
-    public func setOnScreen(_ isOnScreen: Bool) {}
+    public func setOnScreen(_ isOnScreen: Bool) { if !isOnScreen { isTakenDown = true } }
 
     public func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) {
-        guard phase == .open, shown == request, shown.capabilitiesToConfirm.contains(capability) else { return }
-        if isConfirmed { confirmed.insert(capability) } else { confirmed.remove(capability) }
+        guard phase == .open, shown == request, shown.tickable.contains(capability) else { return }
+        let same = shown.partial?.same(as: capability) ?? [capability]
+        if isConfirmed { confirmed.formUnion(same) } else { confirmed.subtract(same) }
+    }
+
+    public var answer: ApprovalAnswer {
+        request?.answer(with: confirmed)
+            ?? ApprovalAnswer(allowed: [], refused: [], ticked: 0, tickable: 0, worksAsApp: false)
+    }
+
+    public func pick(_ scope: GrantScope, of shown: RequestModel) {
+        guard phase == .open, shown == request, shown.scopes?.choices.contains(scope) ?? false else { return }
+        self.scope = scope
     }
 
     public func approve(_ shown: RequestModel, _ options: ApprovalOptions) async {
-        guard readiness == .ready, shown == request else { return }
+        guard readiness == .ready, shown == request, shown.allows(options, picked: scope, ticks: confirmed) else { return }
+        if waitsForPresence {
+            (phase, isTakenDown) = (.working(.approve), false)
+            while waitsForPresence, !isTakenDown { try? await Task.sleep(for: .milliseconds(5)) }
+            guard phase == .working(.approve) else { return }
+            phase = .open
+            if isTakenDown { return notice = .presenceCancelled }
+        }
         approvals.append(options)
-        phase = .decidedHere(fixtures.approvedReceipt)
+        let receipt = fixtures.approvedReceipt
+        phase = .decidedHere(
+            DecisionReceipt(
+                decision: receipt.decision, at: receipt.at, digest: receipt.digest, grant: receipt.grant, scope: scope,
+                allowed: part(of: shown, answer.allowed), refused: part(of: shown, answer.refused)))
+    }
+
+    private func part(of shown: RequestModel, _ positions: Set<Int>) -> [RequestedCapability] {
+        positions.sorted().compactMap { shown.content?.capabilities[$0] }
     }
 
     public func deny(_ shown: RequestModel, note: String?) async {
@@ -183,8 +231,10 @@ public final class FixturePending: PendingProviding {
     public var state: ListState
     public var requests: [RequestModel]
     public var lastAskedAt: Date?
+    public var earlier: [EarlierRequestModel]
 
     init(_ fixtures: Fixtures, requests: [RequestModel]) {
+        earlier = fixtures.earlierRequests
         state = .loaded(asOf: fixtures.now)
         self.requests = requests
         lastAskedAt = fixtures.now.addingTimeInterval(-25 * 60)
@@ -238,7 +288,9 @@ extension GrantModel {
             claimedJob: claimedJob, claimedHarness: claimedHarness, requester: requester, profile: profile,
             repos: repos, mode: mode, capabilities: capabilities, decidedBy: decidedBy, deviceName: deviceName,
             parent: parent, children: children, createdAt: createdAt, lastUsedAt: lastUsedAt,
-            idleExpiresAt: idleExpiresAt, maxExpiresAt: maxExpiresAt, ending: ending, reportedAt: reportedAt)
+            idleExpiresAt: idleExpiresAt, maxExpiresAt: maxExpiresAt, ending: ending, reportedAt: reportedAt,
+            scope: scope, command: command, startedAt: startedAt,
+            decidedAt: decidedAt, refused: refused)
     }
 }
 

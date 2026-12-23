@@ -35,8 +35,9 @@ let package = Package(
         .testTarget(name: "ApprovalKeysTests", dependencies: ["ApprovalKeys"]),
         .testTarget(name: "HubClientTests", dependencies: ["HubClient"]),
         .testTarget(name: "FakeHubTests", dependencies: ["FakeHub"]),
-        .testTarget(name: "ApproverCoreTests", dependencies: ["ApproverCore", "FakeHub"]),
-        .testTarget(name: "ApproverUITests", dependencies: ["ApproverUI"]),
+        // With ApproverUI for the deck on a real session.
+        .testTarget(name: "ApproverCoreTests", dependencies: ["ApproverCore", "ApproverUI", "FakeHub"]),
+        .testTarget(name: "ApproverUITests", dependencies: ["ApproverUI", "ApprovalKeys"]),
     ],
     swiftLanguageModes: [.v6]
 )
