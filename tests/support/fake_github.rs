@@ -253,7 +253,7 @@ impl Fake {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Req>> {
+pub fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Req>> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     if reader.read_line(&mut line)? == 0 {
@@ -355,7 +355,7 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn json_response(
+pub fn json_response(
     stream: &mut TcpStream,
     status: u16,
     body: &Value,

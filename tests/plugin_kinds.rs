@@ -6,6 +6,7 @@
 //! not asked. While `$HOME/offline` exists, "the other system" does not answer.
 
 mod approval_support;
+mod fake_tailscale;
 mod plugin_support;
 mod support;
 
@@ -22,7 +23,9 @@ use cylinder::output::CyResult;
 use cylinder::plugins::cli::{PluginCommand, run as plugin_run};
 use cylinder::plugins::kinds::Kinds;
 use cylinder::presence::Fixed;
-use plugin_support::script;
+use cylinder_plugin_host::{Bridge, Host, HostError, HostOptions, Installed};
+use fake_tailscale::{CLIENT_ID, CLIENT_SECRET, FakeTailscale, TAG};
+use plugin_support::{repo, script};
 use serde_json::{Value, json};
 use support::{EXPLAINED, Env, show};
 
@@ -719,6 +722,23 @@ fn holding(dir: &Path, text: &str) -> Vec<PathBuf> {
     found
 }
 
+/// The command lines of all processes.
+fn command_lines() -> String {
+    if cfg!(target_os = "linux") {
+        // The Linux build sandbox has no `ps`.
+        let all = std::fs::read_dir("/proc").unwrap().flatten();
+        let read = all.filter_map(|p| std::fs::read(p.path().join("cmdline")).ok());
+        return read
+            .map(|line| String::from_utf8_lossy(&line).into_owned())
+            .collect();
+    }
+    let ps = std::process::Command::new("ps")
+        .args(["-Ao", "args="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&ps.stdout).into_owned()
+}
+
 #[test]
 fn run_leaves_the_credential_nowhere() {
     let env = Env::new();
@@ -746,11 +766,12 @@ fn run_leaves_the_credential_nowhere() {
     let state_file = secrets.join("state.json");
     let root = std::fs::canonicalize(env.dir.path()).unwrap();
     assert_eq!(holding(&root, KEY), std::slice::from_ref(&state_file));
-    let args = std::process::Command::new("ps")
-        .args(["-Ao", "args="])
-        .output()
-        .unwrap();
-    assert!(!show(&args).contains(KEY), "a credential in argv");
+    let args = command_lines();
+    assert!(
+        args.contains("CYLINDER_SECRETS_DIR"),
+        "the run is among them"
+    );
+    assert!(!args.contains(KEY), "a credential in argv");
     let pid = rustix::process::Pid::from_child(&child);
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     child.wait().unwrap();
@@ -1195,4 +1216,151 @@ async fn bound_to_version_disabling_expires_what_waits() {
     };
     assert_eq!(plugin_run(command, &env.app(), true).await, 0);
     assert_eq!(state(&env, v["grant"].as_str().unwrap()), "expired");
+}
+
+// The sample `plugins/samples/tailscale`, against a fake of Tailscale's API
+
+/// The sample by itself, as the host runs it.
+struct Sample {
+    api: FakeTailscale,
+    host: Host,
+    _runtime: cylinder_core::Runtime,
+}
+
+impl Sample {
+    async fn start() -> Self {
+        let api = FakeTailscale::start();
+        let config = json!({ "client_id": CLIENT_ID, "api": api.url });
+        let dir = repo().join("plugins/samples/tailscale");
+        let options = HostOptions {
+            confined: true,
+            ..HostOptions::default()
+        };
+        let host = Host::builder(Bridge::new()).options(options).build();
+        host.install(Installed::from_dir(&dir).unwrap().with_config(config));
+        let runtime = cylinder_core::Runtime::new();
+        host.load(&runtime.ctx()).await;
+        Self {
+            api,
+            host,
+            _runtime: runtime,
+        }
+    }
+
+    async fn ask(&self, method: &str, mut params: Value) -> Result<Value, HostError> {
+        params["fiber"] = json!({ "id": "f_1", "kind": "grant", "record": {} });
+        if params.get("secrets").is_none() {
+            params["secrets"] = json!({ "oauth_client_secret": CLIENT_SECRET });
+        }
+        self.host.plugin("tailscale").request(method, params).await
+    }
+
+    /// A key for `run`, which may live for ten minutes.
+    async fn issue(&self, capability: &str, run: &str) -> Result<Value, HostError> {
+        let until = jiff::Timestamp::now().as_millisecond() + 600_000;
+        let params = json!({ "provider": "tailscale", "capability": capability, "run": run,
+                             "expires_at": until });
+        self.ask("provider/issue", params).await
+    }
+
+    async fn take_back(&self, run: &str, handle: Value) -> Result<Value, HostError> {
+        let params = json!({ "kind": "tailscale.tailscale.revoke", "effect_id": 1, "roots": {},
+                             "version": 1, "payload": { "capability": JOIN, "run": run },
+                             "handle": handle });
+        self.ask("compensate", params).await
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.api.state().keys.iter().map(|k| k.id.clone()).collect()
+    }
+}
+
+#[tokio::test]
+async fn tailscale_sample_makes_one_narrow_key_and_deletes_it() {
+    let sample = Sample::start().await;
+    let given = sample.issue(JOIN, "r_0a1b").await.unwrap();
+    assert_eq!(
+        given["variables"],
+        json!({ "TS_AUTHKEY": "tskey-auth-k1CNTRL-PLANTED" })
+    );
+    let asked = sample.api.state().keys[0].asked.clone();
+    assert_eq!(asked["description"], "cylinder run r-0a1b");
+    let seconds = asked["expirySeconds"].as_i64().unwrap();
+    assert!((590..=600).contains(&seconds), "{asked}");
+    assert_eq!(
+        asked["capabilities"]["devices"]["create"],
+        json!({ "reusable": false, "ephemeral": true, "preauthorized": true, "tags": [TAG] })
+    );
+    // The handle is shown when a take-back fails: it names the key and opens nothing.
+    let handle = &given["handle"];
+    assert_eq!(handle["key_id"], "k1CNTRL");
+    assert!(!handle.to_string().contains("PLANTED-"), "{handle}");
+    assert!(!handle.to_string().contains(CLIENT_SECRET), "{handle}");
+    sample.take_back("r_0a1b", handle.clone()).await.unwrap();
+    assert_eq!(sample.keys(), Vec::<String>::new());
+    // A key that a device used is gone by itself: "not found" is no failure.
+    sample.take_back("r_0a1b", handle.clone()).await.unwrap();
+}
+
+#[tokio::test]
+async fn tailscale_sample_finds_the_key_whose_answer_was_lost() {
+    let sample = Sample::start().await;
+    sample.issue(JOIN, "r_other").await.unwrap();
+    sample.api.state().lose_answer = true;
+    sample.issue(JOIN, "r_lost").await.unwrap_err();
+    assert_eq!(sample.keys(), ["k1CNTRL", "k2CNTRL"]);
+    sample.take_back("r_lost", Value::Null).await.unwrap();
+    assert_eq!(sample.keys(), ["k1CNTRL"], "only the key of that run");
+    sample.take_back("r_never", Value::Null).await.unwrap();
+    assert_eq!(sample.keys(), ["k1CNTRL"]);
+}
+
+/// What it cannot take back is an error, and never "done".
+#[tokio::test]
+async fn tailscale_sample_says_when_a_key_may_still_work() {
+    let sample = Sample::start().await;
+    let given = sample.issue(JOIN, "r_1").await.unwrap();
+    let mut handle = given["handle"].clone();
+    sample.api.state().down = true;
+    for handle in [handle.clone(), Value::Null] {
+        let why = sample.take_back("r_1", handle).await.unwrap_err();
+        assert!(why.to_string().contains("(500)"), "{why}");
+    }
+    sample.api.state().down = false;
+    // Another tailnet's "not found" would say nothing about this key.
+    handle["client_id"] = json!("kANOTHERclient");
+    let why = sample
+        .take_back("r_1", handle.clone())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.contains("k1CNTRL") && why.contains("kANOTHERclient"),
+        "{why}"
+    );
+    // Long after its end it opens nothing, and nobody has to be asked.
+    let before = sample.api.state().requests.len();
+    handle["expires"] = json!(1);
+    sample.take_back("r_1", handle).await.unwrap();
+    assert_eq!(sample.api.state().requests.len(), before);
+}
+
+#[tokio::test]
+async fn tailscale_sample_refuses_without_naming_a_secret() {
+    let sample = Sample::start().await;
+    for (capability, says) in [
+        ("tailscale:tag:x#join", "is no tag"),
+        ("tailscale:../acl#join", "is no tag"),
+        ("tailscale:prod#join", "not permitted (400)"),
+    ] {
+        let why = sample.issue(capability, "r_1").await.unwrap_err();
+        assert!(why.to_string().contains(says), "{capability}: {why}");
+    }
+    let params = json!({ "provider": "tailscale", "capability": JOIN, "run": "r_1", "expires_at": 1,
+                         "secrets": { "oauth_client_secret": "tskey-client-WRONG" } });
+    let why = sample.ask("provider/issue", params).await.unwrap_err();
+    let why = why.to_string();
+    assert!(why.contains("accept the OAuth client"), "{why}");
+    assert!(!why.contains("tskey"), "{why}");
+    assert_eq!(sample.keys(), Vec::<String>::new());
 }
