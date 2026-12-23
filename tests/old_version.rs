@@ -166,7 +166,7 @@ fn an_older_version_beside_a_kind() {
     )
     .unwrap();
     let answer =
-        "echo '{\"variables\":{\"TS_AUTHKEY\":\"tskey-1\"},\"handle\":{\"key_id\":\"k1\"}}'";
+        "echo '{\"variables\":{\"TS_AUTHKEY\":\"not-a-key-1\"},\"handle\":{\"key_id\":\"k1\"}}'";
     script(&dir, "issue.sh", answer);
     script(&dir, "revoke.sh", "[ -e \"$HOME/online\" ]");
     let rule = |c: &str| format!("[[rule]]\ncapability = \"{c}\"\nverdict = \"auto\"\n");

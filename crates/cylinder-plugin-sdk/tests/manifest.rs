@@ -487,12 +487,12 @@ fn script_kinds_need_the_scripts_that_are_run() {
 fn credentials_are_not_shown() {
     use cylinder_plugin_sdk::protocol::{Hidden, ProviderIssueResult};
     let result = ProviderIssueResult {
-        variables: Hidden([("KEY".to_owned(), "tskey-1".to_owned())].into()),
+        variables: Hidden([("KEY".to_owned(), "not-a-key-1".to_owned())].into()),
         ..ProviderIssueResult::default()
     };
     let shown = format!("{result:?}");
     assert!(
-        shown.contains("KEY") && !shown.contains("tskey-1"),
+        shown.contains("KEY") && !shown.contains("not-a-key-1"),
         "{shown}"
     );
 }

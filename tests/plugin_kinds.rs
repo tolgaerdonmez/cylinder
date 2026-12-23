@@ -34,7 +34,7 @@ const ALLOW_INSTALL: &str =
 const JOIN: &str = "tailscale:agent-ci#join";
 const WORDS: &str = "Plugin tailscale: Join your tailnet as a device with the tag agent-ci";
 /// What every key the test plugins hand out starts with.
-const KEY: &str = "tskey-auth-PLANTED";
+const KEY: &str = "not-a-key-auth-PLANTED";
 
 const ACCESS: &str = "[providers.tailscale.access.join]\n\
                       words = \"Join your tailnet as a device with the tag {resource}\"\n\
@@ -42,7 +42,7 @@ const ACCESS: &str = "[providers.tailscale.access.join]\n\
 const PROFILE: &str = "[profiles.tailnet-ci]\ncapabilities = [\"tailscale:agent-ci#join\"]\n";
 
 /// The body of an `issue` script that hands out a key of its own for every call.
-const HANDS_OUT: &str = "printf '{\"variables\":{\"TS_AUTHKEY\":\"tskey-auth-PLANTED-%s\"},\
+const HANDS_OUT: &str = "printf '{\"variables\":{\"TS_AUTHKEY\":\"not-a-key-auth-PLANTED-%s\"},\
                          \"handle\":{\"key_id\":\"k%s\"}}' \"$n\" \"$n\"";
 
 fn manifest(name: &str, version: &str, kind: &str, access: &str) -> String {
@@ -747,10 +747,14 @@ fn run_leaves_the_credential_nowhere() {
         "[\"TS_AUTHKEY\"]\nfiles = [\"state.json\"]",
     );
     let text = manifest("tailscale", "1.0.0", "", &access);
-    let both = "printf '{\"variables\":{\"TS_AUTHKEY\":\"tskey-auth-%s\"},\"files\":\
-                {\"state.json\":\"tskey-auth-%s\"},\"handle\":{\"key_id\":\"k1\"}}' PLANTED PLANTED";
+    let both = "printf '{\"variables\":{\"TS_AUTHKEY\":\"not-a-key-auth-%s\"},\"files\":\
+                {\"state.json\":\"not-a-key-auth-%s\"},\"handle\":{\"key_id\":\"k1\"}}' PLANTED PLANTED";
+    // Of this run only: another process of the machine may name the value the other tests use.
+    let own = format!("PLANTED-{}", std::process::id());
+    let key = format!("not-a-key-auth-{own}");
+    let both = both.replace("PLANTED", &own);
     let src = env.dir.path().join("src");
-    install(&env, &plugin(&src, "tailscale", &text, both));
+    install(&env, &plugin(&src, "tailscale", &text, &both));
     configure(&env, PROFILE);
     rules(&env, &rule("tailscale:*#join", "auto"));
     let id = active(&env);
@@ -765,18 +769,18 @@ fn run_leaves_the_credential_nowhere() {
     let secrets = env.ws.join(&id).join("secrets");
     let state_file = secrets.join("state.json");
     let root = std::fs::canonicalize(env.dir.path()).unwrap();
-    assert_eq!(holding(&root, KEY), std::slice::from_ref(&state_file));
+    assert_eq!(holding(&root, &key), std::slice::from_ref(&state_file));
     let args = command_lines();
     assert!(
         args.contains("CYLINDER_SECRETS_DIR"),
         "the run is among them"
     );
-    assert!(!args.contains(KEY), "a credential in argv");
+    assert!(!args.contains(&key), "a credential in argv");
     let pid = rustix::process::Pid::from_child(&child);
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
     child.wait().unwrap();
     assert!(!secrets.exists());
-    assert_eq!(holding(&root, KEY), Vec::<PathBuf>::new());
+    assert_eq!(holding(&root, &key), Vec::<PathBuf>::new());
     assert_eq!(revoked(&env).len(), 1);
 }
 
@@ -885,20 +889,20 @@ fn run_crash_of_kind() {
 fn answer_checked() {
     for (answer, says) in [
         (
-            r#"{"variables":{"TS_AUTHKEY":"tskey-auth-PLANTED","PATH":"/tmp"},"handle":{"key_id":"k1"}}"#,
+            r#"{"variables":{"TS_AUTHKEY":"not-a-key-auth-PLANTED","PATH":"/tmp"},"handle":{"key_id":"k1"}}"#,
             "the variable PATH, which its manifest does not declare",
         ),
         (
-            r#"{"variables":{"TS_AUTHKEY":"tskey-auth-PLANTED"},"files":{"../x":"y"},"handle":{"key_id":"k1"}}"#,
+            r#"{"variables":{"TS_AUTHKEY":"not-a-key-auth-PLANTED"},"files":{"../x":"y"},"handle":{"key_id":"k1"}}"#,
             "a file, which its manifest does not declare",
         ),
         (r#"{"handle":{"key_id":"k1"}}"#, "no variable TS_AUTHKEY"),
         (
-            r#"{"variables":{"TS_AUTHKEY":"tskey-auth-PLANTED"},"handle":{"k":"tskey-auth-PLANTED"}}"#,
+            r#"{"variables":{"TS_AUTHKEY":"not-a-key-auth-PLANTED"},"handle":{"k":"not-a-key-auth-PLANTED"}}"#,
             "its handle holds a credential",
         ),
-        (r#"{"tskey-auth-PLANTED":1}"#, "may hold only"),
-        ("tskey-auth-PLANTED", "stdout is not JSON"),
+        (r#"{"not-a-key-auth-PLANTED":1}"#, "may hold only"),
+        ("not-a-key-auth-PLANTED", "stdout is not JSON"),
     ] {
         let env = Env::new();
         let text = manifest("tailscale", "1.0.0", "", ACCESS);
@@ -1281,7 +1285,7 @@ async fn tailscale_sample_makes_one_narrow_key_and_deletes_it() {
     let given = sample.issue(JOIN, "r_0a1b").await.unwrap();
     assert_eq!(
         given["variables"],
-        json!({ "TS_AUTHKEY": "tskey-auth-k1CNTRL-PLANTED" })
+        json!({ "TS_AUTHKEY": "not-a-key-auth-k1CNTRL-PLANTED" })
     );
     let asked = sample.api.state().keys[0].asked.clone();
     assert_eq!(asked["description"], "cylinder run r-0a1b");
@@ -1294,7 +1298,7 @@ async fn tailscale_sample_makes_one_narrow_key_and_deletes_it() {
     // The handle is shown when a take-back fails: it names the key and opens nothing.
     let handle = &given["handle"];
     assert_eq!(handle["key_id"], "k1CNTRL");
-    assert!(!handle.to_string().contains("PLANTED-"), "{handle}");
+    assert!(!handle.to_string().contains("-PLANTED"), "{handle}");
     assert!(!handle.to_string().contains(CLIENT_SECRET), "{handle}");
     sample.take_back("r_0a1b", handle.clone()).await.unwrap();
     assert_eq!(sample.keys(), Vec::<String>::new());
@@ -1357,10 +1361,10 @@ async fn tailscale_sample_refuses_without_naming_a_secret() {
         assert!(why.to_string().contains(says), "{capability}: {why}");
     }
     let params = json!({ "provider": "tailscale", "capability": JOIN, "run": "r_1", "expires_at": 1,
-                         "secrets": { "oauth_client_secret": "tskey-client-WRONG" } });
+                         "secrets": { "oauth_client_secret": "not-a-key-client-WRONG" } });
     let why = sample.ask("provider/issue", params).await.unwrap_err();
     let why = why.to_string();
     assert!(why.contains("accept the OAuth client"), "{why}");
-    assert!(!why.contains("tskey"), "{why}");
+    assert!(!why.contains("not-a-key"), "{why}");
     assert_eq!(sample.keys(), Vec::<String>::new());
 }

@@ -1121,10 +1121,10 @@ mod tests {
         }
     }
 
-    const KEY: &str = "tskey-auth-0123456789";
+    const KEY: &str = "not-a-key-auth-PLANTED";
 
     fn check(o: &Offered, answer: Value) -> Result<Given, String> {
-        let client = [("client".to_owned(), "tskey-client-secret".to_owned())];
+        let client = [("client".to_owned(), "not-a-key-client-secret".to_owned())];
         checked(answer, o, &Hidden(client.into())).and_then(|(given, _)| given)
     }
 
@@ -1157,7 +1157,7 @@ mod tests {
             ("/handle", json!({ "key": KEY }), "holds a credential"),
             (
                 "/handle",
-                json!({ "c": "tskey-client-secret" }),
+                json!({ "c": "not-a-key-client-secret" }),
                 "holds a credential",
             ),
             ("/handle", json!("x".repeat(MAX_HANDLE)), "longer than"),
@@ -1191,7 +1191,7 @@ mod tests {
             json!({ "variables": { "TS_AUTHKEY": KEY }, "handle": [KEY] }),
         ] {
             let why = check(&o, bad.clone()).err().unwrap();
-            assert!(!why.contains("tskey"), "{bad}: {why}");
+            assert!(!why.contains("not-a-key"), "{bad}: {why}");
         }
     }
 

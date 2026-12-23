@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use crate::support::fake_github::{Req, json_response, read_request};
 
 pub const CLIENT_ID: &str = "kPLANTEDclient";
-pub const CLIENT_SECRET: &str = "tskey-client-kPLANTEDclient-PLANTEDsecret";
+pub const CLIENT_SECRET: &str = "not-a-key-client-PLANTED";
 /// The tag the OAuth client may use.
 pub const TAG: &str = "tag:agent-ci";
-const TOKEN: &str = "tskey-api-PLANTEDtoken";
+const TOKEN: &str = "not-a-key-api-PLANTED";
 
 /// An auth key.
 #[derive(Debug, Clone)]
@@ -117,7 +117,7 @@ impl FakeTailscale {
                 }
                 state.made += 1;
                 let id = format!("k{}CNTRL", state.made);
-                let key = format!("tskey-auth-{id}-PLANTED");
+                let key = format!("not-a-key-auth-{id}-PLANTED");
                 state.keys.push(Key {
                     id: id.clone(),
                     asked: asked.clone(),
