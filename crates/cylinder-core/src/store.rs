@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 /// The schema version this build writes (`PRAGMA user_version`).
 pub const SCHEMA_VERSION: i64 = 1;
 
+/// The `tag` columns are not used; they stay so that versions that name them can open the file.
 const SCHEMA: &str = r"
 CREATE TABLE fibers (
     id TEXT PRIMARY KEY,
