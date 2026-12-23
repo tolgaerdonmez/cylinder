@@ -77,6 +77,8 @@ public final class Deck: Answering {
     override var followed: [Card] { Array(cards.prefix(3)) }
     override var all: [Card] { cards + leaving + answered }
     override var change: Animation? { .snappy(duration: 0.3) }
+    override var changeOfTick: Animation? { .snappy(duration: 0.22) }
+    override var changeByHand: Animation? { .snappy }
 
     override func update() {
         super.update()

@@ -311,19 +311,23 @@ public struct PairingView<Scanner: View>: View {
 struct PairingLook: ViewModifier {
     #if os(macOS)
     static let edge = Size.page
+    static let edges = Edge.Set.horizontal
     static let above: CGFloat = 0
     static let place = Alignment.topLeading
     static let tone = AnyShapeStyle(Ink.quiet)
     @MainActor static var symbol: Font { Letters.large }
     @MainActor static var title: Font { Letters.title }
+    @MainActor static var smallTitle: Font { Letters.title }
     func body(content: Content) -> some View { content.font(Letters.plain) }
     #else
     static let edge = Metrics.pad
+    static let edges = Edge.Set.all
     static let above: CGFloat = 12
     static let place = Alignment.center
     static let tone = AnyShapeStyle(.tint)
     static let symbol = Font.system(.largeTitle)
     static let title = Font.title.weight(.bold)
+    static let smallTitle = Font.title2.weight(.semibold)
     func body(content: Content) -> some View { content }
     #endif
 }

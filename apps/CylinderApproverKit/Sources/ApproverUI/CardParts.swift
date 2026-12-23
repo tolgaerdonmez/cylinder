@@ -153,7 +153,8 @@ struct CareNote<Actions: View>: View {
                 .whole()
             }
             .accessibilityElement(children: .combine)
-            if Actions.self != EmptyView.self { buttons }
+            // On a tinted box the empty row is its lower edge.
+            if !isFlat || Actions.self != EmptyView.self { buttons }
         }
         .padding(isFlat ? 0 : Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)

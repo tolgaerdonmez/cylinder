@@ -65,6 +65,9 @@ public class Answering {
     var undoTime: Duration { pace.undo }
     /// How a change comes in that is not a motion of its own.
     var change: Animation? { nil }
+    /// The same for a tick, and for what else he sets, sends again or ends.
+    var changeOfTick: Animation? { change }
+    var changeByHand: Animation? { change }
     /// Puts `cards` into their order, with those that are new in the hub's list.
     func arrange(_ listed: [RequestModel]) {}
     /// Other bytes, or nothing to decide any more: what the hand is about to do is not for this.
@@ -227,7 +230,7 @@ public class Answering {
 
     func tick(_ position: Int, of card: Card) {
         guard card.motion == .resting, let drawn = card.drawn else { return }
-        withAnimation(change) {
+        withAnimation(changeOfTick) {
             card.decision?.confirm(position, !drawn.ticks.contains(position), of: drawn.request)
             _ = card.take(nil)
         }
@@ -236,7 +239,7 @@ public class Answering {
 
     func pick(_ scope: GrantScope, of card: Card) {
         guard card.motion == .resting, let request = card.request else { return }
-        withAnimation(change) {
+        withAnimation(changeByHand) {
             card.decision?.pick(scope, of: request)
             // One run has its own end: a time picked before must not go along unseen.
             card.lifetime = nil
@@ -308,7 +311,7 @@ public class Answering {
         }
     }
 
-    private func remove(_ outcome: Outcome) { withAnimation(change) { outcomes.removeAll { $0 === outcome } } }
+    private func remove(_ outcome: Outcome) { withAnimation(changeByHand) { outcomes.removeAll { $0 === outcome } } }
 
     /// The denial goes out. When it does not, its card comes back.
     private func send(_ outcome: Outcome) async {
@@ -327,7 +330,7 @@ public class Answering {
         guard let card = current, card.motion == .resting, case .notDelivered(let verdict) = card.stand,
             let decision = card.decision
         else { return }
-        withAnimation(change) { card.motion = .asking }
+        withAnimation(changeByHand) { card.motion = .asking }
         Task {
             await decision.sendAgain()
             guard cards.contains(where: { $0 === card }) else { return }
@@ -354,7 +357,7 @@ public class Answering {
         guard outcome.ended == nil, case .decidedHere(let receipt) = outcome.card.phase, let grant = receipt.grant
         else { return }
         Feel.now(.arm)
-        withAnimation(change) {
+        withAnimation(changeByHand) {
             outcome.ended = grant
             outcome.until = .now + pace.told / .seconds(1)
         }
