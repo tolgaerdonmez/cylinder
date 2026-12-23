@@ -31,7 +31,7 @@ use crate::support::{Env, Setup};
 /// Now, for boxes on a test clock.
 pub const T: i64 = 1_797_175_000_000;
 
-pub const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]\n";
+pub const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n";
 
 /// The owner key in memory, behind a fixed presence answer.
 pub struct TestOwner {

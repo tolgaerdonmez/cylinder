@@ -570,9 +570,10 @@ async fn approve(
     let id = device.newest(id).await?;
     let request = device.request(&id).await?;
     show(&request);
+    let partial = request.subject.partial.clone().unwrap_or_default();
     constraints.capabilities = constraints
         .capabilities
-        .map(|only| partial::complete(&request.capabilities(), &only));
+        .map(|only| partial::complete(&partial.required, &only));
     let constraints = (constraints != Constraints::default()).then_some(constraints);
     let signed = device.sign_decision(&request, Verb::Approve, note, constraints, with_auth_key)?;
     outcome(device.post_decision(&id, &signed).await?)

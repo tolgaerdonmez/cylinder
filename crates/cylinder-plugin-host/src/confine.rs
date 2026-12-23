@@ -1,6 +1,7 @@
-//! Plugins that judge requests or hand out access ([`crate::HostOptions::confined`]): an environment
-//! without anything of the caller, a process group that is stopped as a whole, and a limit on what they may
-//! write. It keeps a hanging or flooding plugin from costing more than its time; it is no sandbox.
+//! Plugins that judge requests or hand out access ([`crate::HostOptions::confined`]): an
+//! environment without anything of the caller, a process group that is stopped as a whole, and a
+//! limit on what they may write. It keeps a hanging or flooding plugin from costing more than its
+//! time; it is no sandbox.
 
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::process::{Child, Command};

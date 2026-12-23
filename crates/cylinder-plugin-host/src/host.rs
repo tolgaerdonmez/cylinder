@@ -1,10 +1,9 @@
 //! The host: installed plugins as runtime fibers, wired from their manifests.
 //!
 //! Loading a plugin registers, as effects of its fiber, everything its manifest declares -
-//! service proxies, forwarding listeners, journal compensators, commands and whatever the
-//! application's [`Extension`]s add - without starting anything. The plugin's process (or, for a
-//! script plugin, its first script) starts on the first call into it, after its tree is checked
-//! against its pin. [`Host::prepare`] starts the listeners of events a command is about to fire,
+//! service proxies, forwarding listeners, journal compensators and commands - without starting
+//! anything. The plugin's process (or, for a script plugin, its first script) starts on the first
+//! call into it, after its tree is checked against its pin. [`Host::prepare`] starts the listeners of events a command is about to fire,
 //! so security listeners are up (or the command fails) before it acts.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -131,15 +130,13 @@ impl Default for HostOptions {
 /// Takes the credentials the application knows out of a text.
 pub type ScrubFn = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-/// Application-specific registrations for every loaded plugin. Runs inside the plugin's fiber, so what it registers is undone at unload.
-pub trait Extension: Send + Sync + 'static {
-    /// Registers stubs for `plugin` in `ctx`.
-    ///
-    /// # Errors
-    ///
-    /// Why the plugin cannot load.
-    fn apply(&self, plugin: &PluginRef, ctx: &Ctx) -> Result<(), String>;
-}
+/// Reads the secrets a kind of a plugin needs, for one call: the plugin, the kind, the names from its
+/// manifest and the fiber the call is about.
+pub type SecretsFn = Arc<
+    dyn Fn(String, String, Vec<String>, FiberRecord) -> BoxFuture<'static, Result<Hidden, BoxError>>
+        + Send
+        + Sync,
+>;
 
 struct Live {
     ctx: Ctx,
@@ -155,9 +152,9 @@ struct Inner {
     bridge: Bridge,
     options: HostOptions,
     journal: Option<Arc<Journal>>,
-    extensions: Vec<Arc<dyn Extension>>,
     log: Option<LogFn>,
     scrub: Option<ScrubFn>,
+    secrets: Option<SecretsFn>,
     plugins: Mutex<BTreeMap<String, Arc<Installed>>>,
     live: Mutex<HashMap<String, Live>>,
     spawned: Mutex<Vec<String>>,
@@ -195,9 +192,9 @@ pub struct HostBuilder {
     bridge: Bridge,
     options: HostOptions,
     journal: Option<Arc<Journal>>,
-    extensions: Vec<Arc<dyn Extension>>,
     log: Option<LogFn>,
     scrub: Option<ScrubFn>,
+    secrets: Option<SecretsFn>,
 }
 
 impl HostBuilder {
@@ -212,13 +209,6 @@ impl HostBuilder {
     #[must_use]
     pub fn journal(mut self, journal: Arc<Journal>) -> Self {
         self.journal = Some(journal);
-        self
-    }
-
-    /// Adds an extension.
-    #[must_use]
-    pub fn extension(mut self, extension: Arc<dyn Extension>) -> Self {
-        self.extensions.push(extension);
         self
     }
 
@@ -237,6 +227,14 @@ impl HostBuilder {
         self
     }
 
+    /// Reads what a kind's take-back step needs with `secrets`. Without it, or when it fails, a step
+    /// that needs a secret fails before the plugin is started.
+    #[must_use]
+    pub fn secrets(mut self, secrets: SecretsFn) -> Self {
+        self.secrets = Some(secrets);
+        self
+    }
+
     /// The host.
     #[must_use]
     pub fn build(self) -> Host {
@@ -245,9 +243,9 @@ impl HostBuilder {
                 bridge: self.bridge,
                 options: self.options,
                 journal: self.journal,
-                extensions: self.extensions,
                 log: self.log,
                 scrub: self.scrub,
+                secrets: self.secrets,
                 plugins: Mutex::new(BTreeMap::new()),
                 live: Mutex::new(HashMap::new()),
                 spawned: Mutex::new(Vec::new()),
@@ -285,9 +283,9 @@ impl Host {
             bridge,
             options: HostOptions::default(),
             journal: None,
-            extensions: Vec::new(),
             log: None,
             scrub: None,
+            secrets: None,
         }
     }
 
@@ -540,6 +538,13 @@ impl Host {
         if let Some(journal) = &self.inner.journal {
             for (kind, (version, fields)) in m.kinds() {
                 let plugin = plugin.clone();
+                let needs = m
+                    .providers
+                    .iter()
+                    .find(|(provider, _)| m.provider_kind(provider) == kind)
+                    .filter(|(_, decl)| !decl.secrets.is_empty())
+                    .map(|(provider, decl)| (provider.clone(), decl.secrets.clone()));
+                let read = self.inner.secrets.clone();
                 journal.compensator_dynamic(
                     ctx,
                     DynamicKind {
@@ -548,10 +553,19 @@ impl Host {
                         validate: Arc::new(move |v| fields.validate(v)),
                     },
                     move |c: DynCompensation| {
-                        let plugin = plugin.clone();
+                        let (plugin, needs, read) = (plugin.clone(), needs.clone(), read.clone());
                         async move {
+                            let mut secrets = Hidden::default();
+                            if let Some((provider, names)) = needs {
+                                let read = read.ok_or("nothing here can read its secrets")?;
+                                let name = plugin.name().to_owned();
+                                secrets = read(name, provider, names, c.fiber.clone()).await?;
+                            }
                             plugin
-                                .request(method::COMPENSATE, to_value(&compensate_params(c)))
+                                .request(
+                                    method::COMPENSATE,
+                                    to_value(&compensate_params(c, secrets)),
+                                )
                                 .await
                                 .map(|_| ())
                                 .map_err(BoxError::from)
@@ -584,9 +598,6 @@ impl Host {
                     Ok(())
                 }),
             );
-        }
-        for extension in &self.inner.extensions {
-            extension.apply(&plugin, ctx)?;
         }
         Ok(())
     }
@@ -645,7 +656,7 @@ pub fn fiber_info(fiber: &FiberRecord) -> FiberInfo {
     }
 }
 
-fn compensate_params(c: DynCompensation) -> CompensateParams {
+fn compensate_params(c: DynCompensation, secrets: Hidden) -> CompensateParams {
     CompensateParams {
         kind: c.kind,
         effect_id: c.effect_id,
@@ -658,7 +669,7 @@ fn compensate_params(c: DynCompensation) -> CompensateParams {
         version: c.version,
         payload: c.payload,
         handle: c.handle,
-        secrets: Hidden::default(),
+        secrets,
     }
 }
 

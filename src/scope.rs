@@ -11,9 +11,10 @@ use cylinder_plugin_sdk::protocol::GuardReviewParams;
 
 use crate::app::App;
 use crate::host::Host;
-use crate::kernel::{Capability, Decision, Kernel, ProjectState, Requester};
+use crate::kernel::{Capability, Decision, Kernel, ProjectState, Requester, Verdict};
 use crate::output::{CyError, CyResult};
 use crate::plugins::guards::{self, Guards, Reviewed};
+use crate::plugins::kinds::{self, Kinds, Offered};
 use crate::policy::ProjectView;
 use crate::project::{ProjectId, acceptance};
 
@@ -94,11 +95,14 @@ impl ProjectScope {
 }
 
 /// How one request is decided: by the owner's rules for whoever asks, tightened by the own policy
-/// of every project it touches, tightened by the guards of installed plugins. `cy grant` and `cy policy check` both decide through this.
+/// of every project it touches, tightened by what the manifest of a plugin says about its own kinds,
+/// tightened by the guards of installed plugins. `cy grant` and `cy policy check` both decide through
+/// this.
 #[derive(Debug)]
 pub struct Decider {
     kernel: Kernel,
     guards: Guards,
+    kinds: Kinds,
     projects: Vec<ProjectScope>,
     /// Projects the owner listed whose policy could never be read, with the reason.
     pub unread: Vec<String>,
@@ -139,6 +143,7 @@ impl Decider {
         let mut decider = Self {
             kernel: owner.kernel(role),
             guards: Guards::of(app)?,
+            kinds: Kinds::behind(app, capabilities)?,
             projects: Vec::new(),
             unread: Vec::new(),
             views: Vec::new(),
@@ -203,18 +208,58 @@ impl Decider {
         self.views.iter().find(|v| v.id == *id)
     }
 
-    /// Decides `capability`: the strictest of the answer without any project and each project's.
+    /// Decides `capability`: the strictest of the answer without any project, each project's, and the
+    /// lowest level a plugin declares for its own kind. What nobody stands behind is denied.
     #[must_use]
     pub fn decide(&self, capability: &str) -> Decision {
         let mut decision = self.kernel.decide(capability);
         for project in &self.projects {
             decision = decision.stricter(project.decide(capability));
         }
+        let parsed = decision
+            .capability
+            .as_ref()
+            .and_then(|c| Capability::parse(c).ok());
+        match parsed.map(|c| self.kinds.offered(&c)) {
+            Some(Ok(Some(offered))) => {
+                decision.verdict = decision
+                    .verdict
+                    .stricter(offered.lowest.unwrap_or(Verdict::Auto));
+                decision.plugin = Some(offered);
+            }
+            Some(Err(e)) => {
+                decision.verdict = Verdict::Deny;
+                decision.reason.get_or_insert(e.message);
+            }
+            _ => {}
+        }
         decision
     }
 
+    /// What plugins offer of `capabilities`, each once, when somebody stands behind all of them.
+    ///
+    /// # Errors
+    ///
+    /// `grant.no_provider` or `grant.unknown_access` for the first that nobody gives.
+    pub fn offered(&self, capabilities: &[String]) -> CyResult<Vec<Offered>> {
+        let mut out: Vec<Offered> = Vec::new();
+        // One that cannot be parsed is denied by the rules, with the reason.
+        for c in capabilities
+            .iter()
+            .filter_map(|c| Capability::parse(c).ok())
+        {
+            if let Some(offered) = self.kinds.offered(&c)?
+                && !out.contains(&offered)
+            {
+                out.push(offered);
+            }
+        }
+        Ok(out)
+    }
+
     /// Asks every guard once about `request` with the capabilities as [`Decider::decide`] left them,
-    /// and makes `decisions` as strict as the strictest answer. Call it after the last capability is
+    /// and makes `decisions` as strict as the strictest answer. What the manifests of plugins raised
+    /// stands in the notes too. Call it after the last capability is
     /// decided and before anything is stored or shown.
     ///
     /// # Errors
@@ -226,6 +271,10 @@ impl Decider {
         request: GuardReviewParams,
         decisions: &mut [Decision],
     ) -> CyResult<Reviewed> {
-        guards::review(app, &self.guards, request, decisions).await
+        let mut notes = kinds::raised(decisions);
+        let mut reviewed = guards::review(app, &self.guards, request, decisions).await?;
+        notes.append(&mut reviewed.notes);
+        reviewed.notes = notes;
+        Ok(reviewed)
     }
 }

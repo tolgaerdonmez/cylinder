@@ -176,6 +176,8 @@ fn title(action: &str, what: Option<&str>, subject: &str) -> String {
     }
     match (action.strip_prefix("grant."), what) {
         (Some("pending"), Some(what)) => format!("{what} requested"),
+        // By a plugin; the detail says which, and for what.
+        (Some("access.issued"), Some(what)) => format!("{what}: access handed out"),
         (Some(verb), Some(what)) => format!("{what} {verb}"),
         (Some(verb), None) => format!("grant {subject} {verb}"),
         (None, _) if subject.is_empty() => action.to_owned(),

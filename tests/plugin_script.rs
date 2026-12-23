@@ -1,111 +1,102 @@
-//! The `deploy-box-ssh` script plugin sample (X-6), installed through the trust model, with a
-//! fake `ssh` that records its arguments.
+//! The `deploy-box-ssh` sample, a script plugin whose access is the grant itself: installed and used
+//! through `cy`, with a fake `ssh` that records its arguments.
 
 mod plugin_support;
+mod support;
 
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::PathBuf;
 
-use cylinder::kernel::Verdict;
-use cylinder::plugins::Session;
-use cylinder::plugins::trust::{self, OwnerConfig};
-use plugin_support::{end, grant, kernel, options, repo, script};
+use plugin_support::{repo, script};
+use serde_json::json;
+use support::{Env, Setup, show};
 
-fn fake_ssh(dir: &Path) -> PathBuf {
-    std::fs::create_dir_all(dir).unwrap();
+const RULES: &str = "[[rule]]\ncapability = \"cylinder:plugins/*#install\"\nverdict = \"auto\"\n\
+                     [[rule]]\ncapability = \"deploy-box:*#run\"\nverdict = \"auto\"\n";
+
+/// A box with the sample and its fake `ssh`, and the profiles `web` and `broken`.
+fn world() -> (Env, PathBuf) {
+    let env = Env::with(&Setup {
+        extra_config: "[profiles.web]\ncapabilities = [\"deploy-box:web-1#run\"]\n\
+                       [profiles.broken]\ncapabilities = [\"deploy-box:web-1#run\", \
+                       \"deploy-box:fail-box#run\"]\n"
+            .to_owned(),
+        ..Setup::default()
+    });
     script(
-        dir,
+        &env.bin,
         "ssh",
         r#"echo "$*" >> "$(dirname "$0")/ssh.log"
 if [ "$3" = "fail-box" ] && [ "$5" = "open" ]; then echo "cannot reach fail-box" >&2; exit 7; fi
 if [ "$5" = "open" ]; then echo "s-123"; fi"#,
     );
-    dir.join("ssh")
+    std::fs::write(env.config.join("policy.toml"), RULES).unwrap();
+    let sample = repo().join("plugins/samples/deploy-box-ssh");
+    let out = env
+        .cy()
+        .args(["plugin", "add", sample.to_str().unwrap(), "--unsigned"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", show(&out));
+    let log = env.bin.join("ssh.log");
+    (env, log)
 }
 
-async fn open(root: &Path, ssh: &Path) -> Session {
-    let state = root.join("state");
-    let config_dir = root.join("config");
-    std::fs::create_dir_all(&config_dir).unwrap();
-    std::fs::write(
-        config_dir.join(trust::CONFIG_FILE),
-        format!(
-            "[plugins.deploy-box-ssh.config]\nssh = {:?}\n",
-            ssh.display().to_string()
-        ),
-    )
-    .unwrap();
-    let journal = cylinder::state::open(&state).unwrap();
-    let mut config = OwnerConfig::load(&config_dir).unwrap();
-    let cand = trust::candidate(
-        &repo().join("plugins/samples/deploy-box-ssh"),
-        &config.publishers(),
-        true,
-    )
-    .unwrap();
-    trust::pin(
-        &state,
-        &mut config,
-        &journal,
-        &cand,
-        "plugin.install",
-        "auto",
-        None,
-    )
-    .unwrap();
-    let approved = cylinder::plugins::approvals::all(journal.store()).unwrap();
-    let (plugins, problems) = trust::installed(&state, &config, &approved);
-    assert_eq!(problems, Vec::new());
-    Session::open(journal, plugins, options(Duration::from_secs(20)), None)
-        .await
-        .unwrap()
+fn lines(log: &PathBuf) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
 }
 
-fn log(ssh: &Path) -> String {
-    std::fs::read_to_string(ssh.with_file_name("ssh.log")).unwrap_or_default()
-}
-
-#[tokio::test]
-async fn deploy_box_ssh_issues_and_revokes() {
-    let root = tempfile::tempdir().unwrap();
-    let ssh = fake_ssh(&root.path().join("bin"));
-    let s = open(root.path(), &ssh).await;
-    let k = kernel(vec![("deploy-box:*", Verdict::Auto)]);
-    let (fiber, leases) = grant(&s, &k, &["deploy-box:web-1#run"]).await.unwrap();
+#[test]
+fn a_deploy_session_lives_as_long_as_the_grant() {
+    let (env, log) = world();
+    let v = env.grant(&["w1", "--profile", "web"], 0);
+    assert_eq!(v["state"], "active", "{v}");
     assert_eq!(
-        leases,
-        vec![serde_json::json!({ "host": "web-1", "session": "s-123" })]
+        v["plugins"][0]["usage"],
+        "it holds from now until the grant ends"
     );
-    assert_eq!(
-        log(&ssh),
-        format!("-o BatchMode=yes web-1 cy-deploy-session open {fiber}\n")
-    );
-    end(&s, &fiber).await;
+    let id = v["grant"].as_str().unwrap();
+    let opened = lines(&log);
+    assert_eq!(opened.len(), 1, "{opened:?}");
     assert!(
-        log(&ssh).ends_with("-o BatchMode=yes web-1 cy-deploy-session close s-123\n"),
-        "{}",
-        log(&ssh)
+        opened[0].starts_with("-o BatchMode=yes web-1 cy-deploy-session open "),
+        "{opened:?}"
     );
-    s.close().await;
+    // A run changes nothing about it.
+    let run = env.cy().args(["run", "--grant", id, "--", "true"]).output();
+    assert!(run.unwrap().status.success());
+    assert_eq!(lines(&log).len(), 1);
+    assert_eq!(env.json(&["grant", "end", id]).1["ended"], json!(true));
+    assert_eq!(
+        lines(&log)[1..],
+        ["-o BatchMode=yes web-1 cy-deploy-session close s-123"]
+    );
 }
 
-#[tokio::test]
-async fn a_failing_issue_script_fails_the_grant_and_its_intent_is_compensated() {
-    let root = tempfile::tempdir().unwrap();
-    let ssh = fake_ssh(&root.path().join("bin"));
-    let s = open(root.path(), &ssh).await;
-    let k = kernel(vec![("deploy-box:*", Verdict::Auto)]);
-    let err = grant(&s, &k, &["deploy-box:fail-box#run"])
-        .await
-        .unwrap_err();
-    assert!(err.contains("script `./issue.sh`"), "{err}");
-    assert!(err.contains("exit status 7"), "{err}");
-    assert!(err.contains("cannot reach fail-box"), "{err}");
-    // The rollback ran the revoke script without a handle: it closes the grant's sessions.
-    assert!(
-        log(&ssh).contains("-o BatchMode=yes fail-box cy-deploy-session close-all"),
-        "{}",
-        log(&ssh)
+#[test]
+fn a_failing_script_fails_the_grant_and_what_was_opened_is_closed() {
+    let (env, log) = world();
+    let (code, v, out) = env.json(&["grant", "w1", "--profile", "broken"]);
+    assert_eq!(code, Some(1), "{}", show(&out));
+    assert_eq!(v["error"]["code"], "grant.plugin_failed");
+    let said = v["error"]["message"].as_str().unwrap();
+    for part in [
+        "plugin deploy-box 1.0.0",
+        "`deploy-box:fail-box#run`",
+        "exit status 7",
+        "cannot reach fail-box",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+    // The one that failed is closed without a handle: whatever it opened for this grant.
+    let calls = lines(&log);
+    let has = |what: &str| calls.iter().any(|c| c.contains(what));
+    assert!(has("fail-box cy-deploy-session close-all "), "{calls:?}");
+    assert!(has("web-1 cy-deploy-session close s-123"), "{calls:?}");
+    let grants = env.json(&["grant", "list"]).1;
+    assert_eq!(grants["grants"][0]["state"], "failed");
+    assert_eq!(
+        env.json(&["doctor", "--offline"]).1["journal"]["failed"],
+        json!([])
     );
-    s.close().await;
 }

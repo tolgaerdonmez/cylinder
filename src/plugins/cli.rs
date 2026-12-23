@@ -4,6 +4,7 @@
 //! message and a hint. Exit codes: 0 ok, 1 error, 2 usage, 3 pending approval, 4 denied.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +12,7 @@ use clap::Subcommand;
 use cylinder_core::Journal;
 use cylinder_plugin_host::tree::{file_hash, tree_hash};
 use cylinder_plugin_host::{HostOptions, Interpreter, LogFn, interpreter};
-use cylinder_plugin_sdk::manifest::{Kind, MANIFEST_FILE, Manifest, diff};
+use cylinder_plugin_sdk::manifest::{Kind, Lowest, MANIFEST_FILE, Manifest, diff};
 use serde_json::{Value, json};
 
 use super::approvals::{self, Approval as Approved};
@@ -21,7 +22,7 @@ use super::trust::{
     self, Candidate, OwnerConfig, Pin, TrustError, candidate, open_effects, project_requires,
     stored_manifest,
 };
-use super::{Session, Stream, guards};
+use super::{Session, Stream, guards, kinds, secrets};
 use crate::app::App;
 use crate::grant::approve::{self, OwnerAnswer};
 use crate::grant::{DecidedBy, requester_from_env};
@@ -338,6 +339,7 @@ pub async fn session(
     config: &OwnerConfig,
     journal: Arc<Journal>,
     logs: Option<Arc<Mutex<Vec<String>>>>,
+    options: HostOptions,
 ) -> Result<(Session, Vec<(String, String)>), CyError> {
     let approved = approvals::all(journal.store())?;
     let (plugins, problems) = trust::installed(&dirs.state, config, &approved);
@@ -349,7 +351,8 @@ pub async fn session(
         });
         f
     });
-    let session = Session::open(journal, plugins, HostOptions::default(), log)
+    let secrets = secrets::reader(&dirs.config, &dirs.state);
+    let session = Session::open(journal, plugins, options, log, Some(secrets))
         .await
         .map_err(|e| CyError::new("io", e))?;
     Ok((session, problems))
@@ -594,6 +597,72 @@ fn manifest_report(report: &mut Report, m: &Manifest) {
     report.set("manifest", serde_json::to_value(m).unwrap_or(Value::Null));
 }
 
+/// The rules that would decide the kinds of `m` as the plugin has them, as text for the owner. None of
+/// it is applied: without a rule each of them is the owner's to decide.
+fn suggested_rules(report: &mut Report, m: &Manifest) {
+    let mut text = String::new();
+    for (kind, p) in &m.providers {
+        for (access, a) in &p.access {
+            let _ = write!(
+                text,
+                "[[rule]]\ncapability = \"{kind}:*#{access}\"\nverdict = \"{}\"\n",
+                a.lowest.map_or("strong", Lowest::as_str)
+            );
+        }
+    }
+    if text.is_empty() {
+        return;
+    }
+    report.line(
+        "every request for its kinds is the owner's to decide, unless a rule of yours says else; \
+         nothing was added. For your policy.toml:",
+    );
+    report.line(text.trim_end());
+    report.set("suggested_rules", json!(text));
+}
+
+/// Expires the requests that were made for another version of the plugin than the tree `hash`, and
+/// says how many grants that touches.
+fn plugin_changed(
+    env: &Env,
+    report: &mut Report,
+    name: &str,
+    hash: Option<&str>,
+) -> Result<(), CyError> {
+    let (expired, active) =
+        crate::grant::plugin_changed(&env.journal, name, hash, env.app.clock.now_ms())
+            .map_err(|e| CyError::new("io", e.message))?;
+    if !expired.is_empty() {
+        report.line(format!(
+            "{} waiting request(s) with its kinds expired; whoever asked has to ask again",
+            expired.len()
+        ));
+    }
+    if !active.is_empty() {
+        report.line(format!(
+            "{} active grant(s) hold its kinds: their next `cy run` is refused until they are asked \
+             for again",
+            active.len()
+        ));
+    }
+    if hash.is_none() || !expired.is_empty() || !active.is_empty() {
+        report.set("expired_requests", json!(expired));
+        report.set("affected_grants", json!(active));
+    }
+    Ok(())
+}
+
+/// What the checks of one manifest cannot see: another installed plugin has one of its kinds.
+fn check_kinds(dirs: &Dirs, config: &OwnerConfig, manifest: &Manifest) -> Result<(), TrustError> {
+    match kinds::claimed(&dirs.state, config, manifest) {
+        None => Ok(()),
+        Some(why) => Err(TrustError::KindTaken {
+            name: manifest.name.clone(),
+            why,
+        }),
+    }
+}
+
 fn install_capability(name: &str) -> String {
     format!("cylinder:plugins/{name}#install")
 }
@@ -637,6 +706,8 @@ async fn dispatch(
             if env.config.pin(&name).is_some() {
                 return Err(CyError::from(TrustError::AlreadyInstalled(name)).detail(report));
             }
+            check_kinds(dirs, &env.config, &cand.manifest)
+                .map_err(|e| CyError::from(e).detail(report.clone()))?;
             let interp = interpreter_of(&cand.manifest)
                 .await
                 .map_err(|e| e.detail(report.clone()))?;
@@ -668,6 +739,7 @@ async fn dispatch(
                     guards::turn_off(&name)
                 ));
             }
+            suggested_rules(&mut report, &cand.manifest);
             report.set("pin", serde_json::to_value(&pin).unwrap_or(Value::Null));
             Ok(Some(report))
         }
@@ -697,6 +769,20 @@ async fn dispatch(
                         cand.manifest.name
                     ),
                 ));
+            }
+            check_kinds(dirs, &env.config, &cand.manifest)?;
+            let left = cand.manifest.kinds();
+            let dropped: Vec<String> = effects_by_name(&env, &name)?
+                .into_iter()
+                .filter(|(kind, _)| !left.contains_key(kind))
+                .map(|(kind, n)| format!("{kind} ({n} open)"))
+                .collect();
+            if !dropped.is_empty() {
+                return Err(TrustError::KindDropped {
+                    name,
+                    kinds: dropped.join(", "),
+                }
+                .into());
             }
             let mut report = Report::default();
             let changes = match stored_manifest(&dirs.state, &old) {
@@ -752,6 +838,7 @@ async fn dispatch(
                 "pinned {} {} ({})",
                 pin.name, pin.version, pin.hash
             ));
+            plugin_changed(&env, &mut report, &name, Some(&pin.hash))?;
             report.set("pin", serde_json::to_value(&pin).unwrap_or(Value::Null));
             Ok(Some(report))
         }
@@ -781,6 +868,7 @@ async fn dispatch(
             }
             let mut report = Report::default();
             report.line(format!("removed {name}"));
+            plugin_changed(&env, &mut report, &name, None)?;
             report.set("removed", json!(name));
             Ok(Some(report))
         }
@@ -790,7 +878,9 @@ async fn dispatch(
                 .config
                 .pin(&name)
                 .ok_or_else(|| TrustError::NotInstalled(name.clone()))?;
-            trust::check_manifest(&stored_manifest(&dirs.state, &pin)?.0)?;
+            let manifest = stored_manifest(&dirs.state, &pin)?.0;
+            trust::check_manifest(&manifest)?;
+            check_kinds(dirs, &env.config, &manifest)?;
             trust::audit(&env.journal, "plugin.enable", &name, &json!({}))?;
             env.config.enable(&name);
             env.config.save()?;
@@ -1157,6 +1247,7 @@ async fn sync(app: &App, dirs: &Dirs, reason: Option<String>) -> Result<Option<R
                                 "verdict": verdict.to_string(),
                             }),
                         )?;
+                        plugin_changed(&env, &mut report, &item.pin.name, Some(&item.pin.hash))?;
                         results.push((
                             item.pin.name.clone(),
                             "installed".to_owned(),
@@ -1222,6 +1313,7 @@ async fn doctor(app: &App, dirs: &Dirs) -> Result<Option<Report>, CyError> {
     let mut report = Report::default();
     let mut plugins = Vec::new();
     let mut healthy = true;
+    let mut gives = false;
     for pin in env.config.pins().values() {
         let status = match plugin_status(dirs, pin, approved.get(&pin.name)).await {
             Ok(()) => "ok".to_owned(),
@@ -1230,6 +1322,9 @@ async fn doctor(app: &App, dirs: &Dirs) -> Result<Option<Report>, CyError> {
                 format!("problem: {problem}")
             }
         };
+        gives |= pin.enabled
+            && stored_manifest(&dirs.state, pin)
+                .is_ok_and(|(m, _)| m.guard.is_some() || !m.providers.is_empty());
         report.line(format!(
             "plugin {} {} ({}): {status}",
             pin.name,
@@ -1246,6 +1341,14 @@ async fn doctor(app: &App, dirs: &Dirs) -> Result<Option<Report>, CyError> {
         plugins.push(json!({ "name": pin.name, "enabled": pin.enabled, "status": status }));
     }
     report.set("plugins", json!(plugins));
+    let warnings: Vec<&str> = (gives && !app.is_privileged())
+        .then_some(kinds::ADVISORY)
+        .into_iter()
+        .collect();
+    for w in &warnings {
+        report.line(format!("warning: {w}"));
+    }
+    report.set("warnings", json!(warnings));
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut missing = Vec::new();
     if let Some((file, requires)) = project_requires(&cwd) {
@@ -1314,8 +1417,8 @@ async fn plugin_status(dirs: &Dirs, pin: &Pin, approval: Option<&Approved>) -> R
 }
 
 /// `cy plugin disable`. It reads the owner config and the journal and starts, reads and waits for no
-/// plugin, so it works with every plugin broken and its files gone. A plugin with a guard is never
-/// refused because of open effects: its guard is off at once, and it keeps its take-back steps.
+/// plugin, so it works with every plugin broken and its files gone. Open effects are no reason to
+/// refuse it: the plugin judges and hands out nothing from then on, and keeps its take-back steps.
 fn disable(
     app: &App,
     dirs: &Dirs,
@@ -1329,17 +1432,14 @@ fn disable(
         .pin(name)
         .ok_or_else(|| TrustError::NotInstalled(name.to_owned()))?;
     let mut data = json!({ "abandon": abandon, "guard": pin.guard });
-    let mut take_back = false;
+    let open = !effects_by_name(&env, name)?.is_empty();
+    if open && abandon {
+        check_effects(dirs, &env, name, abandon, reason.clone(), "disabling")?;
+    }
+    let take_back = open && !abandon;
+    data["take_back"] = json!(take_back);
     if pin.guard {
-        let open = !effects_by_name(&env, name)?.is_empty();
-        if open && abandon {
-            check_effects(dirs, &env, name, abandon, reason.clone(), "disabling")?;
-        }
-        take_back = open && !abandon;
-        data["take_back"] = json!(take_back);
         data = approve(&env, &guard_off(name, "disabling"), reason)?.audit(data);
-    } else {
-        check_effects(dirs, &env, name, abandon, reason, "disabling")?;
     }
     trust::audit(&env.journal, "plugin.disable", name, &data)?;
     env.config.disable(name, take_back);
@@ -1354,6 +1454,7 @@ fn disable(
              own them end",
         );
     }
+    plugin_changed(&env, &mut report, name, None)?;
     report.set("disabled", json!(name));
     report.set("take_back", json!(take_back));
     Ok(report)
@@ -1436,8 +1537,14 @@ async fn external(args: &[String], app: &App, dirs: &Dirs) -> Result<u8, CyError
     };
     let env = env(app, dirs)?;
     let logs = Arc::new(Mutex::new(Vec::new()));
-    let (session, problems) =
-        session(dirs, &env.config, env.journal.clone(), Some(logs.clone())).await?;
+    let (session, problems) = session(
+        dirs,
+        &env.config,
+        env.journal.clone(),
+        Some(logs.clone()),
+        HostOptions::default(),
+    )
+    .await?;
     if !session.host.commands().iter().any(|(c, _, _)| c == name) {
         session.close().await;
         let mut e = CyError::new("unknown-command", format!("unknown command `{name}`"))
@@ -1496,7 +1603,7 @@ pub async fn kernel_session(
     journal: Arc<Journal>,
 ) -> Result<Session, CyError> {
     let Some(config_dir) = config_dir else {
-        return Session::open(journal, Vec::new(), HostOptions::default(), None)
+        return Session::open(journal, Vec::new(), HostOptions::default(), None, None)
             .await
             .map_err(|e| CyError::new("io", e));
     };
@@ -1505,5 +1612,9 @@ pub async fn kernel_session(
         config: config_dir.to_path_buf(),
     };
     let config = OwnerConfig::load(config_dir)?;
-    Ok(session(&dirs, &config, journal, None).await?.0)
+    // What runs here are take-back steps: they get nothing of the environment of whoever happens to
+    // run a `cy` command.
+    Ok(session(&dirs, &config, journal, None, kinds::options())
+        .await?
+        .0)
 }

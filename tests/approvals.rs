@@ -32,7 +32,7 @@ async fn a_strong_grant_stores_a_signed_request() {
     );
     assert_eq!(request.subject.grant, g);
     assert_eq!(request.expires_at, grant.pending_until.unwrap());
-    assert_eq!(request.prompt.capabilities[0].capability, "deploy:web#run");
+    assert_eq!(request.prompt.capabilities[0].capability, "k8s:web#deploy");
     assert_eq!(request.prompt.explanation.what, "Change the parser");
     assert_eq!(request.title, "deployer");
     assert_eq!(request.roster_version, 2);
@@ -141,7 +141,7 @@ async fn hostile_text_never_keeps_a_grant_from_its_request() {
     assert_eq!(built.prompt.risk[0].text, "a b");
     assert_eq!(built.title, "p");
     // A capability is not cleaned: what cannot be signed as it is, is refused.
-    prompt.capabilities[0].capability = "deploy:web\u{202e}#run".to_owned();
+    prompt.capabilities[0].capability = "k8s:web\u{202e}#deploy".to_owned();
     let e = approval::request::build(&me, &grant, &prompt, None, HOUR).unwrap_err();
     assert_eq!(e.code, "grant.bad_capability");
 }
@@ -1139,7 +1139,7 @@ async fn a_request_without_the_offer_takes_no_list() {
     let body: serde_json::Value = serde_json::from_slice(second.bytes()).unwrap();
     assert!(body["subject"].get("partial").is_none());
     for (g, request, list) in [
-        (&one, &first, &["deploy:web#run"][..]),
+        (&one, &first, &["k8s:web#deploy"][..]),
         (&two, &second, &[APP_CODE, APP_META]),
     ] {
         w.hub.deliver(&request.id, &approve_only(&w, request, list));

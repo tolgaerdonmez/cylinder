@@ -134,17 +134,23 @@ pub(super) fn deliverable(app: &App, capabilities: &[String]) -> CyResult<()> {
     }
 }
 
-/// Audits a refused request and returns why it was refused.
-pub(super) fn refuse(journal: &Journal, parent: &str, new: &NewGrant, why: CyError) -> CyError {
+/// Audits a refused request, of a job in `parent` or of an orchestrator, and returns why it was
+/// refused.
+pub(super) fn refuse(
+    journal: &Journal,
+    parent: Option<&str>,
+    new: &NewGrant,
+    why: CyError,
+) -> CyError {
     let audited = journal.store().write(|tx| {
         tx.audit(
             &Cause::new(KERNEL),
             "grant.request.refused",
-            parent,
+            parent.unwrap_or(&new.subject),
             &json!({
                 "reason": why.code,
                 "message": why.message,
-                "requester": "job",
+                "requester": if parent.is_some() { "job" } else { "orchestrator" },
                 "subject": new.subject,
                 "profile": new.profile,
                 "repos": new.repos,

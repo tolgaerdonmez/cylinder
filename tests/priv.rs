@@ -854,7 +854,7 @@ fn doctor_reports_the_job_split() {
 
 // Approvals
 
-const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]\n";
+const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n";
 
 /// A pending `strong` grant, asked for by an orchestrator.
 fn pending(b: &PrivBox) -> String {
@@ -1131,7 +1131,7 @@ fn a_worker_keeps_the_mode_of_its_grant() {
     std::fs::write(&file, text.replace("mode = \"app-bot\"", "mode = \"user\"")).unwrap();
     std::fs::write(
         b.config().join("policy.toml"),
-        "[[rule]]\ncapability = \"deploy:web#run\"\nverdict = \"auto\"\nrequester = \"job\"\n",
+        "[[rule]]\ncapability = \"k8s:web#deploy\"\nverdict = \"auto\"\nrequester = \"job\"\n",
     )
     .unwrap();
     b.become_worker();

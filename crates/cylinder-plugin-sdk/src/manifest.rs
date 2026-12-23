@@ -619,6 +619,47 @@ pub fn is_plugin_name(s: &str) -> bool {
     s.len() <= 64 && is_word(s, b"-")
 }
 
+/// Checks one access of a kind, which stands at `path`.
+fn validate_access(path: &str, access: &str, a: &AccessDecl) -> Result<(), (String, String)> {
+    let err = |path: String, message: String| Err((path, message));
+    if !is_access(access) {
+        return err(
+            path.to_owned(),
+            format!("`{access}` must be [a-z0-9-]+ or name=value"),
+        );
+    }
+    if let Some(problem) = words_problem(&a.words) {
+        return err(format!("{path}.words"), problem);
+    }
+    let mut seen = BTreeSet::new();
+    for (i, v) in a.variables.iter().enumerate() {
+        if let Some(problem) = variable_problem(v) {
+            return err(format!("{path}.variables.{i}"), format!("`{v}` {problem}"));
+        }
+        if !seen.insert(v) {
+            return err(
+                format!("{path}.variables.{i}"),
+                format!("`{v}` is listed twice"),
+            );
+        }
+    }
+    for (i, f) in a.files.iter().enumerate() {
+        if !is_file_name(f) {
+            return err(
+                format!("{path}.files.{i}"),
+                format!("`{f}` is not a plain file name ([A-Za-z0-9._-], no leading dot)"),
+            );
+        }
+        if !seen.insert(f) {
+            return err(
+                format!("{path}.files.{i}"),
+                format!("`{f}` is listed twice"),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Checks the kind `name`.
 fn validate_provider(name: &str, p: &ProviderDecl, script: bool) -> Result<(), (String, String)> {
     let path = format!("providers.{name}");
@@ -633,39 +674,7 @@ fn validate_provider(name: &str, p: &ProviderDecl, script: bool) -> Result<(), (
         );
     }
     for (access, a) in &p.access {
-        let path = format!("{path}.access.{access}");
-        if !is_access(access) {
-            return err(path, format!("`{access}` must be [a-z0-9-]+ or name=value"));
-        }
-        if let Some(problem) = words_problem(&a.words) {
-            return err(format!("{path}.words"), problem);
-        }
-        let mut seen = BTreeSet::new();
-        for (i, v) in a.variables.iter().enumerate() {
-            if let Some(problem) = variable_problem(v) {
-                return err(format!("{path}.variables.{i}"), format!("`{v}` {problem}"));
-            }
-            if !seen.insert(v) {
-                return err(
-                    format!("{path}.variables.{i}"),
-                    format!("`{v}` is listed twice"),
-                );
-            }
-        }
-        for (i, f) in a.files.iter().enumerate() {
-            if !is_file_name(f) {
-                return err(
-                    format!("{path}.files.{i}"),
-                    format!("`{f}` is not a plain file name ([A-Za-z0-9._-], no leading dot)"),
-                );
-            }
-            if !seen.insert(f) {
-                return err(
-                    format!("{path}.files.{i}"),
-                    format!("`{f}` is listed twice"),
-                );
-            }
-        }
+        validate_access(&format!("{path}.access.{access}"), access, a)?;
     }
     let delivers = p
         .access

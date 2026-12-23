@@ -302,6 +302,45 @@ async fn a_refusal_by_a_plugin_names_it() {
     assert_eq!(item["detail"], reason);
 }
 
+/// The apps learn whose words a capability has, and see when a run got something.
+#[tokio::test]
+async fn a_capability_of_a_plugin_stays_marked() {
+    let world = World::new().await;
+    let text = "Plugin tailscale: Join your tailnet as a device with the tag agent-ci";
+    let mut held = grant("g_1", "strong", "active", "fix-123");
+    held["capabilities"] = json!([{
+        "capability": "tailscale:agent-ci#join", "verdict": "strong", "labels": [],
+        "access": "write", "severity": "high", "text": text,
+        "plugin": { "name": "tailscale", "version": "1.0.0" },
+    }]);
+    let detail = "the plugin tailscale 1.0.0 handed out `tailscale:agent-ci#join`";
+    let data = json!({
+        "detail": detail, "capability": "tailscale:agent-ci#join", "plugin": "tailscale",
+        "variables": ["TS_AUTHKEY"], "run": "r_1",
+    });
+    let record = Log::default().add(world.now(), "grant.access.issued", "g_1", &data);
+    let own = grant("g_2", "auto", "active", "fix-124");
+    world
+        .sync("devbox", |b| {
+            b.grants = vec![held.clone(), own];
+            b.audit.records.push(record);
+        })
+        .await;
+    let shown = world.get("/v1/grants/devbox/g_1").await;
+    assert_eq!(shown["capabilities"], held["capabilities"]);
+    assert_eq!(shown["plugin"], json!(null), "no plugin refused it");
+    let shown = world.get("/v1/grants/devbox/g_2").await;
+    assert_eq!(shown["capabilities"][0].get("plugin"), None);
+    let feed = world.get("/v1/activity?level=routine&box=devbox").await;
+    let items = feed["items"].as_array().unwrap();
+    let item = items.iter().find(|i| i["action"] == "grant.access.issued");
+    let item = item.unwrap();
+    assert_eq!(item["level"], "routine");
+    assert_eq!(item["detail"], detail);
+    let title = item["title"].as_str().unwrap();
+    assert!(title.ends_with(": access handed out"), "{title}");
+}
+
 #[tokio::test]
 async fn a_kubeconfig_refused_by_a_plugin_is_notable() {
     let world = World::new().await;

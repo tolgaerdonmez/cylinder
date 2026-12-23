@@ -38,6 +38,7 @@ use crate::kernel::prompt::{
 use crate::kernel::{Capability, Requester, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
 use crate::plugins::guards::{self, Note};
+use crate::plugins::kinds::{self, Offered};
 use crate::policy;
 use crate::scope::Decider;
 use crate::workspace::{self, GrantFiles, NoPayload, Spec};
@@ -367,11 +368,25 @@ pub struct Grant {
     pub partial: Option<Vec<String>>,
     /// What the approver left out; `request` holds only the rest.
     pub refused: Vec<String>,
-    /// What the guards of installed plugins did to the request.
+    /// What the guards of installed plugins, and the manifests of plugins with kinds, did to the
+    /// request.
     pub guards: Vec<Note>,
+    /// The plugins behind its capabilities, as they were when it was decided; also of what was
+    /// refused (see [`Grant::offered`]). It stands in a column of its own, so that an older `cy` can
+    /// still read the grant.
+    pub plugins: Vec<Offered>,
+    /// Why it ran out of time, when that was not the clock.
+    pub code: Option<String>,
 }
 
 impl Grant {
+    /// What plugins stand behind of the capabilities it holds.
+    #[must_use]
+    pub fn offered(&self) -> Vec<&Offered> {
+        let held = |o: &&Offered| self.request.capabilities.contains(&o.capability);
+        self.plugins.iter().filter(held).collect()
+    }
+
     /// When someone, or policy, approved or denied it; `None` when nobody did.
     #[must_use]
     pub fn decision_at(&self) -> Option<i64> {
@@ -396,7 +411,7 @@ const COLUMNS: &str = "id, subject, profile, requester, state, request, verdict,
                        quote, factor, error, fiber_id, lease_hash, created_at, pending_until, \
                        issued_at, max_expires_at, last_used_at, end_on_exit, explanation, prompt, note, \
                        decided_by, device, approved_until, scope, command, run_started_at, \
-                       decided_at, partial, refused, guards";
+                       decided_at, partial, refused, guards, plugins, code";
 
 /// The JSON columns a grant cannot be read without: its request and what was refused.
 type Stored = (String, Option<String>);
@@ -465,6 +480,12 @@ fn row(r: &Row<'_>) -> rusqlite::Result<(Grant, Stored)> {
                 .get::<_, Option<String>>(31)?
                 .and_then(|g| serde_json::from_str(&g).ok())
                 .unwrap_or_default(),
+            // One that cannot be read binds nothing, and then nothing is handed out.
+            plugins: r
+                .get::<_, Option<String>>(32)?
+                .and_then(|p| serde_json::from_str(&p).ok())
+                .unwrap_or_default(),
+            code: r.get(33)?,
         },
         (request, refused),
     ))
@@ -568,6 +589,10 @@ fn overdue(conn: &Connection, now: i64, ttl: i64) -> rusqlite::Result<Vec<(Strin
 
 /// Marks a grant that ran out of time before it was issued as expired.
 fn expire(tx: &Tx<'_>, id: &str, pending: bool, now: i64) -> cylinder_core::Result<()> {
+    expire_with(tx, id, now, json!({ "pending": pending }))
+}
+
+fn expire_with(tx: &Tx<'_>, id: &str, now: i64, data: Value) -> cylinder_core::Result<()> {
     tx.conn().execute(
         "UPDATE grants SET state = 'expired', ended_at = ?1,
                            decided_at = COALESCE(decided_at, ?1),
@@ -575,13 +600,58 @@ fn expire(tx: &Tx<'_>, id: &str, pending: bool, now: i64) -> cylinder_core::Resu
          WHERE id = ?2",
         params![now, id],
     )?;
-    audit_decision(
-        tx,
-        "grant.expired",
-        id,
-        DecidedBy::System,
-        json!({ "pending": pending }),
-    )
+    audit_decision(tx, "grant.expired", id, DecidedBy::System, data)
+}
+
+/// Expires every request that names a kind of `plugin` and is not issued yet, unless it was decided
+/// for the tree `hash`: another version of a plugin needs a new decision. Returns their ids, and the
+/// active grants whose next `cy run` is refused for the same reason.
+///
+/// # Errors
+///
+/// A database error.
+pub fn plugin_changed(
+    journal: &Journal,
+    plugin: &str,
+    hash: Option<&str>,
+    now: i64,
+) -> CyResult<(Vec<String>, Vec<String>)> {
+    let mut found = (Vec::new(), Vec::new());
+    for grant in list(journal)? {
+        let stale = |o: &&Offered| o.plugin == plugin && Some(o.hash.as_str()) != hash;
+        if !grant.offered().iter().any(stale) {
+            continue;
+        }
+        match grant.state {
+            State::Pending | State::Approved => found.0.push(grant.id),
+            State::Active => found.1.push(grant.id),
+            _ => {}
+        }
+    }
+    let error = format!("the plugin {plugin} is not the version any more that was shown for it");
+    journal.store().write(|tx| {
+        // One that was decided or issued meanwhile is not in the way: issuing checks it again.
+        let mut expired = Vec::new();
+        for id in found.0.drain(..) {
+            let n = tx.conn().execute(
+                "UPDATE grants SET code = ?1, error = ?2
+                 WHERE id = ?3 AND state IN ('pending', 'approved')",
+                params![kinds::CHANGED, error, id],
+            )?;
+            if n == 1 {
+                expire_with(
+                    tx,
+                    &id,
+                    now,
+                    json!({ "code": kinds::CHANGED, "plugin": plugin }),
+                )?;
+                expired.push(id);
+            }
+        }
+        found.0 = expired;
+        Ok(())
+    })?;
+    Ok(found)
 }
 
 /// Marks every pending grant whose approval deadline passed and every approved grant that was not
@@ -1051,7 +1121,11 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         .as_ref()
         .filter(|_| grant.state == State::Active)
         .and_then(|f| app.journal().ok()?.fiber(f).ok()?.expires_at);
-    let warnings: Vec<&str> = separation_warning().into_iter().collect();
+    let offered = grant.offered();
+    let warnings: Vec<&str> = separation_warning()
+        .into_iter()
+        .chain((!offered.is_empty() && !app.is_privileged()).then_some(kinds::ADVISORY))
+        .collect();
     let mut help = scope::help(grant);
     if let Some(again) = partial::ask_again(grant) {
         help = Some(help.map_or(again.clone(), |h| format!("{h}\n{again}")));
@@ -1094,6 +1168,12 @@ pub fn result(app: &App, grant: &Grant) -> Report {
         "warnings": warnings,
         "guards": grant.guards,
     });
+    json["plugins"] = offered.iter().map(|o| o.told()).collect();
+    if let Some(code) = &grant.code
+        && grant.state == State::Expired
+    {
+        json["code"] = json!(code);
+    }
     if let Some(note) = refused_by {
         json["code"] = json!(note.code());
         json["plugin"] = json!(note.plugin);
@@ -1107,6 +1187,16 @@ pub fn result(app: &App, grant: &Grant) -> Report {
     );
     if let Some(told) = partial::told(grant) {
         let _ = write!(text, "\n{told}");
+    }
+    let usable = matches!(grant.state, State::Approved | State::Active);
+    for o in &offered {
+        let _ = write!(text, "\n{}\n  {}", o.capability, o.words);
+        if usable {
+            let _ = write!(text, "\n  {}", o.usage());
+            if !o.revocable {
+                let _ = write!(text, "; it cannot be taken back");
+            }
+        }
     }
     if grant.state != State::Denied {
         for line in grant.guards.iter().flat_map(Note::lines) {
@@ -1205,7 +1295,8 @@ fn every_repository_is_asked_for(repos: &[String], capabilities: &[String]) -> C
 /// # Errors
 ///
 /// A bad request (unknown profile, bad repository or subject, a repository the profile asks nothing
-/// for, an explanation that is too long),
+/// for, an explanation that is too long), `grant.no_provider` or `grant.unknown_access` for a
+/// capability nobody on this box gives, `grant.delivers_twice`,
 /// `grant.explanation_missing` when it needs an approval, or a failure while issuing.
 #[allow(clippy::too_many_lines)] // one linear flow: validate, decide, record, issue
 pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
@@ -1268,13 +1359,25 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 let ends_by = child::ends_by(&journal, parent, now)?;
                 Ok((ends_by, child::mode(&journal, parent, new.mode)?))
             })
-            .map_err(|e| child::refuse(&journal, parent, &new, e))?;
+            .map_err(|e| child::refuse(&journal, Some(parent), &new, e))?;
         max_ttl = max_ttl.min(ends_by - now);
         child_ends_by = Some(ends_by);
         mode = own_mode;
     }
     let host = Host::start(app).await?;
     let decider = Decider::new(app, &host, requester, &repos, &capabilities, None).await?;
+    // Said before anything is decided: nobody could approve what nobody gives.
+    let offered = decider.offered(&capabilities).and_then(|offered| {
+        kinds::clash(&offered, &profile.secret_env, &capabilities)?;
+        Ok(offered)
+    });
+    let offered = match offered {
+        Ok(offered) => offered,
+        Err(e) => {
+            host.stop().await;
+            return Err(child::refuse(&journal, parent.as_deref(), &new, e));
+        }
+    };
     let refused = match &parent {
         Some(parent) => partial::refused_to(&journal, parent)?,
         None => Vec::new(),
@@ -1427,11 +1530,16 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         return Err(e);
     }
     let offer = if pending {
-        partial::offer(&host, &request).await
+        let along: Vec<String> = offered
+            .iter()
+            .filter(|o| o.comes_along)
+            .map(|o| o.capability.clone())
+            .collect();
+        partial::offer(&host, &request, &along).await
     } else {
         partial::Offer::Whole(None)
     };
-    let (offered, not_offered) = match offer {
+    let (picks, not_offered) = match offer {
         partial::Offer::Partial(required) => (
             Some(serde_json::to_string(&required).map_err(CyError::internal)?),
             None,
@@ -1439,6 +1547,10 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
         partial::Offer::Whole(why) => (None, why.map(|e| e.code)),
     };
     let text = serde_json::to_string(&request).map_err(CyError::internal)?;
+    let plugins = (!offered.is_empty())
+        .then(|| serde_json::to_string(&offered))
+        .transpose()
+        .map_err(CyError::internal)?;
     let command = command
         .map(|c| serde_json::to_string(&c))
         .transpose()
@@ -1453,9 +1565,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
             "INSERT INTO grants (id, subject, profile, requester, state, request, verdict, summary,
                                  error, created_at, decided_at, pending_until, explanation,
                                  prompt, decided_by, approved_until, scope, command,
-                                 partial, guards)
+                                 partial, guards, plugins)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20)",
+                     ?18, ?19, ?20, ?21)",
             params![
                 id,
                 new.subject,
@@ -1475,8 +1587,9 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 approved_until,
                 scope.map(Scope::as_str),
                 command,
-                offered,
+                picks,
                 guards,
+                plugins,
             ],
         )?;
         let action = match state {
@@ -1521,14 +1634,19 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                 "scope": scope,
                 "decided_by": decided_by,
                 "not_partial": not_offered,
+                "plugins": offered.iter().map(|o| json!({
+                    "capability": o.capability,
+                    "plugin": o.plugin,
+                    "version": o.version,
+                    "hash": o.hash,
+                })).collect::<Vec<_>>(),
             }),
         )?;
         Ok(Ok(()))
     })?;
     if let Err(e) = stored {
         host.stop().await;
-        let parent = request.parent.as_deref().unwrap_or_default();
-        return Err(child::refuse(&journal, parent, &new, e));
+        return Err(child::refuse(&journal, request.parent.as_deref(), &new, e));
     }
     let grant = get(&journal, &id)?;
     if grant.state == State::Approved {
@@ -1583,6 +1701,14 @@ pub async fn resume(app: &App, id: &str) -> CyResult<Report> {
 }
 
 fn expired(grant: &Grant) -> CyError {
+    if grant.code.as_deref() == Some(kinds::CHANGED) {
+        let why = grant.error.as_deref().unwrap_or("its plugin changed");
+        return CyError::new(
+            kinds::CHANGED,
+            format!("grant `{}` was not issued: {why}", grant.id),
+        )
+        .hint("request a new grant");
+    }
     let why = if grant.issued_at.is_some() {
         "has expired"
     } else if grant.quote.is_some() || grant.factor.is_some() || grant.approved_until.is_some() {
@@ -1625,13 +1751,39 @@ impl<E: Into<CyError>> From<E> for NotIssued {
     }
 }
 
-/// Undoes what `fiber` holds after `error`.
-async fn undo(journal: &Journal, cause: &Cause, fiber: &str, error: CyError) -> NotIssued {
-    let done = journal.dispose_fiber(cause, fiber).await;
+/// Undoes what `fiber` holds after `error`, which then also says what plugins did not take back.
+async fn undo(
+    app: &App,
+    journal: &Journal,
+    cause: &Cause,
+    fiber: &str,
+    mut error: CyError,
+) -> NotIssued {
+    let done = dispose(app, journal, cause, fiber).await;
+    if let Ok((_, left)) = &done {
+        for l in left {
+            let _ = write!(error.message, "\n{l}; `cy gc` tries again");
+        }
+    }
     NotIssued {
         error,
-        left: !done.is_ok_and(|report| report.complete),
+        left: !done.is_ok_and(|(report, _)| report.complete),
     }
+}
+
+/// Disposes `fiber` with the take-back steps of the plugins that have something open on it, and
+/// returns what they left open.
+async fn dispose(
+    app: &App,
+    journal: &Journal,
+    cause: &Cause,
+    fiber: &str,
+) -> CyResult<(DisposeReport, Vec<kinds::Left>)> {
+    let undoing = kinds::Undoing::of(app, journal, fiber).await?;
+    let report = journal.dispose_fiber(cause, fiber).await;
+    let left = kinds::left(journal, fiber);
+    undoing.close().await;
+    Ok((report?, left?))
 }
 
 /// Records that `grant` was not issued. An approval someone gave is still good until its deadline
@@ -1683,6 +1835,16 @@ fn not_issued(journal: &Journal, grant: &Grant, why: NotIssued) -> CyResult<CyEr
 
 async fn issue(app: &App, host: &Host, grant: Grant) -> CyResult<Grant> {
     let journal = host.journal()?;
+    // Before anything is made: the approval was for the plugins as they were shown.
+    if let Err(e) = kinds::bound(app, &grant.offered()) {
+        if e.code == kinds::CHANGED {
+            for o in grant.offered() {
+                plugin_changed(&journal, &o.plugin, None, app.clock.now_ms())?;
+            }
+            return Err(e);
+        }
+        return Err(not_issued(&journal, &grant, e.into())?);
+    }
     match issue_inner(app, host, &grant).await {
         Ok(()) => get(&journal, &grant.id),
         Err(why) => Err(not_issued(&journal, &grant, why)?),
@@ -1758,8 +1920,13 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> Result<(), NotIss
         journal.commit::<GrantFiles>(&cause, intent, &NoPayload {})?;
         created.map(|_| ())
     })();
+    let built = match built {
+        // Last of what can fail, so that a plugin is not asked for nothing.
+        Ok(()) => kinds::for_grant(app, journal, grant, &fiber, max_expires).await,
+        e => e,
+    };
     if let Err(e) = built {
-        return Err(undo(journal, &cause, &fiber, e).await);
+        return Err(undo(app, journal, &cause, &fiber, e).await);
     }
     let mut request = grant.request.clone();
     request.installations = installations;
@@ -1800,7 +1967,7 @@ async fn issue_inner(app: &App, host: &Host, grant: &Grant) -> Result<(), NotIss
     match activated {
         Ok(()) => Ok(()),
         // Withdrawn or expired meanwhile: leave no workspace behind.
-        Err(e) => Err(undo(journal, &cause, &fiber, e).await),
+        Err(e) => Err(undo(app, journal, &cause, &fiber, e).await),
     }
 }
 
@@ -2050,8 +2217,12 @@ async fn end_one(app: &App, host: &Host, id: &str, ending: &Ending<'_>) -> CyRes
         State::Active => {}
     }
     let fiber = grant.fiber_id.clone().unwrap_or_default();
-    let report = journal.dispose_fiber(&cause, &fiber).await?;
-    finish_end(app, &journal, &grant, &report, ending)
+    if !grant.plugins.is_empty() {
+        // A run that was killed while a plugin was asked is known to be gone: do not wait for it.
+        kinds::take_back_dead(app, &journal, &grant).await?;
+    }
+    let (report, left) = dispose(app, &journal, &cause, &fiber).await?;
+    finish_end(app, &journal, &grant, &report, &left, ending)
 }
 
 fn already_over(grant: &Grant) -> Report {
@@ -2066,22 +2237,28 @@ fn finish_end(
     journal: &Journal,
     grant: &Grant,
     report: &DisposeReport,
+    left: &[kinds::Left],
     ending: &Ending<'_>,
 ) -> CyResult<Report> {
     if !report.complete {
-        return Err(CyError::new(
-            "grant.end_incomplete",
-            format!(
-                "grant `{}` could not be fully undone ({} failed, {} refused, {} missing \
-                 compensators, {} busy)",
-                grant.id,
-                report.failed,
-                report.refused,
-                report.missing.len(),
-                u8::from(report.busy)
-            ),
-        )
-        .hint("run `cy doctor`; `cy gc` retries"));
+        let mut why = format!(
+            "grant `{}` could not be fully undone ({} failed, {} refused, {} missing \
+             compensators, {} busy)",
+            grant.id,
+            report.failed,
+            report.refused,
+            report.missing.len(),
+            u8::from(report.busy)
+        );
+        for l in left {
+            let _ = write!(why, "\n{l}");
+        }
+        return Err(CyError::new("grant.end_incomplete", why).hint(if left.is_empty() {
+            "run `cy doctor`; `cy gc` retries"
+        } else {
+            "`cy gc` tries again; until it succeeds the access may still work, so remove it at the \
+             other system if you cannot wait"
+        }));
     }
     let pushed = pushes(journal, &grant.id)?;
     let changed = journal.store().write(|tx| {
@@ -2124,6 +2301,11 @@ pub struct Maintenance {
     pub expired: Vec<String>,
     /// Grants ended because the grant they were made from is over.
     pub orphaned: Vec<String>,
+    /// How many accesses of plugins were taken back whose run is gone.
+    pub taken_back: usize,
+    /// Accesses that plugins did not take back; the next command tries again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_taken_back: Vec<kinds::Left>,
     /// The journal's garbage collection.
     pub gc: cylinder_core::journal::GcReport,
 }
@@ -2165,7 +2347,25 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
             out.reaped.push(grant.id.clone());
         }
     }
+    for grant in list(&journal)? {
+        if grant.state == State::Active && !grant.plugins.is_empty() {
+            let taken = kinds::take_back_dead(app, &journal, &grant).await?;
+            out.taken_back += taken.done;
+            out.not_taken_back.extend(taken.left);
+        }
+    }
+    if app.config.owner.pinned {
+        for fiber in abandoned(&journal, app.clock.now_ms())? {
+            let (report, left) = dispose(app, &journal, &Cause::new(KERNEL), &fiber).await?;
+            out.taken_back += report.disposed;
+            out.not_taken_back.extend(left);
+        }
+    }
     out.gc = journal.gc(&Cause::new(KERNEL)).await?;
+    for fiber in out.gc.fibers.iter().filter(|f| !f.complete) {
+        let left = kinds::left(&journal, &fiber.fiber)?;
+        out.not_taken_back.extend(left);
+    }
     for grant in list(&journal)? {
         if grant.state != State::Active {
             continue;
@@ -2201,6 +2401,30 @@ pub async fn maintain(app: &App, host: &Host) -> CyResult<Maintenance> {
         // One that cannot be finished now is tried again by the next command.
         if end_with(app, host, &id, &ending).await.is_ok() {
             out.orphaned.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// How long a grant may take to be issued. Its plugins have less.
+const ISSUE_TIME: i64 = 15 * crate::clock::MINUTE;
+
+/// The fibers of grants whose issuing was killed after a plugin was asked: no grant has them, and
+/// without this what the plugin gave would stay until they expire.
+fn abandoned(journal: &Journal, now: i64) -> CyResult<Vec<String>> {
+    let fibers: Vec<String> = journal.store().read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT f.id FROM fibers f LEFT JOIN grants g ON g.fiber_id = f.id
+             WHERE f.kind = 'grant' AND f.state = 'active' AND g.id IS NULL AND f.created_at < ?1
+             ORDER BY f.created_at, f.id",
+        )?;
+        let ids = stmt.query_map([now - ISSUE_TIME], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    })?;
+    let mut out = Vec::new();
+    for fiber in fibers {
+        if !kinds::left(journal, &fiber)?.is_empty() {
+            out.push(fiber);
         }
     }
     Ok(out)

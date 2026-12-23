@@ -17,7 +17,7 @@ use cylinder_approval::{
     Access, Body, BoxKind, Capability, Command, CommandKind, Constraints, Decision, Device, Domain,
     Explanation, Hub, Kind, OWNER_DEVICE, Observed, ObservedVia, Partial, Platform, Presence,
     Prompt, Request, Requester, Risk, RiskLevel, Role, Roster, RosterBox, Scope, Severity, Signed,
-    Signer, Subject, Tier, Verb, Verdict, Verified, b64_encode, device_id, digest,
+    Signer, Subject, Tier, Verb, Verdict, Verified, WordsOf, b64_encode, device_id, digest,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -162,6 +162,7 @@ fn request() -> Request {
                 access: Access::Write,
                 severity: Severity::High,
                 text: "Change code in acme/lib".into(),
+                plugin: None,
             }],
             risk: vec![risk("write access"), risk("labelled release")],
             explanation: Explanation {
@@ -261,11 +262,88 @@ fn partial_request() -> Request {
             Severity::Normal
         },
         text: text.into(),
+        plugin: None,
     })
     .to_vec();
     r.subject.partial = Some(Partial {
         required: vec![META_APP.into(), META_LIB.into()],
     });
+    r
+}
+
+const JOIN: &str = "tailscale:agent-ci#join";
+
+fn warns(text: &str) -> Risk {
+    Risk {
+        level: RiskLevel::Warn,
+        text: text.to_owned(),
+    }
+}
+
+/// The request of contract 1.13: access that an installed plugin hands to one run.
+fn plugin_request() -> Request {
+    let mut r = request();
+    r.id = "ar_7p3w9x1z5q8r2t6v0b4n".into();
+    r.title = "tailnet-ci".into();
+    r.subject.profile = Some("tailnet-ci".into());
+    r.subject.repos = vec![];
+    r.prompt.capabilities = vec![Capability {
+        capability: JOIN.into(),
+        verdict: Verdict::Strong,
+        labels: vec![],
+        access: Access::Write,
+        severity: Severity::High,
+        text: "Plugin tailscale: Join your tailnet as a device with the tag agent-ci".into(),
+        plugin: Some(WordsOf {
+            name: "tailscale".into(),
+            version: "1.0.0".into(),
+        }),
+    }];
+    r.prompt.risk = vec![
+        warns(&format!("write access: {JOIN}")),
+        warns(&format!(
+            "from the plugin tailscale 1.0.0; cylinder cannot check what it does: {JOIN}"
+        )),
+    ];
+    r.prompt.explanation = Explanation {
+        what: "Run the integration tests against the staging database".into(),
+        why: "The database can only be reached on the tailnet, and this machine is not on it"
+            .into(),
+    };
+    r
+}
+
+/// The same beside a capability of cylinder's own, with one that the job keeps.
+fn plugin_partial_request() -> Request {
+    const TOKEN: &str = "vault-door:staging#token=read";
+    let mut r = plugin_request();
+    r.id = "ar_2c6d0f4g8h1j5k9l3m7n".into();
+    r.title = "tailnet-ci on acme/lib".into();
+    r.subject.repos = vec!["acme/lib".into()];
+    let own = request().prompt.capabilities;
+    r.prompt.capabilities.splice(0..0, own);
+    r.prompt.capabilities.push(Capability {
+        capability: TOKEN.into(),
+        verdict: Verdict::Strong,
+        labels: vec![],
+        access: Access::Read,
+        severity: Severity::High,
+        text: "Plugin vault-door: Read the tokens of staging".into(),
+        plugin: Some(WordsOf {
+            name: "vault-door".into(),
+            version: "0.3.1".into(),
+        }),
+    });
+    r.prompt.risk.push(warns(&format!(
+        "from the plugin vault-door 0.3.1; cylinder cannot check what it does: {TOKEN}"
+    )));
+    r.prompt.risk.push(Risk {
+        level: RiskLevel::Danger,
+        text: format!(
+            "cannot be taken back: the job keeps what the plugin vault-door hands it: {TOKEN}"
+        ),
+    });
+    r.subject.partial = Some(Partial::default());
     r
 }
 
@@ -466,6 +544,26 @@ fn partial_request_file() -> Value {
             body_case(
                 "nothing_required", "Every capability can be picked alone.", "box_devbox",
                 &nothing_required
+            ),
+        ],
+    })
+}
+
+fn plugin_request_file() -> Value {
+    json!({
+        "description": "Requests for access that installed plugins stand behind (contract 1.13). \
+                        The words after `Plugin <name>:` are the plugin's; everything else is \
+                        cylinder's.",
+        "keys": keys(&["owner", "box_devbox"]),
+        "context": context(),
+        "cases": [
+            body_case(
+                "for_one_run", "One capability of a plugin.", "box_devbox", &plugin_request()
+            ),
+            body_case(
+                "beside_github", "Two plugins beside a capability of cylinder's own; each can be \
+                 picked, and one cannot be taken back.",
+                "box_devbox", &plugin_partial_request()
             ),
         ],
     })
@@ -1368,6 +1466,32 @@ fn negative_partial(n: &mut Negative) {
     });
 }
 
+/// Words of a plugin that are not marked as such.
+fn negative_plugin_requests(n: &mut Negative) {
+    let mut case = |name, change: &dyn Fn(&mut Value)| {
+        let key = (name, "malformed", "box_devbox");
+        n.changed("request", key, &plugin_request(), |b| {
+            change(&mut b["prompt"]["capabilities"][0]);
+        });
+    };
+    case("plugin_words_not_marked", &|c| {
+        c["text"] = "Join your tailnet as a device with the tag agent-ci".into();
+    });
+    case("plugin_words_marked_as_anothers", &|c| {
+        c["plugin"]["name"] = "github".into();
+    });
+    case("plugin_without_words", &|c| {
+        c["text"] = "Plugin tailscale: \u{200b}".into();
+    });
+    case("plugin_without_a_version", &|c| {
+        c["plugin"]["version"] = " ".into();
+    });
+    case("plugin_name_bidi_control", &|c| {
+        c["plugin"]["name"] = "tail\u{202e}scale".into();
+        c["text"] = "Plugin tail\u{202e}scale: Join".into();
+    });
+}
+
 fn negative_job_requests(n: &mut Negative) {
     let mut case = |name, change: &dyn Fn(&mut Value)| {
         let key = ("malformed", "box_devbox");
@@ -1534,6 +1658,7 @@ fn negative_file() -> Value {
     negative_requests(&mut n);
     negative_job_requests(&mut n);
     negative_partial(&mut n);
+    negative_plugin_requests(&mut n);
     negative_rosters(&mut n);
     negative_box_pairings(&mut n);
     json!({
@@ -1562,6 +1687,7 @@ fn the_vector_files_are_current() {
         ("decision-approve-scope.json", approve_scope_file()),
         ("request-grant-partial.json", partial_request_file()),
         ("decision-approve-partial.json", approve_partial_file()),
+        ("request-grant-plugin.json", plugin_request_file()),
         ("decision-deny.json", deny_file()),
         ("command-grant-end.json", command_file()),
         ("roster.json", roster_file()),

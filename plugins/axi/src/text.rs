@@ -139,6 +139,7 @@ pub fn help(command: &str) -> Option<&'static str> {
 
 /// The cy-axi skill, generated from the same description and command table as the CLI.
 #[must_use]
+#[allow(clippy::too_many_lines)] // one text
 pub fn skill_text() -> String {
     let description = serde_json::to_string(
         "Work with cylinder (`cy`) through `cy axi` - grants, approvals, secret names and health \
@@ -228,6 +229,9 @@ pub fn skill_text() -> String {
              <id>`, which starts the command you named; tokens only while it runs, for an hour at \
              most. `job`: until your job ends, through the workspace you already have.",
             "- `scope` and `help[]` of the approved grant say which one you got and what to run.",
+            "- `plugins` of a grant lists access to other systems that an installed plugin gives, \
+             and how to use it. It is only there inside `cy run --grant <id> -- <command>`: read \
+             the variable it names in that command, and never print it or keep it.",
         ]
         .map(str::to_owned),
     );

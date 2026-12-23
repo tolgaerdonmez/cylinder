@@ -376,6 +376,7 @@ mod tests {
                     access: Access::Write,
                     severity: Severity::High,
                     text: "words".into(),
+                    plugin: None,
                 }],
                 risk: vec![],
                 explanation: Explanation {
