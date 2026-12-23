@@ -20,16 +20,19 @@ modules = ["kernel"]
 name = "services"
 modules = [
   "config", "delivery", "exec", "github", "hardening", "k8s", "policy", "project", "rootstore",
-  "scope", "secrets", "sshkeys", "state", "workspace",
+  "secrets", "sshkeys", "state", "workspace",
 ]
 
 [[layer]]
 name = "host"
-modules = ["app", "boxes", "cache", "host", "plugins", "privileged::client", "privileged::request", "privileged::signed"]
+modules = [
+  "app", "boxes", "cache", "host", "plugins", "privileged::client", "privileged::request",
+  "privileged::signed", "scope",
+]
 
 [[layer]]
 name = "flows"
-modules = ["approval", "grant", "privileged::approvals", "privileged::carry", "privileged::worker"]
+modules = ["approval", "grant", "privileged::approvals", "privileged::carry", "privileged::worker", "tries"]
 
 [[layer]]
 name = "commands"

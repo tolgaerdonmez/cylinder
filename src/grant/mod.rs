@@ -1144,7 +1144,10 @@ fn next_step(text: &mut String, grant: &Grant, needs: Option<&str>) {
 
 /// The structured result of a grant operation.
 #[must_use]
-#[allow(clippy::too_many_lines)] // two flat lists: the JSON fields and the lines of the text
+#[expect(
+    clippy::too_many_lines,
+    reason = "two flat lists: the JSON fields and the lines of the text"
+)]
 pub fn result(app: &App, grant: &Grant) -> Report {
     // Never report a grant as waiting when its time is up, whichever command asks.
     let swept = overdue_now(app, grant);

@@ -37,7 +37,7 @@ An exception without a reason, or one that silences nothing, fails the check.
 - **An own checker instead of more clippy.** Clippy cannot say "through `output::out`", and `disallowed-methods` has one list for all code, tests included, without a ratchet. The rules read tokens, not types: an alias escapes them, which is fine for catching mistakes.
 - **Counts per file instead of line numbers.** Line numbers change with every edit; a count changes only when a place is added or removed.
 - **Totals against `main`.** The baseline is a file an agent can edit, so CI compares its totals with those of the commit the branch started from. Moving code between files stays possible.
-- **Layers with five old exceptions instead of a big move.** 24 of the 34 modules of the main crate form one import cycle. With `privileged/mod.rs` as a base module and its parts further up, five files point upward; the rule keeps it at that.
+- **Layers with a few old exceptions instead of a big move.** Most modules of the main crate form one import cycle. With `privileged/mod.rs` as a base module and its parts further up, four files point upward; the rule keeps it at that.
 - **No-panic lints in the crate roots.** In `Cargo.toml` they would also hit the helpers of integration tests, which clippy's `allow-…-in-tests` does not cover.
 
 ## Risks / Trade-offs

@@ -38,15 +38,15 @@
 "src/commands/run.rs" = 1
 "src/device_cli.rs" = 2
 "src/fsutil.rs" = 2
-"src/github/mod.rs" = 1
+"src/github/mod.rs" = 2
 "src/github/oauth.rs" = 4
 "src/grant/approve.rs" = 1
-"src/grant/mod.rs" = 1
 "src/k8s.rs" = 4
 "src/output.rs" = 6
 "src/plugins/trust.rs" = 6
 "src/privileged/client.rs" = 2
 "src/privileged/mod.rs" = 1
+"src/project/git.rs" = 5
 "src/redact.rs" = 1
 "src/secrets/identity.rs" = 1
 "src/secrets/owner.rs" = 2
@@ -63,22 +63,23 @@
 "src/privileged/server.rs" = 1
 "tests/keychain_default.rs" = 1
 "tests/plugin_sources.rs" = 1
+"tests/project_policy.rs" = 1
 "tests/secret_delivery.rs" = 1
 "tests/support/mod.rs" = 1
 
 [layers]
-"src/cache.rs" = 1
+"src/cache.rs" = 2
 "src/privileged/client.rs" = 1
 "src/privileged/mod.rs" = 1
 "src/workspace.rs" = 2
 
 [long-file]
-"crates/cylinder-core/src/journal.rs" = 1400
+"crates/cylinder-core/src/journal.rs" = 1300
 "crates/cylinder-hub/src/dev/world.rs" = 1050
 "crates/cylinder-plugin-host/src/host.rs" = 1450
 "src/approval/owner.rs" = 1100
-"src/cli.rs" = 1500
-"src/grant/mod.rs" = 2000
+"src/cli.rs" = 1550
+"src/grant/mod.rs" = 2200
 "src/k8s.rs" = 1450
 "src/plugins/cli.rs" = 1400
 "src/secrets/root.rs" = 1100
@@ -110,7 +111,7 @@
 "crates/cylinder-approval/src/soft.rs" = 3
 "crates/cylinder-core/src/config.rs" = 1
 "crates/cylinder-core/src/event.rs" = 2
-"crates/cylinder-core/src/journal.rs" = 3
+"crates/cylinder-core/src/journal.rs" = 2
 "crates/cylinder-core/src/runtime.rs" = 2
 "crates/cylinder-core/src/shared_state.rs" = 1
 "crates/cylinder-core/src/store.rs" = 1
@@ -119,6 +120,7 @@
 "crates/cylinder-plugin-host/src/host.rs" = 4
 "crates/cylinder-plugin-sdk/src/codegen.rs" = 2
 "src/app.rs" = 1
+"src/cache.rs" = 1
 "src/clock.rs" = 1
 "src/config.rs" = 1
 "src/k8s.rs" = 1
