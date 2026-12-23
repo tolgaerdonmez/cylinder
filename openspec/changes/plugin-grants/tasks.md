@@ -16,14 +16,14 @@ Each numbered group is one piece of implementation-plan.md and one pull request.
 
 ## 2. Kinds
 
-- [ ] 2.1 Parse access entries, `issue`, `revocable` and `secrets`; verify the manifest unit tests pass, including the text rules for words
-- [ ] 2.2 Add `src/plugins/kinds.rs`: `grant.no_provider`, `grant.unknown_access`, the level rule, words with `Plugin <name>:`, risk lines, the binding in `Request`; verify `cargo test --test plugin_kinds decide level words` pass
-- [ ] 2.3 Move the present provider path to `issue = "grant"`, adapt `deploy-box-ssh`, delete `src/plugins/providers.rs`; verify `cargo test --test plugin_script` passes
+- [x] 2.1 Parse access entries, `issue`, `revocable` and `secrets`; verify the manifest unit tests pass, including the text rules for words
+- [x] 2.2 Add `src/plugins/kinds.rs`: `grant.no_provider`, `grant.unknown_access`, the level rule, words with `Plugin <name>:`, risk lines, the binding in `Request`; verify `cargo test --test plugin_kinds decide level words` pass
+- [x] 2.3 Move the present provider path to `issue = "grant"`, adapt `deploy-box-ssh`, delete `src/plugins/providers.rs`; verify `cargo test --test plugin_script` passes
 - [ ] 2.4 Add `src/plugins/secrets.rs`: the mapping in the owner config, the read through the secrets service, the audit record, redaction in logs; verify `cargo test --test plugin_kinds secret` passes
-- [ ] 2.5 Issue per run in `cy run` (the `run` fiber, the checks on what comes back, variables and files), take back at exit, at the grant's end and in `cy gc`; verify `cargo test --test plugin_kinds run answer_checked end_incomplete` pass, including the killed run
-- [ ] 2.6 Check the binding at issue and at each run, and expire waiting requests on `upgrade`, `disable` and `remove`; verify `cargo test --test plugin_kinds bound_to_version` passes
-- [ ] 2.7 Offer plugin capabilities in a partial approval and for `once` and `job`; verify `cargo test --test plugin_kinds partial once` pass
-- [ ] 2.8 Add contract 1.13 (`prompt.capabilities[].plugin`, on top of the 1.12 of piece 1) to both contract files, the objects, the vector `request-grant-plugin.json`, the hub and `cy axi`; verify `positive_cases`, `negative_cases` and the hub's tests pass
+- [x] 2.5 Issue per run in `cy run` (the `run` fiber, the checks on what comes back, variables and files), take back at exit, at the grant's end and in `cy gc`; verify `cargo test --test plugin_kinds run answer_checked end_incomplete` pass, including the killed run
+- [x] 2.6 Check the binding at issue and at each run, and expire waiting requests on `upgrade`, `disable` and `remove`; verify `cargo test --test plugin_kinds bound_to_version` passes
+- [x] 2.7 Offer plugin capabilities in a partial approval and for `once` and `job`; verify `cargo test --test plugin_kinds partial once` pass
+- [x] 2.8 Add contract 1.13 (`prompt.capabilities[].plugin`, on top of the 1.12 of piece 1) to both contract files, the objects, the vector `request-grant-plugin.json`, the hub and `cy axi`; verify `positive_cases`, `negative_cases` and the hub's tests pass
 - [ ] 2.9 Add `plugins/samples/tailscale` with a fake Tailscale API in its test; verify `cargo test --test plugin_kinds tailscale` passes
 - [ ] 2.10 Ask the owner how the plugin's words look on the decision screen, with two or three pictures of the real iPhone and Mac screens in the apps' own style (he refused the first sketch: a coloured tag and coloured, slanted words); then build the look he picks; verify his answer is recorded and the apps' tests pass against the new vector
 - [ ] 2.11 Write the example as a walk-through in the guide and the limits in `SECURITY.md`; say the advisory warning on such grants and in `cy doctor`; verify `cargo test --test plugin_kinds advisory_warning` passes

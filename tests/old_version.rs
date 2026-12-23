@@ -4,11 +4,13 @@
 //! Runs only when `CYLINDER_TEST_OLD_CY` names an older `cy`; otherwise it reports itself skipped.
 //! Everything happens in a temporary state folder with a fake GitHub.
 
+mod plugin_support;
 mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use plugin_support::script;
 use serde_json::Value;
 use support::{Env, show};
 
@@ -141,4 +143,62 @@ fn two_versions_share_a_database() {
             .count();
         assert_eq!(revoked, 2, "both tokens are gone");
     }
+}
+
+/// A version that knows no kinds of plugins goes on beside one, and never calls a grant ended while
+/// what a plugin handed out under it is open.
+#[test]
+fn an_older_version_beside_a_kind() {
+    let Some(old) = std::env::var_os("CYLINDER_TEST_OLD_CY").map(PathBuf::from) else {
+        eprintln!("skipped: CYLINDER_TEST_OLD_CY names no older cy");
+        return;
+    };
+    let env = Env::new();
+    let new = assert_cmd::cargo::cargo_bin("cy");
+    let [old, new] = [&old, &new].map(|cy| Both { env: &env, cy });
+    let dir = env.dir.path().join("tailscale");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("cylinder-plugin.toml"),
+        "name = \"tailscale\"\nversion = \"1.0.0\"\nkind = \"script\"\n[providers.tailscale]\n\
+         issue = \"./issue.sh\"\nrevoke = \"./revoke.sh\"\n[providers.tailscale.access.join]\n\
+         words = \"Join\"\nreach = \"write\"\nvariables = [\"TS_AUTHKEY\"]\n",
+    )
+    .unwrap();
+    let answer =
+        "echo '{\"variables\":{\"TS_AUTHKEY\":\"tskey-1\"},\"handle\":{\"key_id\":\"k1\"}}'";
+    script(&dir, "issue.sh", answer);
+    script(&dir, "revoke.sh", "[ -e \"$HOME/online\" ]");
+    let rule = |c: &str| format!("[[rule]]\ncapability = \"{c}\"\nverdict = \"auto\"\n");
+    let rules = rule("cylinder:plugins/*#install") + &rule("tailscale:*#join");
+    std::fs::write(env.config.join("policy.toml"), rules).unwrap();
+    new.json(&["plugin", "add", dir.to_str().unwrap(), "--unsigned"]);
+    let config = env.config.join("cylinder.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let profile = "\n[profiles.net]\ncapabilities = [\"tailscale:ci#join\"]\n";
+    std::fs::write(&config, text + profile).unwrap();
+
+    let v = new.json(&["grant", "one", "--profile", "net"]);
+    let id = v["grant"].as_str().unwrap();
+    let ran = new.run(&["run", "--grant", id, "--", "true"], "");
+    assert!(show(&ran).contains("was not taken back"), "{}", show(&ran));
+
+    // The older one still grants what is its own.
+    let two = old.grant("two");
+    assert_eq!(old.json(&["grant", "end", &two])["state"], "ended");
+    let out = old.run(&["grant", "end", id], "");
+    assert!(
+        show(&out).contains("grant.end_incomplete"),
+        "{}",
+        show(&out)
+    );
+    assert_ne!(old.json(&["grant", "show", id])["state"], "ended");
+
+    // The newer one finishes it as soon as the other system answers.
+    std::fs::write(env.home.join("online"), "").unwrap();
+    assert_eq!(new.json(&["gc"])["not_taken_back"], serde_json::json!([]));
+    let state = old.json(&["grant", "show", id])["state"].clone();
+    assert!(state == "ended" || state == "expired", "{state}");
+    new.healthy();
+    old.healthy();
 }

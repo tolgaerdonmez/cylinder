@@ -589,6 +589,37 @@ fn a_pinned_plugin_with_a_guard_refuses_on_a_privileged_box() {
     grant(&b, "w2");
 }
 
+/// A kind here would run as the user that holds every key of the box. A request for one is refused
+/// before anything is stored, and nothing else of the box is in the way.
+#[test]
+fn a_pinned_plugin_with_a_kind_gives_nothing_on_a_privileged_box() {
+    if !enabled() {
+        return;
+    }
+    let env = support::Env::new();
+    let b = devbox(&env);
+    let file = b.config().join("cylinder.toml");
+    let config = std::fs::read_to_string(&file).unwrap();
+    let more = "[plugins.tailscale]\nhash = \"sha256:00\"\nmanifest = \"sha256:00\"\n\
+                version = \"1\"\nsource = \"x\"\n\
+                [profiles.tailnet-ci]\ncapabilities = [\"tailscale:agent-ci#join\"]\n";
+    std::fs::write(&file, format!("{config}\n{more}")).unwrap();
+    // Also when a rule of the owner would grant it at once.
+    let rule = "[[rule]]\ncapability = \"tailscale:*#join\"\nverdict = \"auto\"\n";
+    std::fs::write(b.config().join("policy.toml"), rule).unwrap();
+    let request = json!({ "op": "grant", "subject": "w1", "profile": "tailnet-ci" });
+    let (_, v) = b.call(&request);
+    assert_eq!(v["error"]["code"], "grant.no_provider", "{v}");
+    let error = v["error"]["message"].as_str().unwrap();
+    assert!(
+        error.contains("cannot run on a box with cy-priv yet"),
+        "{error}"
+    );
+    let (_, v) = b.call(&json!({ "op": "list" }));
+    assert_eq!(v["data"]["grants"], json!([]), "{v}");
+    grant(&b, "w2");
+}
+
 /// Turning approvals off belongs to the owner's machine. On a separated box `cy` refuses it before
 /// it asks anyone or touches anything, whoever calls it.
 #[test]
