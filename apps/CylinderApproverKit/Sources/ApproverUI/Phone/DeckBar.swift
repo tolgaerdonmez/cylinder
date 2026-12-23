@@ -55,7 +55,7 @@ struct AccessButton: View {
             }
             .font(Letters.strong)
         }
-        .accessibilityLabel("\(count) \(count == 1 ? "has" : "have") access now")
+        .accessibilityLabel("\(count == 0 ? "Nobody has" : count == 1 ? "1 has" : "\(count) have") access now")
     }
 }
 
@@ -125,7 +125,7 @@ struct NothingWaits: View {
                 Text(title).font(Letters.large)
                 Group {
                     if session.grants.state.asOf != nil {
-                        Text(verbatim: "\(count) \(count == 1 ? "agent has" : "agents have") access now.")
+                        Text(verbatim: "\(count == 0 ? "No agent has" : count == 1 ? "1 agent has" : "\(count) agents have") access now.")
                     }
                     if let asked = session.pending.lastAskedAt {
                         Live(every: 60) { now in Text(verbatim: "Last asked \(Wording.atMoment(asked, now: now)).") }
