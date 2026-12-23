@@ -1,7 +1,10 @@
-// What both apps do with the requests that wait: following them, answering, the undo of a denial, ending an
+// What both apps do with the requests that wait: following them, answering, taking an answer back, ending an
 // access that was just given. The iPhone's `Deck` adds the order of its cards and the swiping, the Mac's
 // `Inbox` its list and the one request that is open. What an answer says, and whether it may go out, is
 // decided by the core (`DecisionProviding`); a card hands back exactly what it draws.
+//
+// Every answer goes out when it is given, and the time to take it back runs at its box. So nothing depends
+// on the app after that, and that an answer is taken back is said only when the box said so.
 import ApprovalProtocol
 import ApproverCore
 import Observation
@@ -11,10 +14,15 @@ import SwiftUI
 public class Answering {
     /// The waits both apps have. Tests set shorter ones.
     struct Pace {
-        /// How long a denial can be taken back. Nothing is sent in that time.
-        var undo: Duration = .seconds(6)
-        /// How long an approval can be ended from where it was given.
+        /// How long an approval can be ended from where it was given, and other news stands there.
         var told: Duration = .seconds(9)
+        /// How long a denial stands there when nothing can be done about it any more. A finger that was on its
+        /// way to "Undo" meets that, and not what is behind it.
+        var rest: Duration = .seconds(2)
+        /// How long nothing can be pressed where something else could be pressed a moment ago.
+        var quiet: Duration = .milliseconds(700)
+        /// So long after "Undo" a request comes back to where he is. Later he may be at another one.
+        var prompt: Duration = .seconds(2)
         /// Long enough to read what was allowed before the request goes.
         var done: Duration = .milliseconds(480)
         var short: Duration = .milliseconds(120)
@@ -35,7 +43,9 @@ public class Answering {
 
     /// Put away while the hub still listed them, by the digest of what was put away.
     @ObservationIgnored var gone: [String: String] = [:]
-    @ObservationIgnored private var sending: Set<String> = []
+    /// What is on its way to the hub.
+    @ObservationIgnored private var calls: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var running: Set<UUID> = []
     @ObservationIgnored private var following: Task<Void, Never>?
 
     init(session: any SessionProviding, pace: Pace) {
@@ -50,8 +60,12 @@ public class Answering {
     var outcome: Outcome? { outcomes.last }
     /// How many can still be decided.
     var count: Int { cards.count { $0.stand != .over && $0.stand != .waitingForBox } }
-    /// Sent, and the box has not picked it up.
-    var underWay: [Card] { (answered + cards).filter { $0.stand == .waitingForBox } }
+    /// Sent, and the box has not picked it up: an answer, or that it is taken back.
+    var underWay: [Card] {
+        (answered + cards).filter { card in
+            if case .waitingForBox = card.phase { true } else { card.isTakingBack }
+        }
+    }
 
     // MARK: What each app decides
 
@@ -61,8 +75,10 @@ public class Answering {
     var followed: [Card] { current.map { [$0] } ?? [] }
     /// Every card there is, wherever it lies.
     var all: [Card] { cards + answered }
-    /// How long a denial can be taken back.
-    var undoTime: Duration { pace.undo }
+    /// How long a box should keep a denial for him, where its own time is too short.
+    var longerUndo: Duration? { nil }
+    /// How long it should keep one while he writes a note. No box keeps one longer.
+    static let noteTime: Duration = .seconds(120)
     /// How a change comes in that is not a motion of its own.
     var change: Animation? { nil }
     /// The same for a tick, and for what else he sets, sends again or ends.
@@ -83,6 +99,20 @@ public class Answering {
     /// Takes one away that has nothing to decide.
     func putAway() {}
 
+    enum Return {
+        /// He sees it.
+        case inView
+        /// It is somewhere else than where he looks.
+        case elsewhere
+        /// Something would move under his hand now. It is asked again at the next change.
+        case notNow
+    }
+    /// Its answer is taken back: puts it into `cards` again. `isPrompt`: he waits for it.
+    func bringBack(_ card: Card, isPrompt: Bool) -> Return {
+        cards.insert(card, at: min(1, cards.count))
+        return card === current ? .inView : .elsewhere
+    }
+
     // MARK: What the core says
 
     private struct Facts: Equatable {
@@ -93,6 +123,8 @@ public class Answering {
             let revision: Int
             let ticks: Set<Int>?
             let scope: GrantScope?
+            let undoEnds: ContinuousClock.Instant?
+            let takingBack: TakingBack?
         }
         let isPaired: Bool
         let requests: [RequestModel]
@@ -108,7 +140,7 @@ public class Answering {
                 card.decision.map {
                     Facts.Held(
                         id: card.id, request: $0.request, phase: $0.phase, revision: $0.revision, ticks: $0.confirmed,
-                        scope: $0.scope)
+                        scope: $0.scope, undoEnds: $0.undoEnds, takingBack: $0.takingBack)
                 }
             })
     }
@@ -145,6 +177,9 @@ public class Answering {
     private func followWaiting(_ card: Card, _ listed: RequestModel?) {
         let wasListed = card.isListed
         card.isListed = listed != nil
+        if card.isListed { card.isAhead = false }
+        // A link opened it while it was on its way back. Now it says itself where it stands.
+        if card.isTakingBack, !card.isUnderWay { card.isTakingBack = false }
         let isOther = card.take(listed)
         guard card === current else { return }
         if isOther || card.stand != .open { currentChanged(card, isOther: isOther) }
@@ -158,7 +193,7 @@ public class Answering {
         case .over:
             if card.isListed { gone[card.id] = card.request?.digest }
             return true
-        case .open: return !card.isListed
+        case .open: return !card.isListed && !card.isAhead
         case .loading, .notDelivered, .waitingForBox: return false
         }
     }
@@ -166,32 +201,86 @@ public class Answering {
     private func followAnswered(_ card: Card, _ listed: RequestModel?) {
         card.isListed = listed != nil
         let isOther = card.take(listed)
-        if let outcome = outcomes.first(where: { $0.card === card && $0.stage == .undo }) {
-            // The denial was for other bytes: nothing is sent.
-            if isOther { return comeBack(card) }
-            if card.stand == .over {
-                // Somebody was faster. The app says who.
-                outcome.stage = .sent
-                outcome.until = .now + pace.told / .seconds(1)
-            }
-            return
-        }
-        guard !sending.contains(card.id) else { return }
+        let outcome = outcomes.first { $0.card === card }
         switch card.phase {
-        case .open, .notDelivered, .refusedByBox: comeBack(card)
-        case .loading, .working, .waitingForBox: break
-        default: if listed == nil { answered.removeAll { $0 === card } }
+        case .open:
+            let isRefused = card.request?.lastRefusal.map { $0 != card.before.refusal } ?? false
+            if card.isTakingBack, !isOther, !isRefused { isBackAgain(card) } else { comeBack(card) }
+        // It may have arrived all the same. That comes out when it is taken back.
+        case .notDelivered where card.decision?.takingBack == .sending: break
+        case .notDelivered, .refusedByBox: comeBack(card)
+        case .loading, .working: break
+        case .waitingForBox, .held:
+            if card.isTakingBack, card.decision?.takingBack == .failed { return tookBack(card, .failed) }
+            guard let outcome, let ends = card.decision?.undoEnds else { return }
+            if outcome.stage == .undo {
+                outcome.runs(until: ends)
+            } else if outcome.stage == .sent, outcome.end == nil, outcome.most == .distantFuture, ends > .now + .seconds(1) {
+                // He answered before the app had heard that this can be taken back.
+                startRing(outcome, until: ends)
+                rest(outcome)
+            }
+        case .decidedHere:
+            if card.isTakingBack { tookBack(card, .tooLate) } else if let outcome, outcome.stage == .undo { timeIsOver(outcome) }
+            isOver(card)
+        default:
+            card.isTakingBack = false
+            // Somebody was faster, or it ended. The app says who.
+            if let outcome, outcome.stage != .sent {
+                (outcome.stage, outcome.until) = (.sent, .now + pace.told / .seconds(1))
+                rest(outcome)
+            }
+            isOver(card)
         }
     }
+
+    private func isOver(_ card: Card) { if !card.isListed { answered.removeAll { $0 === card } } }
 
     /// An answer came to nothing: its request waits again, behind the one in view, and the app says so.
     func comeBack(_ card: Card) {
         answered.removeAll { $0 === card }
         outcomes.removeAll { $0.card === card }
+        card.isTakingBack = false
         card.layBack()
         cards.insert(card, at: min(1, cards.count))
         guard card !== current else { return }
         add(Outcome(.deny, card, .sent, lasting: pace.told))
+    }
+
+    /// The box took the answer back: the request is as it was before it.
+    private func isBackAgain(_ card: Card) {
+        let asked = outcomes.first { $0.card === card && $0.stage == .takingBack }
+        let isPrompt = asked != nil && Date.now.timeIntervalSince(card.askedBackAt) < pace.prompt / .seconds(1)
+        card.layBack()
+        let place = bringBack(card, isPrompt: isPrompt)
+        guard place != .notNow else { return }
+        answered.removeAll { $0 === card }
+        outcomes.removeAll { $0.card === card }
+        gone[card.id] = nil
+        (card.isTakingBack, card.isAnswered, card.isAhead, card.note) = (false, false, !card.isListed, card.before.note)
+        AccessibilityNotification.Announcement("Taken back. It waits again.").post()
+        guard place == .elsewhere else { return }
+        let news = Outcome(asked?.verdict ?? .deny, card, .sent, lasting: pace.told)
+        news.end = .back
+        add(news)
+    }
+
+    /// It was not taken back. The bar may have gone meanwhile.
+    private func tookBack(_ card: Card, _ end: Outcome.End) {
+        card.isTakingBack = false
+        let known = outcomes.first { $0.card === card }
+        let outcome = known ?? Outcome(card.receipt?.decision ?? .deny, card, .sent, lasting: pace.told)
+        (outcome.stage, outcome.end, outcome.until) = (.sent, end, .now + pace.told / .seconds(1))
+        if known == nil { add(outcome) } else { rest(outcome) }
+    }
+
+    /// Nothing can be taken back any more.
+    private func timeIsOver(_ outcome: Outcome) {
+        outcome.stage = .sent
+        // He still writes. What comes of the note is said when it is sent.
+        guard !outcome.isHeld else { return }
+        outcome.until = .now + (outcome.verdict == .approve ? pace.told : pace.rest) / .seconds(1)
+        rest(outcome)
     }
 
     /// Cards for what is listed and not here yet, in the order of the list.
@@ -210,20 +299,31 @@ public class Answering {
     func clear() {
         for card in all { card.decision?.setOnScreen(false) }
         (cards, answered, outcomes) = ([], [], [])
-        (gone, sending) = ([:], [])
+        gone = [:]
     }
 
     // MARK: Where the app is
 
-    /// The requests leave the screen. Every denial that could still be taken back goes out now: nothing
-    /// waits for him to come back. Call it while the session still counts as in front. The task ends when
-    /// they are sent; `nil`: there were none.
+    /// Sends something. It goes at once, up to its first wait: a moment later the app may be in the background.
+    @discardableResult
+    private func send(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let id = UUID()
+        running.insert(id)
+        let call = Task.immediate {
+            await work()
+            self.running.remove(id)
+            self.calls[id] = nil
+        }
+        if running.contains(id) { calls[id] = call }
+        return call
+    }
+
+    /// The requests leave the screen. Nothing is sent for that. The task ends when what he did before has
+    /// arrived; `nil`: it has.
     public func appLeaves() -> Task<Void, Never>? {
-        let open = outcomes.filter { $0.stage == .undo }
+        let open = Array(calls.values)
         guard !open.isEmpty else { return nil }
-        // At once, up to the first wait: a moment later the session may be in the background and sign nothing.
-        let sent = open.map { outcome in Task.immediate { await self.send(outcome) } }
-        return Task { for one in sent { await one.value } }
+        return Task { for one in open { await one.value } }
     }
 
     // MARK: What is set on a request
@@ -260,8 +360,9 @@ public class Answering {
             card.motion = .asking
             card.said = nil
         }
+        let sending = send { await decision.approve(request, options) }
         Task {
-            await decision.approve(request, options)
+            await sending.value
             await approved(card)
         }
     }
@@ -283,47 +384,75 @@ public class Answering {
         leave(card, .approve)
     }
 
-    /// Nobody hears of it before the time to undo it is over.
+    /// It goes out now, and its card only when it does.
     func refuse(_ card: Card) {
-        guard card.motion == .resting, card.blockOfNo(session.connection) == nil else { return putBack(card, saying: nil) }
+        guard card.motion == .resting, card.blockOfNo(session.connection) == nil, let decision = card.decision,
+            let request = card.request
+        else { return putBack(card, saying: nil) }
+        send { await decision.deny(request, note: NoteText.toSend(card.note)) }
+        guard card.phase != .open else {
+            putBack(card, saying: decision.notice == nil ? Words.notDenied : nil)
+            return update()
+        }
         leave(card, .deny)
+        keepLonger(card)
+    }
+
+    /// After a no, for who needs longer than the box gives.
+    private func keepLonger(_ card: Card) {
+        guard let longer = longerUndo, let own = card.undoTime, own < longer, let decision = card.decision else { return }
+        send { await decision.hold(for: longer) }
     }
 
     /// From the waiting ones to the answered ones, with what can still be done about it.
     func settle(_ card: Card, _ verdict: DecisionVerdict) {
-        let isDenied = verdict == .deny
         card.said = nil
         card.isAnswered = true
+        card.before = (card.request?.lastRefusal, card.note)
         cards.removeAll { $0 === card }
         answered.append(card)
-        add(Outcome(verdict, card, isDenied ? .undo : .sent, lasting: isDenied ? undoTime : pace.told))
+        let outcome = Outcome(verdict, card, .sent, lasting: verdict == .approve ? pace.told : pace.rest)
+        // A no is still being signed. Its time starts with the swipe.
+        let ends = card.decision?.undoEnds ?? (card.stand == .open ? card.undoTime.map { .now + $0 } : nil)
+        if let ends, ends > .now { startRing(outcome, until: ends) }
+        if verdict == .deny, NoteText.toSend(card.note) != nil { outcome.note = .arrived }
+        add(outcome)
+    }
+
+    /// All around when he gave the answer, and gone when it counts.
+    private func startRing(_ outcome: Outcome, until ends: ContinuousClock.Instant) {
+        guard let time = outcome.card.undoTime else { return }
+        (outcome.stage, outcome.most) = (.undo, .distantFuture)
+        outcome.runs(until: ends)
+        outcome.from = min(.now, outcome.until - time / .seconds(1))
     }
 
     private func add(_ outcome: Outcome) {
+        // His finger may still be on its way to what stood there.
+        if !outcomes.isEmpty { rest(outcome) }
         outcomes.append(outcome)
         Task {
-            while outcomes.contains(where: { $0 === outcome }), outcome.isHeld || outcome.until > .now {
-                try? await Task.sleep(for: min(pace.look, max(.milliseconds(5), .seconds(outcome.until.timeIntervalSinceNow))))
+            while outcomes.contains(where: { $0 === outcome }) {
+                if outcome.isQuiet, outcome.quietUntil <= .now { withAnimation(changeByHand) { outcome.isQuiet = false } }
+                if !outcome.isHeld, outcome.until <= .now {
+                    if outcome.stage == .undo { withAnimation(changeByHand) { timeIsOver(outcome) } } else { remove(outcome) }
+                    continue
+                }
+                let next = min(outcome.isHeld ? .distantFuture : outcome.until, outcome.isQuiet ? outcome.quietUntil : .distantFuture)
+                let wait = min(pace.look / .seconds(1), max(0.005, next.timeIntervalSinceNow))
+                try? await Task.sleep(for: .seconds(wait))
             }
-            // Taken back, or sent when the app left.
-            guard outcomes.contains(where: { $0 === outcome }) else { return }
-            if outcome.stage == .undo { await send(outcome) } else { remove(outcome) }
         }
     }
 
-    private func remove(_ outcome: Outcome) { withAnimation(changeByHand) { outcomes.removeAll { $0 === outcome } } }
+    private func rest(_ outcome: Outcome) {
+        (outcome.isQuiet, outcome.quietUntil) = (true, .now + pace.quiet / .seconds(1))
+    }
 
-    /// The denial goes out. When it does not, its card comes back.
-    private func send(_ outcome: Outcome) async {
-        guard outcome.stage == .undo, let request = outcome.card.request else { return }
-        let card = outcome.card
-        outcome.stage = .sent
-        sending.insert(card.id)
-        remove(outcome)
-        await card.decision?.deny(request, note: NoteText.toSend(card.note))
-        sending.remove(card.id)
-        if card.phase == .open, card.decision?.notice == nil { card.said = Words.notDenied }
-        update()
+    private func remove(_ outcome: Outcome) {
+        let wasLast = outcome === outcomes.last
+        withAnimation(changeByHand) { outcomes.removeAll { $0 === outcome } }
+        if wasLast, let next = outcomes.last { rest(next) }
     }
 
     func sendAgain() {
@@ -331,30 +460,80 @@ public class Answering {
             let decision = card.decision
         else { return }
         withAnimation(changeByHand) { card.motion = .asking }
+        let sending = send { await decision.sendAgain() }
         Task {
-            await decision.sendAgain()
+            await sending.value
             guard cards.contains(where: { $0 === card }) else { return }
             card.motion = .resting
-            if card.wasApprovedHere { return leave(card, .approve) }
-            // A denial that arrived says nothing more.
-            if card.stand == .over || card.stand == .waitingForBox, verdict == .deny, card.isMine, card === current {
-                return putAway()
-            }
-            update()
+            guard card.isMine else { return update() }
+            leave(card, verdict)
+            if verdict == .deny { keepLonger(card) }
         }
     }
 
     // MARK: Afterwards
 
-    /// Writing a note stops the time; closing the note sends the no.
-    func hold(_ outcome: Outcome, _ isHeld: Bool) {
-        outcome.isHeld = isHeld
-        if !isHeld { outcome.until = .now + 1.6 }
+    func offersNote(_ outcome: Outcome) -> Bool {
+        outcome.stage == .undo && outcome.verdict == .deny && !outcome.isHeld
+            && (NoteText.toSend(outcome.card.note) == nil || outcome.note == .lost)
     }
 
-    /// The undo of an approval: ends the access it gave.
+    /// The box keeps the no while he writes, and the ring stands still. `false`: no note can be written now.
+    func startNote(_ outcome: Outcome) -> Bool {
+        guard offersNote(outcome), !outcome.isQuiet, let decision = outcome.card.decision else { return false }
+        outcome.isHeld = true
+        send { await decision.hold(for: Self.noteTime) }
+        return true
+    }
+
+    /// The no once more, with the note when there is one. Its time starts anew.
+    func endNote(_ outcome: Outcome) {
+        guard outcome.isHeld, outcomes.contains(where: { $0 === outcome }), let decision = outcome.card.decision else { return }
+        let note = NoteText.toSend(outcome.card.note)
+        send {
+            let answer = await decision.denyAgain(note: note)
+            guard self.outcomes.contains(where: { $0 === outcome }) else { return }
+            outcome.isHeld = false
+            withAnimation(self.changeByHand) { self.noteEnded(outcome, note, answer) }
+            self.update()
+        }
+    }
+
+    private func noteEnded(_ outcome: Outcome, _ note: String?, _ answer: SecondDenial) {
+        guard outcome.stage != .takingBack else { return }
+        let card = outcome.card, ends = card.decision?.undoEnds
+        if answer == .taken {
+            outcome.note = note == nil ? nil : .arrived
+            guard let ends else { return timeIsOver(outcome) }
+            startRing(outcome, until: ends)
+            keepLonger(card)
+        } else {
+            // Without a note there is nothing to say about it: the first no stands.
+            outcome.note = note == nil ? nil : answer == .tooLate ? .tooLate : .lost
+            if answer == .failed, let ends, ends > .now { return staysFor(pace.told, outcome, ends) }
+            timeIsOver(outcome)
+            if note != nil { outcome.until = .now + pace.told / .seconds(1) }
+        }
+    }
+
+    /// The panel closed over his note: nothing is sent, and the no stands without one.
+    func dropNote(_ outcome: Outcome) {
+        outcome.isHeld = false
+        outcome.card.note = ""
+        guard outcome.stage == .undo, let ends = outcome.card.decision?.undoEnds, let time = outcome.card.undoTime
+        else { return timeIsOver(outcome) }
+        staysFor(time, outcome, ends)
+    }
+
+    /// A new ring. The box may keep the no longer than it runs.
+    private func staysFor(_ time: Duration, _ outcome: Outcome, _ ends: ContinuousClock.Instant) {
+        (outcome.from, outcome.most) = (.now, .now + time / .seconds(1))
+        outcome.runs(until: ends)
+    }
+
+    /// Ends the access that an approval gave.
     func end(_ outcome: Outcome) {
-        guard outcome.ended == nil, case .decidedHere(let receipt) = outcome.card.phase, let grant = receipt.grant
+        guard outcome.ended == nil, !outcome.isQuiet, case .decidedHere(let receipt) = outcome.card.phase, let grant = receipt.grant
         else { return }
         Feel.now(.arm)
         withAnimation(changeByHand) {
@@ -370,16 +549,27 @@ public class Answering {
         }
     }
 
-    /// Takes a denial back: from here on nobody sends it. `nil`: it is too late.
-    func recall(_ outcome: Outcome) -> Card? {
-        guard outcome.stage == .undo, outcomes.contains(where: { $0 === outcome }) else { return nil }
-        outcome.stage = .sent
+    /// Asks the box to forget the answer. Its request comes back when the box did.
+    func undo(_ outcome: Outcome) {
+        guard outcome.stage == .undo, !outcome.isQuiet, outcomes.contains(where: { $0 === outcome }),
+            let decision = outcome.card.decision
+        else { return }
         Feel.now(.tick)
         let card = outcome.card
-        answered.removeAll { $0 === card }
-        card.isAnswered = false
-        card.layBack()
-        return card
+        (card.isTakingBack, card.askedBackAt) = (true, .now)
+        withAnimation(changeByHand) { (outcome.stage, outcome.until) = (.takingBack, .distantFuture) }
+        send {
+            await decision.takeBack()
+            self.update()
+            guard outcome.stage == .takingBack else { return }
+            // The box is away. The bar goes after a while, and the request is among those under way.
+            if decision.takingBack == .waitingForBox {
+                outcome.until = .now + self.pace.told / .seconds(1)
+            } else if card.isTakingBack, card.isUnderWay {
+                // The answer still stands, and nobody is asked to take it back.
+                self.tookBack(card, .failed)
+            }
+        }
     }
 }
 
@@ -389,10 +579,13 @@ extension Answering {
     /// Its request waits again, because the answer came to nothing.
     func isBack(_ outcome: Outcome) -> Bool { cards.contains { $0 === outcome.card } }
 
+    /// It leads to its request.
+    func canShow(_ outcome: Outcome) -> Bool { !outcome.isQuiet && (isBack(outcome) || outcome.end == .failed) }
+
     /// The access of this yes can be ended from here.
     func canEnd(_ outcome: Outcome) -> Bool {
-        guard outcome.verdict == .approve, !isBack(outcome), outcome.ended == nil,
-            case .decidedHere(let receipt) = outcome.card.phase
+        guard outcome.verdict == .approve, outcome.stage == .sent, !outcome.isQuiet, !isBack(outcome), outcome.end != .failed,
+            outcome.ended == nil, case .decidedHere(let receipt) = outcome.card.phase
         else { return false }
         return receipt.grant != nil
     }
@@ -401,6 +594,7 @@ extension Answering {
     func text(_ outcome: Outcome, now: Date) -> String {
         let card = outcome.card, box = card.request?.box ?? "the box"
         if isBack(outcome) {
+            if outcome.end == .back { return "It waits again" }
             switch card.phase {
             case .notDelivered(let verdict, _): return "Your \(verdict == .approve ? "yes" : "no") did not arrive"
             case .refusedByBox: return "\(box) refused your answer"
@@ -409,16 +603,29 @@ extension Answering {
                     ? "A request changed" : card.said != nil ? "Not denied" : "\(box) did not take your answer"
             }
         }
-        if outcome.stage == .undo { return NoteText.toSend(card.note) == nil ? "Denied" : "Denied, with a note" }
+        if outcome.stage == .takingBack {
+            return card.decision?.takingBack == .waitingForBox ? "Taking back… waiting for \(box)" : "Taking back…"
+        }
         if let grant = outcome.ended {
             if outcome.isUnlisted { return Words.notEnded }
             let ending = session.grants.grants.first { $0.id == grant }?.ending
             return ending.map { Wording.ending($0, box: box, now: now).title } ?? "Ending…"
         }
-        guard outcome.verdict == .approve, card.isMine else {
+        switch outcome.end {
+        case .tooLate?: return "Too late. Already \(outcome.verdict == .approve ? "allowed" : "denied")."
+        case .failed?: return "Could not take it back"
+        case .back?, nil: break
+        }
+        guard card.isMine || card.stand == .open else {
             return Wording.outcome(card.phase, box: box, now: now)?.title ?? "Denied"
         }
-        if card.stand == .waitingForBox { return "Sent to \(box)" }
+        switch outcome.note {
+        case .tooLate?: return "Denied. The note came too late."
+        case .lost?: return "Denied. The note did not arrive."
+        case .arrived?, nil: break
+        }
+        if case .waitingForBox = card.phase { return "Sent to \(box)" }
+        if outcome.verdict == .deny { return outcome.note == nil ? "Denied" : "Denied, with a note" }
         let refused = card.drawn.map { $0.things($0.answer.refused).count } ?? 0
         return refused == 0 ? "Allowed" : "Allowed \(card.drawn?.answer.ticked ?? 0), refused \(refused)"
     }
@@ -428,16 +635,30 @@ extension Card {
     /// The box took this device's answer, or it is on its way there.
     var isMine: Bool {
         switch phase {
-        case .decidedHere, .waitingForBox: true
+        case .decidedHere, .waitingForBox, .held: true
         default: false
         }
     }
 
     var receipt: DecisionReceipt? {
         switch phase {
-        case .decidedHere(let receipt), .waitingForBox(let receipt, _): receipt
+        case .decidedHere(let receipt), .waitingForBox(let receipt, _), .held(let receipt): receipt
         default: nil
         }
+    }
+
+    /// Answered, and nobody has said yet what came of it.
+    var isUnderWay: Bool {
+        switch phase {
+        case .working, .loading, .waitingForBox, .held, .notDelivered: true
+        default: false
+        }
+    }
+
+    /// How it ended, or where its answer is. `nil` while it can be decided.
+    func news(_ now: Date) -> Message? {
+        let box = request?.box ?? "the box"
+        return isTakingBack ? Wording.takingBack(phase, box: box, now: now) : Wording.outcome(phase, box: box, now: now)
     }
 
     var wasApprovedHere: Bool { receipt?.decision == .approve }

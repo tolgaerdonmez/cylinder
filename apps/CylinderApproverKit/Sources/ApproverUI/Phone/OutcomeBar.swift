@@ -3,8 +3,8 @@ import ApprovalProtocol
 import ApproverCore
 import SwiftUI
 
-/// A no can be taken back or explained, a yes can be ended, and an answer that came to nothing leads to its
-/// card.
+/// An answer can be taken back while its ring runs, a no explained, a yes ended after that, and an answer that
+/// came to nothing leads to its card.
 struct OutcomeBar: View {
     let deck: Deck
     let outcome: Outcome
@@ -12,23 +12,21 @@ struct OutcomeBar: View {
     @Environment(\.approverClock) private var clock
 
     private var card: Card { outcome.card }
-    private var isBack: Bool { deck.isBack(outcome) }
+    private var isBack: Bool { deck.isBack(outcome) || outcome.stage == .takingBack || outcome.end == .failed }
     private var isGood: Bool { outcome.verdict == .approve && !isBack && outcome.ended == nil }
+    private var needsCare: Bool { isBack && outcome.stage != .takingBack && outcome.end != .back }
 
     var body: some View {
         let text = deck.text(outcome, now: clock.now())
         HStack(spacing: Space.m) {
             Image(systemName: isBack ? "arrow.uturn.backward" : isGood ? "checkmark" : "xmark")
-                .foregroundStyle(isBack ? Ink.care : isGood ? Ink.yes : Ink.no).accessibilityHidden(true)
+                .foregroundStyle(needsCare ? Ink.care : isBack ? Ink.quiet : isGood ? Ink.yes : Ink.no).accessibilityHidden(true)
             Text(verbatim: text).lineLimit(1).minimumScaleFactor(0.7)
             Spacer(minLength: 0)
-            if isBack {
+            if deck.canShow(outcome) {
                 Button("Show") { deck.show(card.id) }
             } else if outcome.stage == .undo {
-                Button("Say why") {
-                    writes = true
-                    deck.hold(outcome, true)
-                }
+                if deck.offersNote(outcome) { Button("Say why") { if deck.startNote(outcome) { writes = true } } }
                 Button { deck.undo(outcome) } label: {
                     HStack(spacing: Space.s) {
                         Drain(from: outcome.from, until: outcome.until, isHeld: outcome.isHeld)
@@ -46,7 +44,7 @@ struct OutcomeBar: View {
         .background(Ink.card.opacity(0.8), in: Capsule())
         .glassEffect(.regular.interactive(), in: .capsule)
         .transition(.move(edge: .bottom).combined(with: .opacity))
-        .sheet(isPresented: $writes, onDismiss: { deck.hold(outcome, false) }) {
+        .sheet(isPresented: $writes, onDismiss: { deck.endNote(outcome) }) {
             NoteSheet(note: Bindable(card).note, title: "Why not?", send: "Send")
         }
         .accessibilityElement(children: .contain)

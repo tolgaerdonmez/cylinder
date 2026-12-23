@@ -412,7 +412,10 @@ final class Session: SessionProviding {
             }
         case .grant: grantsStore.refreshSoon()
         case .command:
-            if let id = change.id { Task { await grantsStore.commandChanged(id) } }
+            if let id = change.id {
+                Task { await grantsStore.commandChanged(id) }
+                for decision in openDecisions { Task { await decision.commandChanged(id) } }
+            }
         case .activity: activityStore.refreshSoon()
         case .roster: rosterStore.refreshSoon()
         case .box: rosterStore.refreshReportsSoon()

@@ -98,7 +98,7 @@ private struct RequestText: View {
         }
     }
 
-    private func message(_ now: Date) -> Message? { Wording.outcome(card.phase, box: card.request?.box ?? "the box", now: now) }
+    private func message(_ now: Date) -> Message? { card.news(now) }
 
     private var ended: some View {
         Live { now in
@@ -467,7 +467,7 @@ private struct AnswerBar: View {
 
     @ViewBuilder private var right: some View {
         if card.motion == .asking {
-            AskedNow(isStill: inbox.reduceMotion, step: card.wasApprovedHere ? .done(done) : card.decision?.isSending == true || card.stand != .open ? .sending : .asking)
+            AskedNow(isStill: inbox.reduceMotion, step: card.wasApprovedHere ? .done(Words.done(card)) : card.decision?.isSending == true || card.stand != .open ? .sending : .asking)
         } else if inbox.hasNothingToDecide(card) {
             Button(inbox.waiting.contains { $0 !== card } ? "Next" : "Done") { inbox.next() }.buttonStyle(AnswerStyle(side: .right))
         } else if case .notDelivered = card.stand {
@@ -476,8 +476,6 @@ private struct AnswerBar: View {
             yes
         }
     }
-
-    private var done: String { card.stand == .waitingForBox ? "Sent" : Words.done(card.drawn) }
 
     private var yes: some View {
         let missing = Words.missing(card.decision?.readiness), isUnread = inbox.isRead == false
@@ -525,7 +523,7 @@ private struct AskedNow: View {
 
 // MARK: - The note for a no
 
-/// In the place of the request, with its two answers where the others were. Its time stands still.
+/// In the place of the request, with its two answers where the others were. Its box keeps the no meanwhile.
 struct NotePage: View {
     let inbox: Inbox
     let outcome: Outcome

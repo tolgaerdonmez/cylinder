@@ -107,7 +107,11 @@ enum Words {
         return "Allow \(drawn.answer.ticked) of \(drawn.answer.tickable)"
     }
 
-    /// After it arrived.
+    /// After it arrived. Only the hub has it while its box is away.
+    @MainActor static func done(_ card: Card) -> String {
+        if case .waitingForBox = card.phase { "Sent" } else { done(card.drawn) }
+    }
+
     static func done(_ drawn: Drawn?) -> String {
         guard let drawn, drawn.isPartial else { return "Approved" }
         return "Allowed \(drawn.answer.ticked) of \(drawn.answer.tickable)"

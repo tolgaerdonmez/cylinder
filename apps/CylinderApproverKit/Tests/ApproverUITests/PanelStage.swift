@@ -56,10 +56,14 @@ final class PanelStage {
     static let settles: TimeInterval = 0.16
 
     init(_ requests: [RequestModel], scale: CGFloat = 1, room: CGFloat = 780, admin: FixtureDeviceAdmin? = nil, inPanel: Bool = false) {
-        session = FixtureSession(.fixed, pending: requests)
+        // Long enough that no ring ends by itself in a test.
+        session = FixtureSession(.fixed, pending: requests.map { $0.undoTime == nil ? $0 : $0.undoable(for: .seconds(60)) })
         inbox = Inbox(
             session: session, admin: admin,
-            pace: .init(undo: .seconds(60), told: .seconds(60), done: .milliseconds(30), short: .milliseconds(5), look: .milliseconds(10)))
+            pace: .init(
+                told: .seconds(60), rest: .milliseconds(60), quiet: .milliseconds(100), prompt: .seconds(60), done: .milliseconds(30),
+                short: .milliseconds(5), look: .milliseconds(10)))
+        inbox.hasVoiceOver = { false }
         inbox.settles = Self.settles
         inbox.room = room
         TextSize.shared.scale = scale

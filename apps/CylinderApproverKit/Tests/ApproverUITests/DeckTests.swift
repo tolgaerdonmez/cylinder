@@ -13,15 +13,15 @@ import Testing
     private var fixtures: Fixtures { Self.fixtures }
 
     private func deck(
-        _ requests: RequestModel..., undo: Duration = .milliseconds(80), over: Duration = .seconds(60),
-        safe: Duration = .zero
+        _ requests: RequestModel..., undo: Duration? = .milliseconds(80), over: Duration = .seconds(60),
+        safe: Duration = .zero, rest: Duration = .milliseconds(20), quiet: Duration = .zero, prompt: Duration = .seconds(60)
     ) -> (Deck, FixtureSession) {
-        let session = FixtureSession(fixtures, pending: requests)
+        let session = FixtureSession(fixtures, pending: requests.map { $0.undoable(for: undo) })
         let deck = Deck(
             session: session,
             pace: .init(
-                undo: undo, told: .seconds(60), over: over, safe: safe, hold: .milliseconds(30), done: .milliseconds(5),
-                short: .milliseconds(5), look: .milliseconds(5)))
+                told: .seconds(60), rest: rest, quiet: quiet, prompt: prompt, over: over, safe: safe,
+                hold: .milliseconds(30), done: .milliseconds(5), short: .milliseconds(5), look: .milliseconds(5)))
         deck.isShown = true
         return (deck, session)
     }
@@ -29,6 +29,8 @@ import Testing
     private func decision(_ session: FixtureSession, _ request: RequestModel) -> FixtureDecision {
         session.decision(for: request.id) as! FixtureDecision
     }
+
+    private func text(_ deck: Deck) -> String? { deck.outcome.map { deck.text($0, now: fixtures.now) } }
 
     private func until(_ what: String, at location: SourceLocation = #_sourceLocation, _ check: () -> Bool) async {
         // Counts turns and not seconds: the tests that draw hold the main thread for seconds at a time.
@@ -186,57 +188,375 @@ import Testing
 
     // MARK: A no
 
-    @Test func nobodyHearsOfADenialBeforeTheUndoIsOver() async throws {
+    @Test func aDenialIsSentOnTheSwipe() async throws {
         let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
-        let card = try #require(deck.top)
+        try #require(deck.top).note = "use the reader profile"
         await swipe(deck, -200)
-        #expect(deck.cards.isEmpty && deck.outcome?.stage == .undo)
-        await settle()
-        #expect(decision(session, fixtures.wordRequest).denials.isEmpty)
-        // The hub still lists it. It does not come back into the deck by itself.
+        #expect(decision(session, fixtures.wordRequest).denials == ["use the reader profile"])
+        #expect(deck.cards.isEmpty && text(deck) == "Denied, with a note")
+        // The hub may still list it. It does not come back into the deck by itself.
         deck.update()
         #expect(deck.cards.isEmpty)
-        card.note = "use the reader profile"
-        deck.outcome?.until = .now
-        await until("it is sent") { !decision(session, fixtures.wordRequest).denials.isEmpty }
-        #expect(decision(session, fixtures.wordRequest).denials == ["use the reader profile"])
     }
 
-    @Test func undoSendsNothing() async throws {
-        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60))
+    /// Of a no that nobody signed the card stays, and says so.
+    @Test func aDenialThatWasNotSignedLeavesNothing() async throws {
+        let (deck, session) = deck(fixtures.wordRequest)
+        let decision = decision(session, fixtures.wordRequest)
+        // Changed a moment ago, and the card does not show it yet.
+        decision.request = fixtures.wordRequest.with(title: "another one")
+        await swipe(deck, -200)
+        #expect(decision.denials.isEmpty && deck.outcomes.isEmpty && deck.count == 1)
+        #expect(deck.top?.said == "Not denied. Nothing was sent." && deck.top?.motion == .resting)
+    }
+
+    @Test func undoAfterANo() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60), rest: .seconds(60))
         await swipe(deck, -60, velocity: -2000)
-        #expect(deck.top?.id == fixtures.advisoryRequest.id)
+        let outcome = try #require(deck.outcome)
+        #expect(text(deck) == "Denied" && outcome.stage == .undo && deck.offersNote(outcome))
+        #expect(abs(outcome.until.timeIntervalSince(outcome.from) - 60) < 1)
+        decision(session, fixtures.wordRequest).undoEnds = .now
+        await until("its time is over") { outcome.stage == .sent }
+        // A finger that comes too late meets the bar, and not what is behind it.
+        #expect(deck.outcome === outcome && text(deck) == "Denied" && !deck.offersNote(outcome) && !deck.canEnd(outcome))
+        deck.undo(outcome)
+        outcome.until = .now
+        await until("the bar goes") { deck.outcomes.isEmpty }
+        #expect(decision(session, fixtures.wordRequest).takeBacks == 0 && decision(session, fixtures.wordRequest).denials.count == 1)
+    }
+
+    /// Writing the reason stops the time, here and at the box.
+    @Test func theTimeStandsStillWhileHeWrites() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(20))
+        let decision = decision(session, fixtures.wordRequest)
+        await swipe(deck, -200)
+        let outcome = try #require(deck.outcome)
+        #expect(deck.startNote(outcome) && !deck.startNote(outcome))
+        #expect(decision.holds == [.seconds(120)])
+        decision.undoEnds = .now
+        await settle()
+        #expect(decision.denials == [nil] && deck.outcome === outcome && outcome.stage == .undo)
+        outcome.card.note = "ask for less"
+        deck.endNote(outcome)
+        await until("it is sent") { decision.denials == [nil, "ask for less"] }
+        #expect(text(deck) == "Denied, with a note" && outcome.stage == .undo && !outcome.isHeld && !deck.offersNote(outcome))
+        #expect(abs(outcome.until.timeIntervalSince(outcome.from) - 20) < 1, "a new ring, and not two minutes")
+    }
+
+    @Test func aNoteThatIsNotTakenIsSaid() async throws {
+        for (box, said) in [(FixtureBox.isFaster, "Denied. The note came too late."), (.isRefused, "Denied. The note did not arrive.")] {
+            let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+            await swipe(deck, -200)
+            let outcome = try #require(deck.outcome)
+            #expect(deck.startNote(outcome))
+            decision(session, fixtures.wordRequest).box = box
+            outcome.card.note = "ask for less"
+            deck.endNote(outcome)
+            await until("it is said") { text(deck) == said }
+            // What did not arrive can be sent again as long as the first no can be taken back.
+            #expect((outcome.stage == .undo) == (box == .isRefused) && deck.offersNote(outcome) == (box == .isRefused))
+        }
+    }
+
+    /// Closed without a word: the no stands, and the box need not wait two minutes.
+    @Test func noNoteAfterAll() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        await swipe(deck, -200)
+        let outcome = try #require(deck.outcome)
+        #expect(deck.startNote(outcome))
+        deck.endNote(outcome)
+        await until("it is sent") { decision(session, fixtures.wordRequest).denials == [nil, nil] }
+        #expect(text(deck) == "Denied" && deck.offersNote(outcome))
+    }
+
+    // MARK: Leaving the app
+
+    @Test func leavingSendsNothing() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60))
+        await swipe(deck, -200)
+        await swipe(deck, 200)
+        await until("both are answered") { deck.outcomes.count == 2 }
+        #expect(deck.appLeaves() == nil)
+        await settle()
+        #expect(decision(session, fixtures.wordRequest).denials.count == 1)
+        #expect(decision(session, fixtures.advisoryRequest).approvals.count == 1)
+        // He is back within the six seconds.
+        deck.appIsBack()
+        #expect(deck.outcome?.stage == .undo)
+    }
+
+    /// What he did a moment ago still arrives.
+    @Test func leavingWaitsForWhatIsOnItsWay() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        let decision = decision(session, fixtures.wordRequest)
+        await swipe(deck, -200)
+        decision.isSlow = true
+        deck.undo(try #require(deck.outcome))
+        let arrives = try #require(deck.appLeaves())
+        decision.isSlow = false
+        await arrives.value
+        #expect(decision.phase == .open && deck.appLeaves() == nil)
+    }
+
+    @Test func leavingWithTheNoteOpenSendsNothing() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        await swipe(deck, -200)
+        let outcome = try #require(deck.outcome)
+        #expect(deck.startNote(outcome))
+        outcome.card.note = "half a sen"
+        #expect(deck.appLeaves() == nil)
+        await settle()
+        #expect(decision(session, fixtures.wordRequest).denials == [nil])
+    }
+
+    // MARK: A yes
+
+    @Test func undoAfterAYesThenEndIt() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60), quiet: .seconds(60))
+        await swipe(deck, 200)
+        await until("it is answered") { deck.outcome != nil }
+        let outcome = try #require(deck.outcome)
+        #expect(text(deck) == "Allowed" && outcome.stage == .undo && !deck.canEnd(outcome) && !deck.offersNote(outcome))
+        decision(session, fixtures.wordRequest).count()
+        // "End it" comes where "Undo" was: not at once, and nothing is pressed there before.
+        await until("the ring is gone") { outcome.stage == .sent }
+        #expect(outcome.isQuiet && !deck.canEnd(outcome))
+        deck.end(outcome)
+        #expect(outcome.ended == nil)
+        outcome.quietUntil = .now
+        await until("it can be ended") { deck.canEnd(outcome) }
+        #expect(text(deck) == "Allowed" && decision(session, fixtures.wordRequest).approvals.count == 1)
+        deck.end(outcome)
+        #expect(outcome.ended != nil)
+    }
+
+    @Test func undoAfterAPartialYes() async throws {
+        let (deck, session) = deck(fixtures.partialRequest, undo: .seconds(60))
+        let card = try #require(deck.top), drawn = try #require(card.drawn)
+        let first = try #require(drawn.own.first(where: drawn.request.tickable.contains))
+        if !drawn.ticks.contains(first) { deck.tick(first, of: card) }
+        let ticks = try #require(card.drawn?.ticks), answer = try #require(card.drawn?.answer)
+        await swipe(deck, 200)
+        await until("it is answered") { deck.outcome != nil }
+        let outcome = try #require(deck.outcome), refused = card.drawn?.things(answer.refused).count ?? 0
+        #expect(refused > 0 && text(deck) == "Allowed \(answer.ticked), refused \(refused)" && outcome.stage == .undo)
+        deck.undo(outcome)
+        await until("it is back") { deck.top === card }
+        // As it was before, down to the ticks, and it was not asked again.
+        #expect(card.drawn?.ticks == ticks && decision(session, fixtures.partialRequest).approvals.count == 1)
+    }
+
+    @Test func undoWhileTheBoxHasNotGotIt() async throws {
+        for dx in [-200.0, 200] {
+            let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+            decision(session, fixtures.wordRequest).box = .isAway
+            await swipe(deck, dx)
+            await until("it is answered") { deck.outcome != nil }
+            #expect(text(deck) == "Sent to \(fixtures.wordRequest.box)" && deck.outcome?.stage == .undo && deck.underWay.count == 1)
+        }
+    }
+
+    @Test func noUndoWithoutHoldMs() async throws {
+        let (deck, _) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: nil)
+        await swipe(deck, -200)
+        let no = try #require(deck.outcome)
+        #expect(text(deck) == "Denied" && no.stage == .sent && !deck.offersNote(no) && !deck.canEnd(no) && !deck.startNote(no))
+        deck.undo(no)
+        await swipe(deck, 200)
+        await until("the yes is there") { deck.outcome?.verdict == .approve }
+        let yes = try #require(deck.outcome)
+        #expect(text(deck) == "Allowed" && yes.stage == .sent)
+        await until("it can be ended") { deck.canEnd(yes) }
+        deck.undo(yes)
+        #expect(deck.cards.isEmpty)
+    }
+
+    // MARK: Taking back
+
+    @Test func takenBackOnlyWhenApplied() async throws {
+        for dx in [-200.0, 200] {
+            let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60))
+            let decision = decision(session, fixtures.wordRequest), card = try #require(deck.top)
+            decision.isSlow = true
+            await swipe(deck, dx)
+            await until("it is answered") { deck.outcome != nil }
+            let outcome = try #require(deck.outcome)
+            deck.undo(outcome)
+            // A second tap does nothing.
+            deck.undo(outcome)
+            await settle()
+            #expect(decision.takeBacks == 1 && text(deck) == "Taking back…" && outcome.stage == .takingBack)
+            #expect(deck.top?.id == fixtures.advisoryRequest.id && deck.count == 1, "not on its own guess")
+            decision.isSlow = false
+            await until("it is back") { deck.top === card }
+            await until("it lies in its place") { card.x == 0 && deck.outcomes.isEmpty }
+            #expect(deck.count == 2 && card.stand == .open && !card.isTakingBack && deck.underWay.isEmpty)
+            // And it can be answered anew.
+            await swipe(deck, -200)
+            #expect(decision.denials.count == (dx < 0 ? 2 : 1))
+        }
+    }
+
+    /// A note that was written after the no goes with it.
+    @Test func aNoteIsNotLeftBehind() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        await swipe(deck, -200)
+        let outcome = try #require(deck.outcome)
+        #expect(deck.startNote(outcome))
+        outcome.card.note = "ask for less"
+        deck.endNote(outcome)
+        await until("the note is there") { decision(session, fixtures.wordRequest).denials.count == 2 }
+        await until("it can be taken back") { !outcome.isHeld }
+        deck.undo(outcome)
+        await until("it is back") { deck.count == 1 }
+        #expect(deck.top?.options.note == nil)
+    }
+
+    @Test func tooLateForAYesOffersEndIt() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60), quiet: .seconds(60))
+        decision(session, fixtures.wordRequest).box = .isFaster
+        await swipe(deck, 200)
+        await until("it is answered") { deck.outcome != nil }
         let outcome = try #require(deck.outcome)
         deck.undo(outcome)
-        #expect(deck.top?.id == fixtures.wordRequest.id)
-        // Its time would be over now.
-        outcome.until = .now
+        await until("it is said") { text(deck) == "Too late. Already allowed." }
+        #expect(deck.cards.isEmpty && !deck.canEnd(outcome), "not where he just pressed")
+        outcome.quietUntil = .now
+        await until("it can be ended") { deck.canEnd(outcome) }
+        #expect(!deck.canShow(outcome))
+    }
+
+    @Test func tooLateForANo() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        decision(session, fixtures.wordRequest).box = .isFaster
+        await swipe(deck, -200)
+        let outcome = try #require(deck.outcome)
+        deck.undo(outcome)
+        await until("it is said") { text(deck) == "Too late. Already denied." }
         await settle()
-        #expect(decision(session, fixtures.wordRequest).denials.isEmpty && decision(session, fixtures.wordRequest).phase == .open)
-        await until("it lies in its place") { deck.top?.x == 0 && deck.outcomes.isEmpty }
+        #expect(deck.cards.isEmpty && !deck.canEnd(outcome) && !deck.canShow(outcome) && !deck.offersNote(outcome))
+    }
+
+    @Test func takingBackWaitsForTheBox() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60), prompt: .milliseconds(1))
+        let decision = decision(session, fixtures.wordRequest)
+        decision.box = .isAway
+        await swipe(deck, 200)
+        await until("it is answered") { deck.outcome != nil }
+        let outcome = try #require(deck.outcome), card = outcome.card
+        deck.undo(outcome)
+        await until("it is said") { text(deck) == "Taking back… waiting for \(fixtures.wordRequest.box)" }
+        #expect(deck.underWay.map(\.id) == [card.id] && card.news(fixtures.now)?.title == "Taking back, waiting for \(fixtures.wordRequest.box)")
+        // The bar goes after a while, and it is still among those under way.
+        outcome.until = .now
+        await until("the bar goes") { deck.outcomes.isEmpty }
+        #expect(deck.underWay.count == 1 && deck.count == 1)
+        decision.waitAgain()
+        await until("it is back") { deck.count == 2 }
+        // He is at another one by now, and that keeps its place.
+        #expect(deck.top?.id == fixtures.advisoryRequest.id && text(deck) == "It waits again" && deck.underWay.isEmpty)
+        #expect(deck.canShow(try #require(deck.outcome)))
+    }
+
+    /// It was in the list of those under way when the box said that it was too late.
+    @Test func tooLateLongAfterTheBar() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        let decision = decision(session, fixtures.wordRequest)
+        decision.box = .isAway
+        await swipe(deck, 200)
+        await until("it is answered") { deck.outcome != nil }
+        let outcome = try #require(deck.outcome)
+        deck.undo(outcome)
+        await until("the box is away") { decision.takingBack == .waitingForBox }
+        outcome.until = .now
+        await until("the bar goes") { deck.outcomes.isEmpty }
+        decision.count()
+        await until("he hears of it") { text(deck) == "Too late. Already allowed." }
+        #expect(deck.canEnd(try #require(deck.outcome)) && deck.underWay.isEmpty && deck.cards.isEmpty)
+    }
+
+    @Test func undoThatCouldNotBeSent() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
+        let decision = decision(session, fixtures.wordRequest)
+        decision.box = .isRefused
+        await swipe(deck, 200)
+        await until("it is answered") { deck.outcome != nil }
+        let outcome = try #require(deck.outcome)
+        deck.undo(outcome)
+        await until("it is said") { text(deck) == "Could not take it back" }
+        #expect(deck.cards.isEmpty && !deck.canEnd(outcome))
+        await until("it leads to its request") { deck.canShow(outcome) }
+        deck.show(outcome.card.id)
+        // It says what the hub says of it, and nothing about it can be decided.
+        #expect(deck.top?.news(fixtures.now)?.title == "Approved, not final yet" && deck.top?.stand == .waitingForBox)
+        decision.count()
+        await until("it counts") { deck.top?.news(fixtures.now)?.title == "Approved" }
+    }
+
+    // MARK: Nothing hits the wrong one
+
+    /// The bar of the last answer stands where the one before it stood.
+    @Test func anUndoMeantForTheOneBefore() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60), quiet: .seconds(60))
+        await swipe(deck, -200)
+        await swipe(deck, -200)
+        let outcome = try #require(deck.outcome)
+        #expect(outcome.card.id == fixtures.advisoryRequest.id)
+        deck.undo(outcome)
+        #expect(!deck.startNote(outcome) && decision(session, fixtures.advisoryRequest).holds.isEmpty)
+        #expect(decision(session, fixtures.advisoryRequest).takeBacks == 0 && outcome.stage == .undo)
+        outcome.quietUntil = .now
+        await until("a moment later it can") { !outcome.isQuiet }
+        deck.undo(outcome)
+        await until("it is back") { deck.top?.id == fixtures.advisoryRequest.id }
+        #expect(decision(session, fixtures.wordRequest).takeBacks == 0)
+    }
+
+    /// He is pulling at the next one when the card comes back.
+    @Test func whatComesBackLeavesTheThumbItsCard() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60))
+        let decision = decision(session, fixtures.wordRequest)
+        decision.isSlow = true
+        await swipe(deck, -200)
+        deck.undo(try #require(deck.outcome))
+        deck.drag(-140)
+        decision.isSlow = false
+        await until("it is back") { deck.count == 2 }
+        #expect(deck.top?.id == fixtures.advisoryRequest.id && deck.top?.armed == .deny)
+        deck.letGo(velocity: 0)
+        #expect(self.decision(session, fixtures.advisoryRequest).denials.count == 1 && decision.denials.count == 1)
+    }
+
+    /// A tap on its way to the card that was there does not answer the one that came back.
+    @Test func aTapRightAfterItCameBack() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60), safe: .seconds(60))
+        let decision = decision(session, fixtures.wordRequest)
+        await swipe(deck, -200)
+        deck.undo(try #require(deck.outcome))
+        await until("it is back") { deck.top?.id == fixtures.wordRequest.id }
+        deck.deny()
+        deck.approve(isHeld: true)
+        await swipe(deck, -200)
+        #expect(decision.denials.count == 1 && decision.approvals.isEmpty && deck.count == 2)
+    }
+
+    /// The hub's list is asked for by itself, so it may be older than what the request says.
+    @Test func itIsBackBeforeTheListKnows() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60))
+        await swipe(deck, -200)
+        session.fixturePending.requests.removeAll { $0.id == fixtures.wordRequest.id }
+        await settle()
+        deck.undo(try #require(deck.outcome))
+        await until("it is back") { deck.count == 2 }
+        deck.update()
+        #expect(deck.top?.id == fixtures.wordRequest.id && deck.top?.isAhead == true)
+        session.fixturePending.requests.append(fixtures.wordRequest.undoable(for: .seconds(60)))
+        await until("the list has it") { deck.top?.isAhead == false }
         #expect(deck.count == 2)
     }
 
-    /// Writing the reason stops the time.
-    @Test func theTimeStandsStillWhileHeWrites() async throws {
-        let (deck, session) = deck(fixtures.wordRequest)
-        await swipe(deck, -200)
-        let outcome = try #require(deck.outcome)
-        deck.hold(outcome, true)
-        outcome.until = .now
-        await settle()
-        #expect(decision(session, fixtures.wordRequest).denials.isEmpty && deck.outcome === outcome)
-    }
-
-    @Test func leavingTheAppSendsTheDenial() async throws {
-        let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
-        await swipe(deck, -200)
-        let sending = try #require(deck.appLeaves())
-        // Before anything else happens: right after this the session goes to the background.
-        #expect(decision(session, fixtures.wordRequest).denials.count == 1)
-        await sending.value
-        #expect(deck.outcomes.isEmpty && deck.appLeaves() == nil)
-    }
+    // MARK: What cannot be allowed
 
     @Test func aRequestThatCannotBeCheckedOnlyGoesLeft() async {
         for request in [fixtures.unverifiedRequest, fixtures.unreadableRequest, fixtures.unknownKindRequest] {
@@ -247,7 +567,7 @@ import Testing
             await settle()
             #expect(decision(session, request).approvals.isEmpty && deck.count == 1)
             await swipe(deck, -200)
-            await until("it is denied") { decision(session, request).denials.count == 1 }
+            #expect(decision(session, request).denials.count == 1)
         }
     }
 
@@ -385,24 +705,23 @@ import Testing
         #expect(deck.cards.map(\.id) == [fixtures.wordRequest, fixtures.strongRequest].map(\.id))
     }
 
-    /// The card he swiped away was changed before the denial went out: that was for other bytes.
-    @Test func aDenialIsNotSentForOtherBytes() async {
+    /// The request was changed while the denial could be taken back: that was for other bytes.
+    @Test func aDenialOfOtherBytesComesBack() async {
         let (deck, session) = deck(fixtures.wordRequest, undo: .seconds(60))
         await swipe(deck, -200)
         let decision = decision(session, fixtures.wordRequest)
+        decision.waitAgain()
         decision.notice = .changed
         decision.revision += 1
         await until("the card is back") { deck.count == 1 }
-        #expect(deck.outcomes.isEmpty)
-        #expect(decision.denials.isEmpty && deck.top?.id == fixtures.wordRequest.id)
+        #expect(deck.outcomes.isEmpty && deck.top?.id == fixtures.wordRequest.id)
     }
 
     @Test func aDenialThatDidNotArriveComesBackBehindTheTopOne() async throws {
-        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest)
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, undo: .seconds(60))
         await swipe(deck, -200)
         // As the core does: signed, and nobody took it.
         let decision = decision(session, fixtures.wordRequest)
-        await until("it is sent") { !decision.denials.isEmpty }
         decision.phase = .notDelivered(.deny, .hubMachineSilent)
         await until("it is back") { deck.count == 2 }
         #expect(deck.top?.id == fixtures.advisoryRequest.id)
@@ -413,7 +732,8 @@ import Testing
         await swipe(deck, 300)
         #expect(deck.top?.id == fixtures.wordRequest.id)
         deck.sendAgain()
-        await until("it is over") { deck.top?.id == fixtures.advisoryRequest.id }
+        await until("it is answered") { deck.top?.id == fixtures.advisoryRequest.id }
+        #expect(deck.outcome?.stage == .undo, "now it can be taken back like every other")
     }
 
     @Test func theBoxRefusesLater() async throws {
@@ -469,7 +789,7 @@ import Testing
         await swipe(deck, -200)
         session.phase = .unpaired(.unpairedHere)
         await until("nothing is left") { deck.cards.isEmpty && deck.outcomes.isEmpty }
-        #expect(decision(session, fixtures.wordRequest).denials.isEmpty)
+        #expect(decision(session, fixtures.wordRequest).takeBacks == 0)
     }
 }
 
@@ -507,6 +827,11 @@ final class WatchedDecision: DecisionProviding {
     var scope: GrantScope? { inner.scope }
     var readiness: ApprovalReadiness { inner.readiness }
     var isSending: Bool { inner.isSending }
+    var undoEnds: ContinuousClock.Instant? { inner.undoEnds }
+    var takingBack: TakingBack? { inner.takingBack }
+    func takeBack() async { await inner.takeBack() }
+    func hold(for duration: Duration) async { await inner.hold(for: duration) }
+    func denyAgain(note: String?) async -> SecondDenial { await inner.denyAgain(note: note) }
     func setOnScreen(_ isOnScreen: Bool) { self.isOnScreen = isOnScreen }
     func confirm(_ capability: Int, _ isConfirmed: Bool, of shown: RequestModel) { inner.confirm(capability, isConfirmed, of: shown) }
     func pick(_ scope: GrantScope, of shown: RequestModel) { inner.pick(scope, of: shown) }

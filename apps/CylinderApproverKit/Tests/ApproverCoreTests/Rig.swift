@@ -273,8 +273,11 @@ final class Rig {
         }
     }
 
-    func request(_ sample: SampleRequest, id: String = FakeID.make("ar_"), box: String? = nil) -> ApprovalRequest {
-        sample.request(id: id, box: box, now: UnixMs(clock.now))
+    /// `holdMs`: its box holds an answer for so long. `nil`: it counts at once.
+    func request(
+        _ sample: SampleRequest, id: String = FakeID.make("ar_"), box: String? = nil, holdMs: Int64? = nil
+    ) -> ApprovalRequest {
+        sample.request(id: id, box: box, now: UnixMs(clock.now), holdMs: holdMs)
     }
 
     /// Hands in a request and opens its screen, past the first second.

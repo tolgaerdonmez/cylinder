@@ -68,7 +68,7 @@ enum Film {
             fixtures.partialRequest, fixtures.jobRequest, fixtures.strongRequest, fixtures.longRequest, fixtures.wordRequest,
             fixtures.partialReadRequest, fixtures.advisoryRequest, fixtures.unverifiedRequest,
         ])
-        let inbox = Inbox(session: session, admin: FixtureDeviceAdmin(fixtures), pace: .init(undo: .seconds(60), told: .seconds(60)))
+        let inbox = Inbox(session: session, admin: FixtureDeviceAdmin(fixtures), pace: .init(told: .seconds(60)))
         inbox.settles = 0
         inbox.pointer = { .elsewhere }
 

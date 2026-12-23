@@ -9,15 +9,19 @@ import Observation
 import SwiftUI
 
 /// The iPhone app's first page. One per app, held by the app itself, which tells it when it leaves the
-/// screen: a denial that can still be undone is sent then.
+/// screen.
 @MainActor @Observable
 public final class Deck: Answering {
     /// The waits of the iPhone. Tests set shorter ones.
     struct Pace {
-        /// How long a denial can be taken back. Nothing is sent in that time.
-        var undo: Duration = .seconds(6)
-        /// How long an approval can be ended from the deck.
+        /// How long an approval can be ended from the deck, and other news stands there.
         var told: Duration = .seconds(9)
+        /// How long a no stands there when nothing can be done about it any more.
+        var rest: Duration = .seconds(2)
+        /// How long nothing can be pressed where something else could be pressed a moment ago.
+        var quiet: Duration = .milliseconds(700)
+        /// So long after "Undo" its card comes back on top.
+        var prompt: Duration = .seconds(2)
         /// How long a card says that somebody else answered it, before it goes by itself.
         var over: Duration = .seconds(6)
         /// After that nothing he does counts for a moment: it was meant for the card that went.
@@ -30,7 +34,9 @@ public final class Deck: Answering {
         var look: Duration = .milliseconds(200)
 
         /// Those that both apps have.
-        fileprivate var shared: Answering.Pace { .init(undo: undo, told: told, done: done, short: short, look: look) }
+        fileprivate var shared: Answering.Pace {
+            .init(told: told, rest: rest, quiet: quiet, prompt: prompt, done: done, short: short, look: look)
+        }
     }
 
     /// A yes takes a longer way than a no. Where no Face ID follows, it also has to be held there for a
@@ -54,7 +60,7 @@ public final class Deck: Answering {
     @ObservationIgnored private var isDragged = false
     @ObservationIgnored private var holding: Task<Void, Never>?
     @ObservationIgnored private var going: Task<Void, Never>?
-    /// When a card last went by itself.
+    /// When a card last went or came by itself.
     @ObservationIgnored private var went: ContinuousClock.Instant?
 
     public convenience init(session: any SessionProviding) { self.init(session: session, pace: Pace()) }
@@ -183,8 +189,8 @@ public final class Deck: Answering {
     /// Opens the card of a request, from a link or a notification. One that is over says how it ended.
     func show(_ id: String) {
         guard top?.motion != .asking else { return wanted = id }
-        // He denied it a moment ago, and can still undo that where he is.
-        guard !outcomes.contains(where: { $0.card.id == id && $0.stage == .undo }) else { return }
+        // He answered it a moment ago, and can still undo that where he is.
+        guard !outcomes.contains(where: { $0.card.id == id && $0.stage != .sent }) else { return }
         session.pending.bringBack(id)
         let card = (cards + answered).first { $0.id == id }
             ?? Card(id, session.pending.requests.first { $0.id == id })
@@ -398,17 +404,24 @@ public final class Deck: Answering {
         fly(card, card.x == 0 ? 0 : card.x > 0 ? 1 : -1)
     }
 
-    func undo(_ outcome: Outcome) {
-        guard let card = recall(outcome) else { return }
-        // First it lies beside the deck again, then it comes back in.
+    /// To the top, from the side it went to. When he has something in his hand there, or it took so long that he
+    /// is reading the next one, it comes in behind that, like everything that is new.
+    override func bringBack(_ card: Card, isPrompt: Bool) -> Return {
         leaving.removeAll { $0 === card }
-        card.x = reduceMotion ? 0 : -Self.away
-        // One that asks for Face ID keeps its place.
-        cards.insert(card, at: top?.motion == .asking ? 1 : 0)
-        watch()
+        let isFree = top.map { $0.motion == .resting && $0.x == 0 && !isDragged && $0.armed == nil } ?? true
+        guard isFree, isPrompt || cards.isEmpty else {
+            cards.insert(card, at: min(1, cards.count))
+            return card === top ? .inView : .elsewhere
+        }
+        // First it lies beside the deck again, then it comes back in.
+        card.x = reduceMotion ? 0 : card.receipt?.decision == .approve ? Self.away : -Self.away
+        cards.insert(card, at: 0)
+        // What he does now was meant for the one that was there.
+        went = .now
         Task {
             try? await Task.sleep(for: .milliseconds(30))
-            putBack(card) { outcomes.removeAll { $0 === outcome } }
+            if card.motion == .resting, dragged !== card { putBack(card) }
         }
+        return .inView
     }
 }

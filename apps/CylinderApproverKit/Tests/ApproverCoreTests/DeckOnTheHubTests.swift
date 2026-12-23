@@ -12,11 +12,11 @@ extension CoreTests {
     /// The iPhone's deck on a real session: what a swipe signs, and what becomes of it.
     @MainActor
     @Suite struct DeckOnTheHubTests {
-        private func deck(_ rig: Rig, undo: Duration = .seconds(60)) async -> Deck {
+        private func deck(_ rig: Rig) async -> Deck {
             let deck = Deck(
                 session: rig.session,
                 pace: .init(
-                    undo: undo, told: .seconds(1), over: .seconds(60), hold: .milliseconds(30), done: .milliseconds(5),
+                    told: .seconds(1), over: .seconds(60), hold: .milliseconds(30), done: .milliseconds(5),
                     short: .milliseconds(5), look: .milliseconds(5)))
             deck.isShown = true
             await until("the deck is dealt") { deck.count == rig.session.pending.requests.count }
@@ -124,56 +124,113 @@ extension CoreTests {
             }
         }
 
-        /// The app is left in the seconds in which a denial can be undone: it goes out at once, also when the
-        /// session is in the background a moment later.
+        /// The app is left right after the swipe: the denial is on its way, also when the session is in the
+        /// background a moment later. Nothing is sent for leaving.
         @Test func aDenialGoesOutWhenTheAppIsLeft() async throws {
             let rig = try await Rig.live(.twoPending)
             let deck = await deck(rig)
             let card = try #require(deck.top)
             card.note = "not now"
             swipe(deck, -200)
-            #expect(await rig.decisions.isEmpty)
             let sending = try #require(deck.appLeaves())
             rig.session.setForeground(false)
             await sending.value
             let decisions = await rig.decisions
             #expect(decisions.count == 1 && decisions.first?.fields["decision"] as? String == "deny")
             #expect(decisions.first?.fields["note"] as? String == "not now")
-            #expect(rig.prompts.reasons.isEmpty)
+            #expect(rig.prompts.reasons.isEmpty && deck.appLeaves() == nil)
+            #expect(await rig.hub.receivedCommands.isEmpty)
         }
 
         @Test func withoutTheMacADenialIsNotLostSilently() async throws {
             let rig = try await Rig.live(.twoPending)
-            let deck = await deck(rig, undo: .milliseconds(300))
+            let deck = await deck(rig)
             let card = try #require(deck.top)
+            rig.wire.handle { (call, _) async throws(TransportError) in
+                if call.path.hasSuffix("/decision") { throw .timedOut }
+                return nil
+            }
             swipe(deck, -200)
-            rig.wire.cut(.timedOut)
+            #expect(deck.outcome != nil && !deck.cards.contains { $0 === card })
             await until("the card is back") { deck.cards.contains { $0 === card } }
-            // Signed and not delivered, or not even signed, by how soon the app knew of the break.
-            #expect(card.stand == .notDelivered(.deny) || card.said == Words.notDenied)
-            #expect(deck.top !== card || deck.cards.count == 1)
-            rig.wire.cut(nil)
-            await until("the session is live") { rig.session.connection == .live }
+            #expect(card.stand == .notDelivered(.deny) && deck.top !== card)
+            rig.wire.handle(nil)
             deck.show(card.id)
-            if card.stand == .notDelivered(.deny) { deck.sendAgain() } else { swipe(deck, -200) }
+            deck.sendAgain()
             await until("it is denied") { card.isMine }
+            await until("it can be taken back") { deck.outcome?.stage == .undo }
             #expect(await rig.decisions.count == 1)
         }
 
-        /// The orchestrator was faster than the undo time.
-        @Test func approvedElsewhereWhileTheDenialCouldBeUndone() async throws {
-            let rig = try await Rig.live(.quiet)
-            let request = rig.request(.docsTypo)
-            _ = try await rig.hub.addRequest(request)
+        /// The orchestrator was faster than the swipe.
+        @Test func anOrchestratorWasFaster() async throws {
+            let rig = try await Rig.live(.orchestratorFirst)
             let deck = await deck(rig)
-            await until("it is there") { deck.count == 1 }
+            deck.show(try rig.id(titled: "github-worker on acme/docs"))
             let card = try #require(deck.top)
             swipe(deck, -200)
-            try await rig.hub.orchestratorDecides(request.id, .approve, reason: "routine")
             await until("the bar says so") { deck.outcome?.stage == .sent && card.stand == .over }
-            #expect(Wording.outcome(card.phase, box: "", now: .now)?.title == "Your orchestrator approved this")
+            #expect(deck.outcome.map { deck.text($0, now: .now) } == "Your orchestrator denied this")
             await until("the bar goes") { deck.outcomes.isEmpty }
-            #expect(await rig.decisions.isEmpty)
+        }
+
+        /// What the hub can do is known a moment later than the list. That changes nothing about what he answers.
+        @Test func aSwipeBeforeTheCardKnowsOfUndo() async throws {
+            let rig = try await Rig.live(.quiet)
+            let flow = try await rig.open(rig.request(.docsTypo, holdMs: 6000))
+            let shown = try #require(flow.request).undoable(for: nil)
+            await flow.deny(shown, note: nil)
+            #expect(await rig.decisions.count == 1 && flow.notice == nil && flow.undoEnds != nil)
+        }
+
+        /// The app starts, and he answers before it has heard from its hub what that can do.
+        @Test func theRingComesWhenTheHubSaysWhatItCan() async throws {
+            let rig = try await Rig.live(.quiet)
+            _ = try await rig.hub.addRequest(rig.request(.docsTypo, holdMs: 6000))
+            await until("it is listed") { rig.session.pending.requests.count == 1 }
+            let gate = AsyncStream.makeStream(of: Void.self)
+            rig.wire.handle { (call, _) async throws(TransportError) in
+                if call.path == "/v1/info" { for await _ in gate.stream { break } }
+                return nil
+            }
+            rig.session = rig.newSession()
+            let deck = Deck(session: rig.session, pace: .init(told: .seconds(60), rest: .seconds(60)))
+            deck.isShown = true
+            Task { await rig.session.start() }
+            rig.session.setForeground(true)
+            await until("it is there") { deck.top?.stand == .open && deck.top?.blockOfNo(rig.session.connection) == nil }
+            #expect(deck.top?.undoTime == nil, "or this tests nothing")
+            swipe(deck, -200)
+            #expect(deck.outcome?.stage == .sent)
+            gate.continuation.finish()
+            await until("the ring is there") { deck.outcome?.stage == .undo }
+            let outcome = try #require(deck.outcome)
+            #expect(outcome.until.timeIntervalSince(outcome.from) < 7)
+        }
+
+        /// Undo on a real session: the card is back only after the box took the answer back, and the hub's list
+        /// has it again.
+        @Test func takenBackOnTheHub() async throws {
+            for dx in [-200.0, 200] {
+                let rig = try await Rig.live(.quiet)
+                _ = try await rig.hub.addRequest(rig.request(.docsTypo, holdMs: 6000))
+                let deck = await deck(rig)
+                await until("it is there") { deck.count == 1 }
+                let card = try #require(deck.top)
+                await ready(card)
+                swipe(deck, dx)
+                await until("it is held") { if case .held = card.phase { deck.outcome != nil } else { false } }
+                await until("it left the list") { rig.session.pending.requests.isEmpty }
+                deck.undo(try #require(deck.outcome))
+                #expect(!deck.cards.contains { $0 === card })
+                await until("it is back") { deck.top === card && card.isListed }
+                #expect(deck.outcomes.isEmpty && card.stand == .open)
+                #expect(rig.prompts.reasons.count == (dx > 0 ? 1 : 0))
+                #expect(await rig.hub.receivedCommands.count == 1)
+                await rig.advance(by: .seconds(10))
+                try await Task.sleep(for: .milliseconds(60))
+                #expect(card.stand == .open && deck.count == 1, "it stays there, and nothing was given")
+            }
         }
 
         @Test func theBoxRefusesWhatWasSent() async throws {

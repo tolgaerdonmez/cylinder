@@ -7,14 +7,14 @@
 // - What has just come takes no click: a double click does one thing, never two.
 // - While the pointer is on the list, nothing in it moves. What is new comes in below it, and what he denies there
 //   keeps its place.
+// A request whose answer is taken back is under the same rules: it opens only when he still waits for it.
 import AppKit
 import ApprovalProtocol
 import ApproverCore
 import Observation
 import SwiftUI
 
-/// One per app, held by the app itself. The app tells it when the panel opens and closes: a denial that can
-/// still be taken back is sent then.
+/// One per app, held by the app itself. The app tells it when the panel opens and closes.
 @MainActor @Observable
 public final class Inbox: Answering {
     /// The rest of the app, behind the words below the list.
@@ -86,7 +86,7 @@ public final class Inbox: Answering {
     }
 
     public convenience init(session: any SessionProviding, admin: (any DeviceAdminProviding)?) {
-        self.init(session: session, admin: admin, pace: Pace(undo: Choices.undo, told: .seconds(8)))
+        self.init(session: session, admin: admin, pace: Pace(told: .seconds(8)))
     }
 
     init(session: any SessionProviding, admin: (any DeviceAdminProviding)? = nil, pace: Pace) {
@@ -114,7 +114,7 @@ public final class Inbox: Answering {
     func isOver(_ card: Card) -> Bool {
         switch card.stand {
         case .over, .waitingForBox: true
-        case .open: !card.isListed && card.id != openID
+        case .open: !card.isListed && !card.isAhead && card.id != openID
         case .loading, .notDelivered: false
         }
     }
@@ -151,7 +151,7 @@ public final class Inbox: Answering {
         update()
     }
 
-    /// It goes off the screen. The denials go out now; the task ends when they are sent.
+    /// It goes off the screen. The task ends when what he answered has arrived; `nil`: it has.
     @discardableResult
     public func closes() -> Task<Void, Never>? {
         let sending = appLeaves()
@@ -161,7 +161,10 @@ public final class Inbox: Answering {
     }
 
     public override func appLeaves() -> Task<Void, Never>? {
-        writing = nil
+        if let writing {
+            self.writing = nil
+            dropNote(writing)
+        }
         return super.appLeaves()
     }
 
@@ -169,12 +172,13 @@ public final class Inbox: Answering {
     public func open(_ id: String) {
         guard !isAnswering else { return }
         endNote()
-        // He denied it a moment ago, and can still take that back from the list.
-        if outcomes.contains(where: { $0.card.id == id && $0.stage == .undo }) { return show(nil) }
+        // He answered it a moment ago, and can still take that back from the list.
+        if outcomes.contains(where: { $0.card.id == id && $0.stage != .sent }) { return show(nil) }
+        // Now the request says itself where it stands.
+        withAnimation(change) { outcomes.removeAll { $0.card.id == id } }
         if !cards.contains(where: { $0.id == id }) {
             let card = answered.first { $0.id == id } ?? Card(id, session.pending.requests.first { $0.id == id })
             answered.removeAll { $0 === card }
-            outcomes.removeAll { $0.card === card }
             cards.append(card)
         }
         // The panel may still be on its way to the screen.
@@ -255,7 +259,7 @@ public final class Inbox: Answering {
             && card.blockOfNo(session.connection) == nil
     }
 
-    /// A no without opening it. It can be taken back like every other.
+    /// A no without opening it. It can be taken back like every other answer.
     func deny(_ card: Card) {
         guard showsList, !isTooSoon, canDeny(card), let place = lines.firstIndex(where: { $0 === card }) else { return }
         left.append((card, place))
@@ -314,7 +318,8 @@ public final class Inbox: Answering {
     private var isSeen: Bool { isShown && clock().timeIntervalSince(openedAt) > 0.25 }
     override var change: Animation? { reduceMotion || !isSeen ? nil : Motion.animation }
     /// Who listens needs longer.
-    override var undoTime: Duration { NSWorkspace.shared.isVoiceOverEnabled ? max(pace.undo, .seconds(30)) : pace.undo }
+    override var longerUndo: Duration? { hasVoiceOver() ? .seconds(30) : nil }
+    @ObservationIgnored var hasVoiceOver: () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
 
     private var isTooSoon: Bool { clock().timeIntervalSince(changedAt) < settles }
 
@@ -468,27 +473,34 @@ public final class Inbox: Answering {
 
     // MARK: Afterwards
 
-    /// Only a no can be taken back. Its ticks are still as they were.
-    func undo(_ outcome: Outcome) {
-        guard let card = recall(outcome) else { return }
-        writing = nil
-        outcomes.removeAll { $0 === outcome }
-        let isFromLine = deniedFromLine.remove(card.id) != nil
-        // Its line is still there: back into it.
-        let place = left.first { $0.card === card }.map { mine in
-            mine.place - left.count { $0.place < mine.place && !isWaiting($0.card) }
-        }
+    @ObservationIgnored private var askedBack: Int?
+
+    override func undo(_ outcome: Outcome) {
+        askedBack = visit
+        super.undo(outcome)
+    }
+
+    /// Its ticks are still as they were. It opens when he waited for it where he was. Else it is in the list again,
+    /// and so is one that he had never opened, in its own line.
+    override func bringBack(_ card: Card, isPrompt: Bool) -> Return {
+        let line = left.first { $0.card === card }
+        let isFromLine = deniedFromLine.contains(card.id) && showsList
+        let opens = isShown && isPrompt && !isFromLine && askedBack == visit && writing == nil && current?.motion != .asking
+        // A line more would move the words below the list.
+        if !opens, line == nil, pointerOnList == .foot { return .notNow }
+        let place = line.map { mine in mine.place - left.count { $0.place < mine.place && !isWaiting($0.card) } }
         left.removeAll { $0.card === card }
+        deniedFromLine.remove(card.id)
         cards.insert(card, at: min(place ?? cards.count, cards.count))
-        // Where Touch ID is up he stays, and it is in the list again. So is one he had never opened.
-        if current?.motion == .asking || isFromLine && showsList { return update() }
-        show(card.id)
+        guard opens else { return showsList ? .inView : .elsewhere }
+        (openID, pages, usesKeys, cursor) = (card.id, [], false, card.id)
+        came()
+        return .inView
     }
 
     /// Writing stops the time.
     func write(_ outcome: Outcome) {
-        guard outcome.stage == .undo, current?.motion != .asking else { return }
-        hold(outcome, true)
+        guard writing == nil, current?.motion != .asking, startNote(outcome) else { return }
         withAnimation(change) { writing = outcome }
         came()
         watch()
@@ -503,7 +515,7 @@ public final class Inbox: Answering {
 
     private func endNote() {
         guard let writing else { return }
-        hold(writing, false)
+        endNote(writing)
         withAnimation(change) { self.writing = nil }
         came()
         update()

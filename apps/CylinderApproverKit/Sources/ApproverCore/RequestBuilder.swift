@@ -23,7 +23,8 @@ extension RequestModel {
             lastRefusal: refusal, rawJSON: ReadableJSON.text(of: checked.body), digest: checked.digest.description,
             boxKeyFingerprint: checked.signed.key.fingerprint,
             scopes: request?.subject.flatMap { ScopeOffer($0, hubTakesScope: link.hubTakesScope) },
-            partial: link.hubTakesPartial ? request?.partialChoice : nil)
+            partial: link.hubTakesPartial ? request?.partialChoice : nil,
+            undoTime: link.hubTakesUndo ? request?.holdMs.map { .milliseconds($0) } : nil)
     }
 
     /// Whether these options say what is on screen, and only what may be said.
