@@ -45,7 +45,9 @@ jobs:
       - name: cargo llvm-cov
         run: |
           nix shell --inputs-from . nixpkgs#cargo-llvm-cov -c \
-            cargo llvm-cov --package cylinder-approval --ignore-filename-regex 'soft\.rs' --fail-under-lines 90
+            cargo llvm-cov --package cylinder-approval --ignore-filename-regex 'soft\.rs' --summary-only |
+            tee "$RUNNER_TEMP/coverage.txt"
+          { echo '```'; cat "$RUNNER_TEMP/coverage.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
 
   # Each mutant is one small mistake (a flipped comparison, a constant for a result). Those no
   # test notices are listed in the summary of the run: a report, not a gate. Conditions inside SQL

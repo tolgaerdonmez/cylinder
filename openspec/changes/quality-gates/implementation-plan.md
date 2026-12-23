@@ -9,7 +9,7 @@
   - A test in `tests/source.rs` - runs only with the test suite, after a full build.
   - A small workspace crate on `syn`, run as `cargo xtask`.
 - **Choice**: `crates/xtask`.
-- **Rationale**: about a second for the whole tree, and every rule has a unit test that shows it bites.
+- **Rationale**: a few seconds for the whole tree, and every rule has a unit test that shows it bites.
 
 ### D2: The other tools
 

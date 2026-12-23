@@ -20,7 +20,7 @@ use steps::Step;
 
 const USAGE: &str = "\
 cargo xtask check [--no-clippy] [--base REF]   everything to run before a commit
-cargo xtask rules                              only the project's own rules (a second or two)
+cargo xtask rules                              only the project's own rules (a few seconds)
 cargo xtask lower                              take a cleaned-up number out of the baseline
 cargo xtask list                               what each rule is for
 

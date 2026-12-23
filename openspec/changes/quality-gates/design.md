@@ -22,7 +22,7 @@ Every candidate was run over the whole tree before it was chosen; a rule is on w
 
 ```
 cargo xtask check
-  ├─ rules     crates/xtask: parses src, crates, plugins, tests (about a second)
+  ├─ rules     crates/xtask: parses src, crates, plugins, tests (a few seconds)
   │              counts per rule and file, compared with quality/baseline.toml;
   │              totals compared with the baseline on origin/main
   ├─ clippy    -D warnings, all targets

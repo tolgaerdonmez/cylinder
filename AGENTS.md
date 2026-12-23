@@ -15,7 +15,7 @@ Without rustup on PATH (for example on Nix), prefix each command with `nix shell
 
 ## Checks before a commit
 
-Run `cargo xtask check` before every commit; CI runs the same. `cargo xtask rules` is the fast part (about a second).
+Run `cargo xtask check` before every commit; CI runs the same. `cargo xtask rules` is the fast part (a few seconds).
 
 - It runs clippy, formatting, dependency, key and script checks, and this project's own rules: `cargo xtask list` says what each is for. They exist because most code here is written by agents: they catch what a reviewer would have to say again and again.
 - Fix the code, not the rule. If a rule is wrong for one place, write why: `#[expect(clippy::…, reason = "…")]` for clippy, `// allow(<rule>): <reason>` above the line for our own rules. The check lists every such line for the reviewer.
