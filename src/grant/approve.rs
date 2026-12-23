@@ -190,6 +190,15 @@ fn decision_reason(verb: &str, g: &super::Grant, choice: &Choice) -> String {
         covers(choice.scope),
         reason_text(&g.summary, 300)
     );
+    for o in &g.plugins {
+        let allowed = choice
+            .only
+            .as_ref()
+            .is_none_or(|only| only.contains(&o.capability));
+        if allowed && g.request.capabilities.contains(&o.capability) {
+            let _ = write!(reason, "; {}", reason_text(&o.words, 200));
+        }
+    }
     if let Some(command) = &g.command {
         let _ = write!(
             reason,

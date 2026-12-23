@@ -1,0 +1,121 @@
+{
+  "cases": [
+    {
+      "body": "{\"v\":1,\"id\":\"ar_3n8b1v5z7m2k4j6h9g0f\",\"kind\":\"grant\",\"box\":\"devbox\",\"tier\":\"strong\",\"title\":\"github-worker on acme/lib\",\"requester\":{\"role\":\"job\",\"job\":\"fix-123\",\"harness\":\"claude-code\",\"parent_grant\":\"g_7c1e\",\"observed\":{\"uid\":1001,\"user\":\"worker\",\"via\":\"lease\"}},\"subject\":{\"grant\":\"g_91ab\",\"profile\":\"github-worker\",\"repos\":[\"acme/lib\"],\"mode\":\"user\",\"idle_ttl_ms\":86400000,\"max_ttl_ms\":604800000},\"prompt\":{\"severity\":\"high\",\"capabilities\":[{\"capability\":\"github:acme/lib#contents=write\",\"verdict\":\"strong\",\"labels\":[\"release\"],\"access\":\"write\",\"severity\":\"high\",\"text\":\"Change code in acme/lib\"}],\"risk\":[{\"level\":\"warn\",\"text\":\"write access: github:acme/lib#contents=write\"},{\"level\":\"warn\",\"text\":\"labelled release: github:acme/lib#contents=write\"}],\"explanation\":{\"what\":\"Push the parser fix to a branch in acme/lib and open a pull request\",\"why\":\"The release build fails on empty input. The fix belongs in acme/lib, and this job can only write to acme/app.\"}},\"created_at\":1797175000000,\"expires_at\":1797178600000,\"nonce\":\"5f1c0a9e2b7d4c61a8f03e5d7b9c1a2f\",\"roster_version\":7,\"hold_ms\":6000}",
+      "body_sha256": "sha256:f46a4285c07d848ea6cb6343dab33e8fc3b12b4e3222c5a3595f666999ef59cd",
+      "domain": "cylinder-approval-request/1",
+      "name": "request",
+      "note": "`hold_ms` says that the box holds a decision.",
+      "object": "request",
+      "signed": {
+        "body_b64": "eyJ2IjoxLCJpZCI6ImFyXzNuOGIxdjV6N20yazRqNmg5ZzBmIiwia2luZCI6ImdyYW50IiwiYm94IjoiZGV2Ym94IiwidGllciI6InN0cm9uZyIsInRpdGxlIjoiZ2l0aHViLXdvcmtlciBvbiBhY21lL2xpYiIsInJlcXVlc3RlciI6eyJyb2xlIjoiam9iIiwiam9iIjoiZml4LTEyMyIsImhhcm5lc3MiOiJjbGF1ZGUtY29kZSIsInBhcmVudF9ncmFudCI6ImdfN2MxZSIsIm9ic2VydmVkIjp7InVpZCI6MTAwMSwidXNlciI6IndvcmtlciIsInZpYSI6ImxlYXNlIn19LCJzdWJqZWN0Ijp7ImdyYW50IjoiZ185MWFiIiwicHJvZmlsZSI6ImdpdGh1Yi13b3JrZXIiLCJyZXBvcyI6WyJhY21lL2xpYiJdLCJtb2RlIjoidXNlciIsImlkbGVfdHRsX21zIjo4NjQwMDAwMCwibWF4X3R0bF9tcyI6NjA0ODAwMDAwfSwicHJvbXB0Ijp7InNldmVyaXR5IjoiaGlnaCIsImNhcGFiaWxpdGllcyI6W3siY2FwYWJpbGl0eSI6ImdpdGh1YjphY21lL2xpYiNjb250ZW50cz13cml0ZSIsInZlcmRpY3QiOiJzdHJvbmciLCJsYWJlbHMiOlsicmVsZWFzZSJdLCJhY2Nlc3MiOiJ3cml0ZSIsInNldmVyaXR5IjoiaGlnaCIsInRleHQiOiJDaGFuZ2UgY29kZSBpbiBhY21lL2xpYiJ9XSwicmlzayI6W3sibGV2ZWwiOiJ3YXJuIiwidGV4dCI6IndyaXRlIGFjY2VzczogZ2l0aHViOmFjbWUvbGliI2NvbnRlbnRzPXdyaXRlIn0seyJsZXZlbCI6Indhcm4iLCJ0ZXh0IjoibGFiZWxsZWQgcmVsZWFzZTogZ2l0aHViOmFjbWUvbGliI2NvbnRlbnRzPXdyaXRlIn1dLCJleHBsYW5hdGlvbiI6eyJ3aGF0IjoiUHVzaCB0aGUgcGFyc2VyIGZpeCB0byBhIGJyYW5jaCBpbiBhY21lL2xpYiBhbmQgb3BlbiBhIHB1bGwgcmVxdWVzdCIsIndoeSI6IlRoZSByZWxlYXNlIGJ1aWxkIGZhaWxzIG9uIGVtcHR5IGlucHV0LiBUaGUgZml4IGJlbG9uZ3MgaW4gYWNtZS9saWIsIGFuZCB0aGlzIGpvYiBjYW4gb25seSB3cml0ZSB0byBhY21lL2FwcC4ifX0sImNyZWF0ZWRfYXQiOjE3OTcxNzUwMDAwMDAsImV4cGlyZXNfYXQiOjE3OTcxNzg2MDAwMDAsIm5vbmNlIjoiNWYxYzBhOWUyYjdkNGM2MWE4ZjAzZTVkN2I5YzFhMmYiLCJyb3N0ZXJfdmVyc2lvbiI6NywiaG9sZF9tcyI6NjAwMH0",
+        "key": "ed25519:IfpbD1j8uzKzPrrLsia4xGVL7f7a-2ihne96IdZcVBU",
+        "sig": "9gCg_REjXMZOBb7gz-I-i5oNe_5hDaLrqa0uiN284hn90ZsNmMyRaT5XOjyEjfEgJaRfAtCShn2jepjESxmoDw"
+      },
+      "signed_bytes_b64": "Y3lsaW5kZXItYXBwcm92YWwtcmVxdWVzdC8xCnsidiI6MSwiaWQiOiJhcl8zbjhiMXY1ejdtMms0ajZoOWcwZiIsImtpbmQiOiJncmFudCIsImJveCI6ImRldmJveCIsInRpZXIiOiJzdHJvbmciLCJ0aXRsZSI6ImdpdGh1Yi13b3JrZXIgb24gYWNtZS9saWIiLCJyZXF1ZXN0ZXIiOnsicm9sZSI6ImpvYiIsImpvYiI6ImZpeC0xMjMiLCJoYXJuZXNzIjoiY2xhdWRlLWNvZGUiLCJwYXJlbnRfZ3JhbnQiOiJnXzdjMWUiLCJvYnNlcnZlZCI6eyJ1aWQiOjEwMDEsInVzZXIiOiJ3b3JrZXIiLCJ2aWEiOiJsZWFzZSJ9fSwic3ViamVjdCI6eyJncmFudCI6ImdfOTFhYiIsInByb2ZpbGUiOiJnaXRodWItd29ya2VyIiwicmVwb3MiOlsiYWNtZS9saWIiXSwibW9kZSI6InVzZXIiLCJpZGxlX3R0bF9tcyI6ODY0MDAwMDAsIm1heF90dGxfbXMiOjYwNDgwMDAwMH0sInByb21wdCI6eyJzZXZlcml0eSI6ImhpZ2giLCJjYXBhYmlsaXRpZXMiOlt7ImNhcGFiaWxpdHkiOiJnaXRodWI6YWNtZS9saWIjY29udGVudHM9d3JpdGUiLCJ2ZXJkaWN0Ijoic3Ryb25nIiwibGFiZWxzIjpbInJlbGVhc2UiXSwiYWNjZXNzIjoid3JpdGUiLCJzZXZlcml0eSI6ImhpZ2giLCJ0ZXh0IjoiQ2hhbmdlIGNvZGUgaW4gYWNtZS9saWIifV0sInJpc2siOlt7ImxldmVsIjoid2FybiIsInRleHQiOiJ3cml0ZSBhY2Nlc3M6IGdpdGh1YjphY21lL2xpYiNjb250ZW50cz13cml0ZSJ9LHsibGV2ZWwiOiJ3YXJuIiwidGV4dCI6ImxhYmVsbGVkIHJlbGVhc2U6IGdpdGh1YjphY21lL2xpYiNjb250ZW50cz13cml0ZSJ9XSwiZXhwbGFuYXRpb24iOnsid2hhdCI6IlB1c2ggdGhlIHBhcnNlciBmaXggdG8gYSBicmFuY2ggaW4gYWNtZS9saWIgYW5kIG9wZW4gYSBwdWxsIHJlcXVlc3QiLCJ3aHkiOiJUaGUgcmVsZWFzZSBidWlsZCBmYWlscyBvbiBlbXB0eSBpbnB1dC4gVGhlIGZpeCBiZWxvbmdzIGluIGFjbWUvbGliLCBhbmQgdGhpcyBqb2IgY2FuIG9ubHkgd3JpdGUgdG8gYWNtZS9hcHAuIn19LCJjcmVhdGVkX2F0IjoxNzk3MTc1MDAwMDAwLCJleHBpcmVzX2F0IjoxNzk3MTc4NjAwMDAwLCJub25jZSI6IjVmMWMwYTllMmI3ZDRjNjFhOGYwM2U1ZDdiOWMxYTJmIiwicm9zdGVyX3ZlcnNpb24iOjcsImhvbGRfbXMiOjYwMDB9",
+      "signer": "box_devbox"
+    },
+    {
+      "body": "{\"v\":1,\"id\":\"ar_3n8b1v5z7m2k4j6h9g0f\",\"kind\":\"grant\",\"box\":\"devbox\",\"tier\":\"strong\",\"title\":\"github-worker on acme/lib\",\"requester\":{\"role\":\"job\",\"job\":\"fix-123\",\"harness\":\"claude-code\",\"parent_grant\":\"g_7c1e\",\"observed\":{\"uid\":1001,\"user\":\"worker\",\"via\":\"lease\"}},\"subject\":{\"grant\":\"g_91ab\",\"profile\":\"github-worker\",\"repos\":[\"acme/lib\"],\"mode\":\"user\",\"idle_ttl_ms\":86400000,\"max_ttl_ms\":604800000},\"prompt\":{\"severity\":\"high\",\"capabilities\":[{\"capability\":\"github:acme/lib#contents=write\",\"verdict\":\"strong\",\"labels\":[\"release\"],\"access\":\"write\",\"severity\":\"high\",\"text\":\"Change code in acme/lib\"}],\"risk\":[{\"level\":\"warn\",\"text\":\"write access: github:acme/lib#contents=write\"},{\"level\":\"warn\",\"text\":\"labelled release: github:acme/lib#contents=write\"}],\"explanation\":{\"what\":\"Push the parser fix to a branch in acme/lib and open a pull request\",\"why\":\"The release build fails on empty input. The fix belongs in acme/lib, and this job can only write to acme/app.\"}},\"created_at\":1797175000000,\"expires_at\":1797178600000,\"nonce\":\"5f1c0a9e2b7d4c61a8f03e5d7b9c1a2f\",\"roster_version\":7,\"hold_ms\":30000}",
+      "body_sha256": "sha256:393de1e914b5acbe0634ed53b8e480feffb64771f5021c24724e66084c469760",
+      "domain": "cylinder-approval-request/1",
+      "name": "request_thirty_seconds",
+      "note": "The longest a box holds.",
+      "object": "request",
+      "signed": {
+        "body_b64": "eyJ2IjoxLCJpZCI6ImFyXzNuOGIxdjV6N20yazRqNmg5ZzBmIiwia2luZCI6ImdyYW50IiwiYm94IjoiZGV2Ym94IiwidGllciI6InN0cm9uZyIsInRpdGxlIjoiZ2l0aHViLXdvcmtlciBvbiBhY21lL2xpYiIsInJlcXVlc3RlciI6eyJyb2xlIjoiam9iIiwiam9iIjoiZml4LTEyMyIsImhhcm5lc3MiOiJjbGF1ZGUtY29kZSIsInBhcmVudF9ncmFudCI6ImdfN2MxZSIsIm9ic2VydmVkIjp7InVpZCI6MTAwMSwidXNlciI6IndvcmtlciIsInZpYSI6ImxlYXNlIn19LCJzdWJqZWN0Ijp7ImdyYW50IjoiZ185MWFiIiwicHJvZmlsZSI6ImdpdGh1Yi13b3JrZXIiLCJyZXBvcyI6WyJhY21lL2xpYiJdLCJtb2RlIjoidXNlciIsImlkbGVfdHRsX21zIjo4NjQwMDAwMCwibWF4X3R0bF9tcyI6NjA0ODAwMDAwfSwicHJvbXB0Ijp7InNldmVyaXR5IjoiaGlnaCIsImNhcGFiaWxpdGllcyI6W3siY2FwYWJpbGl0eSI6ImdpdGh1YjphY21lL2xpYiNjb250ZW50cz13cml0ZSIsInZlcmRpY3QiOiJzdHJvbmciLCJsYWJlbHMiOlsicmVsZWFzZSJdLCJhY2Nlc3MiOiJ3cml0ZSIsInNldmVyaXR5IjoiaGlnaCIsInRleHQiOiJDaGFuZ2UgY29kZSBpbiBhY21lL2xpYiJ9XSwicmlzayI6W3sibGV2ZWwiOiJ3YXJuIiwidGV4dCI6IndyaXRlIGFjY2VzczogZ2l0aHViOmFjbWUvbGliI2NvbnRlbnRzPXdyaXRlIn0seyJsZXZlbCI6Indhcm4iLCJ0ZXh0IjoibGFiZWxsZWQgcmVsZWFzZTogZ2l0aHViOmFjbWUvbGliI2NvbnRlbnRzPXdyaXRlIn1dLCJleHBsYW5hdGlvbiI6eyJ3aGF0IjoiUHVzaCB0aGUgcGFyc2VyIGZpeCB0byBhIGJyYW5jaCBpbiBhY21lL2xpYiBhbmQgb3BlbiBhIHB1bGwgcmVxdWVzdCIsIndoeSI6IlRoZSByZWxlYXNlIGJ1aWxkIGZhaWxzIG9uIGVtcHR5IGlucHV0LiBUaGUgZml4IGJlbG9uZ3MgaW4gYWNtZS9saWIsIGFuZCB0aGlzIGpvYiBjYW4gb25seSB3cml0ZSB0byBhY21lL2FwcC4ifX0sImNyZWF0ZWRfYXQiOjE3OTcxNzUwMDAwMDAsImV4cGlyZXNfYXQiOjE3OTcxNzg2MDAwMDAsIm5vbmNlIjoiNWYxYzBhOWUyYjdkNGM2MWE4ZjAzZTVkN2I5YzFhMmYiLCJyb3N0ZXJfdmVyc2lvbiI6NywiaG9sZF9tcyI6MzAwMDB9",
+        "key": "ed25519:IfpbD1j8uzKzPrrLsia4xGVL7f7a-2ihne96IdZcVBU",
+        "sig": "egijSMM7cBA5IcqKGmPyaFYnrNZmsFzsYW0gDYuyqrGhqrJyX34EWrdNeF0cew06amgSbi0hwQMxt7SKMlA_DQ"
+      },
+      "signed_bytes_b64": "Y3lsaW5kZXItYXBwcm92YWwtcmVxdWVzdC8xCnsidiI6MSwiaWQiOiJhcl8zbjhiMXY1ejdtMms0ajZoOWcwZiIsImtpbmQiOiJncmFudCIsImJveCI6ImRldmJveCIsInRpZXIiOiJzdHJvbmciLCJ0aXRsZSI6ImdpdGh1Yi13b3JrZXIgb24gYWNtZS9saWIiLCJyZXF1ZXN0ZXIiOnsicm9sZSI6ImpvYiIsImpvYiI6ImZpeC0xMjMiLCJoYXJuZXNzIjoiY2xhdWRlLWNvZGUiLCJwYXJlbnRfZ3JhbnQiOiJnXzdjMWUiLCJvYnNlcnZlZCI6eyJ1aWQiOjEwMDEsInVzZXIiOiJ3b3JrZXIiLCJ2aWEiOiJsZWFzZSJ9fSwic3ViamVjdCI6eyJncmFudCI6ImdfOTFhYiIsInByb2ZpbGUiOiJnaXRodWItd29ya2VyIiwicmVwb3MiOlsiYWNtZS9saWIiXSwibW9kZSI6InVzZXIiLCJpZGxlX3R0bF9tcyI6ODY0MDAwMDAsIm1heF90dGxfbXMiOjYwNDgwMDAwMH0sInByb21wdCI6eyJzZXZlcml0eSI6ImhpZ2giLCJjYXBhYmlsaXRpZXMiOlt7ImNhcGFiaWxpdHkiOiJnaXRodWI6YWNtZS9saWIjY29udGVudHM9d3JpdGUiLCJ2ZXJkaWN0Ijoic3Ryb25nIiwibGFiZWxzIjpbInJlbGVhc2UiXSwiYWNjZXNzIjoid3JpdGUiLCJzZXZlcml0eSI6ImhpZ2giLCJ0ZXh0IjoiQ2hhbmdlIGNvZGUgaW4gYWNtZS9saWIifV0sInJpc2siOlt7ImxldmVsIjoid2FybiIsInRleHQiOiJ3cml0ZSBhY2Nlc3M6IGdpdGh1YjphY21lL2xpYiNjb250ZW50cz13cml0ZSJ9LHsibGV2ZWwiOiJ3YXJuIiwidGV4dCI6ImxhYmVsbGVkIHJlbGVhc2U6IGdpdGh1YjphY21lL2xpYiNjb250ZW50cz13cml0ZSJ9XSwiZXhwbGFuYXRpb24iOnsid2hhdCI6IlB1c2ggdGhlIHBhcnNlciBmaXggdG8gYSBicmFuY2ggaW4gYWNtZS9saWIgYW5kIG9wZW4gYSBwdWxsIHJlcXVlc3QiLCJ3aHkiOiJUaGUgcmVsZWFzZSBidWlsZCBmYWlscyBvbiBlbXB0eSBpbnB1dC4gVGhlIGZpeCBiZWxvbmdzIGluIGFjbWUvbGliLCBhbmQgdGhpcyBqb2IgY2FuIG9ubHkgd3JpdGUgdG8gYWNtZS9hcHAuIn19LCJjcmVhdGVkX2F0IjoxNzk3MTc1MDAwMDAwLCJleHBpcmVzX2F0IjoxNzk3MTc4NjAwMDAwLCJub25jZSI6IjVmMWMwYTllMmI3ZDRjNjFhOGYwM2U1ZDdiOWMxYTJmIiwicm9zdGVyX3ZlcnNpb24iOjcsImhvbGRfbXMiOjMwMDAwfQ",
+      "signer": "box_devbox"
+    },
+    {
+      "body": "{\"v\":1,\"request\":\"ar_3n8b1v5z7m2k4j6h9g0f\",\"request_digest\":\"sha256:f46a4285c07d848ea6cb6343dab33e8fc3b12b4e3222c5a3595f666999ef59cd\",\"box\":\"devbox\",\"decision\":\"approve\",\"device\":\"dv_ac3d434a58675c6b\",\"decided_at\":1797175400000}",
+      "body_sha256": "sha256:0343b6dc5d45d251700430ae1950a3fc4016e4c58ffbee5caf23a8971f9ae968",
+      "domain": "cylinder-approval-decision/1",
+      "name": "approve",
+      "note": "Held for six seconds before it counts.",
+      "object": "decision",
+      "signed": {
+        "body_b64": "eyJ2IjoxLCJyZXF1ZXN0IjoiYXJfM244YjF2NXo3bTJrNGo2aDlnMGYiLCJyZXF1ZXN0X2RpZ2VzdCI6InNoYTI1NjpmNDZhNDI4NWMwN2Q4NDhlYTZjYjYzNDNkYWIzM2U4ZmMzYjEyYjRlMzIyMmM1YTM1OTVmNjY2OTk5ZWY1OWNkIiwiYm94IjoiZGV2Ym94IiwiZGVjaXNpb24iOiJhcHByb3ZlIiwiZGV2aWNlIjoiZHZfYWMzZDQzNGE1ODY3NWM2YiIsImRlY2lkZWRfYXQiOjE3OTcxNzU0MDAwMDB9",
+        "key": "p256:BEIpvHx-uaTnswGrC9RIHFVmXeB107n1nzNYlJHZfMFiug5rlJG6tEd3h9Z8a7yiEowCnq1Gnk9ac-XdBwnmEoA",
+        "sig": "UbkIiCnb5y2gnfPiTNUFZEOycQVrDCJenBiSLOf-lWQzuUnCGadIdgPwa7CqYurlJGFwGDlex6-eu5OnWGRQNw"
+      },
+      "signed_bytes_b64": "Y3lsaW5kZXItYXBwcm92YWwtZGVjaXNpb24vMQp7InYiOjEsInJlcXVlc3QiOiJhcl8zbjhiMXY1ejdtMms0ajZoOWcwZiIsInJlcXVlc3RfZGlnZXN0Ijoic2hhMjU2OmY0NmE0Mjg1YzA3ZDg0OGVhNmNiNjM0M2RhYjMzZThmYzNiMTJiNGUzMjIyYzVhMzU5NWY2NjY5OTllZjU5Y2QiLCJib3giOiJkZXZib3giLCJkZWNpc2lvbiI6ImFwcHJvdmUiLCJkZXZpY2UiOiJkdl9hYzNkNDM0YTU4Njc1YzZiIiwiZGVjaWRlZF9hdCI6MTc5NzE3NTQwMDAwMH0",
+      "signer": "phone_decide"
+    },
+    {
+      "body": "{\"v\":1,\"request\":\"ar_3n8b1v5z7m2k4j6h9g0f\",\"request_digest\":\"sha256:f46a4285c07d848ea6cb6343dab33e8fc3b12b4e3222c5a3595f666999ef59cd\",\"box\":\"devbox\",\"decision\":\"deny\",\"device\":\"dv_ac3d434a58675c6b\",\"decided_at\":1797175400000}",
+      "body_sha256": "sha256:0166548643cbbc0e02939e9b819b9d97d68c95e25a3bbc698b637932ff1d4ab3",
+      "domain": "cylinder-approval-decision/1",
+      "name": "deny",
+      "note": "Held as well. The auth key is enough.",
+      "object": "decision",
+      "signed": {
+        "body_b64": "eyJ2IjoxLCJyZXF1ZXN0IjoiYXJfM244YjF2NXo3bTJrNGo2aDlnMGYiLCJyZXF1ZXN0X2RpZ2VzdCI6InNoYTI1NjpmNDZhNDI4NWMwN2Q4NDhlYTZjYjYzNDNkYWIzM2U4ZmMzYjEyYjRlMzIyMmM1YTM1OTVmNjY2OTk5ZWY1OWNkIiwiYm94IjoiZGV2Ym94IiwiZGVjaXNpb24iOiJkZW55IiwiZGV2aWNlIjoiZHZfYWMzZDQzNGE1ODY3NWM2YiIsImRlY2lkZWRfYXQiOjE3OTcxNzU0MDAwMDB9",
+        "key": "p256:BF4CI0PUp2tx5yTCArQ3lZoFLg_NfM47LCDwkuJeCE754RL5Z6u5_SnhKCRiBity9Ue-pvmwtKI8a9_LII3_Txs",
+        "sig": "2bYdIz2xjs4BTZ33bYV58_H8PCxQtIs9IyV65Ygqsfdmbj62UXKMUwl__o37_yYOW1cT0fKvpv4WJK8R3IIKTQ"
+      },
+      "signed_bytes_b64": "Y3lsaW5kZXItYXBwcm92YWwtZGVjaXNpb24vMQp7InYiOjEsInJlcXVlc3QiOiJhcl8zbjhiMXY1ejdtMms0ajZoOWcwZiIsInJlcXVlc3RfZGlnZXN0Ijoic2hhMjU2OmY0NmE0Mjg1YzA3ZDg0OGVhNmNiNjM0M2RhYjMzZThmYzNiMTJiNGUzMjIyYzVhMzU5NWY2NjY5OTllZjU5Y2QiLCJib3giOiJkZXZib3giLCJkZWNpc2lvbiI6ImRlbnkiLCJkZXZpY2UiOiJkdl9hYzNkNDM0YTU4Njc1YzZiIiwiZGVjaWRlZF9hdCI6MTc5NzE3NTQwMDAwMH0",
+      "signer": "phone_auth"
+    },
+    {
+      "body": "{\"v\":1,\"request\":\"ar_3n8b1v5z7m2k4j6h9g0f\",\"request_digest\":\"sha256:f46a4285c07d848ea6cb6343dab33e8fc3b12b4e3222c5a3595f666999ef59cd\",\"box\":\"devbox\",\"decision\":\"deny\",\"device\":\"dv_ac3d434a58675c6b\",\"decided_at\":1797175430000,\"note\":\"use the reader profile\"}",
+      "body_sha256": "sha256:06dfd57ddf0756cd169719bef289a6f1c8e62bc00209ccfd2530802e5d1e895b",
+      "domain": "cylinder-approval-decision/1",
+      "name": "deny_with_a_note",
+      "note": "The same device again, thirty seconds later: takes the place of the held denial.",
+      "object": "decision",
+      "signed": {
+        "body_b64": "eyJ2IjoxLCJyZXF1ZXN0IjoiYXJfM244YjF2NXo3bTJrNGo2aDlnMGYiLCJyZXF1ZXN0X2RpZ2VzdCI6InNoYTI1NjpmNDZhNDI4NWMwN2Q4NDhlYTZjYjYzNDNkYWIzM2U4ZmMzYjEyYjRlMzIyMmM1YTM1OTVmNjY2OTk5ZWY1OWNkIiwiYm94IjoiZGV2Ym94IiwiZGVjaXNpb24iOiJkZW55IiwiZGV2aWNlIjoiZHZfYWMzZDQzNGE1ODY3NWM2YiIsImRlY2lkZWRfYXQiOjE3OTcxNzU0MzAwMDAsIm5vdGUiOiJ1c2UgdGhlIHJlYWRlciBwcm9maWxlIn0",
+        "key": "p256:BF4CI0PUp2tx5yTCArQ3lZoFLg_NfM47LCDwkuJeCE754RL5Z6u5_SnhKCRiBity9Ue-pvmwtKI8a9_LII3_Txs",
+        "sig": "-LzdyaIYm4GjKA7M3KYKvBQ_IhAwZ4QKVqostyOREolFnABp0ZtmqjP1v2KhiNs1DZahzd_Gv8w-_TmcFIlRHw"
+      },
+      "signed_bytes_b64": "Y3lsaW5kZXItYXBwcm92YWwtZGVjaXNpb24vMQp7InYiOjEsInJlcXVlc3QiOiJhcl8zbjhiMXY1ejdtMms0ajZoOWcwZiIsInJlcXVlc3RfZGlnZXN0Ijoic2hhMjU2OmY0NmE0Mjg1YzA3ZDg0OGVhNmNiNjM0M2RhYjMzZThmYzNiMTJiNGUzMjIyYzVhMzU5NWY2NjY5OTllZjU5Y2QiLCJib3giOiJkZXZib3giLCJkZWNpc2lvbiI6ImRlbnkiLCJkZXZpY2UiOiJkdl9hYzNkNDM0YTU4Njc1YzZiIiwiZGVjaWRlZF9hdCI6MTc5NzE3NTQzMDAwMCwibm90ZSI6InVzZSB0aGUgcmVhZGVyIHByb2ZpbGUifQ",
+      "signer": "phone_auth"
+    }
+  ],
+  "context": {
+    "box": "devbox",
+    "handled": false,
+    "held_roster_version": 6,
+    "now": 1797175401000,
+    "owner_key": "ed25519:sqjwmSmZ2yiWghgldCJyNIGq64EaHibPUPlV-MIrnJ4",
+    "pairing": "pr_4b6n5h2k9q0v",
+    "pending": true,
+    "request": {
+      "body_b64": "eyJ2IjoxLCJpZCI6ImFyXzNuOGIxdjV6N20yazRqNmg5ZzBmIiwia2luZCI6ImdyYW50IiwiYm94IjoiZGV2Ym94IiwidGllciI6InN0cm9uZyIsInRpdGxlIjoiZ2l0aHViLXdvcmtlciBvbiBhY21lL2xpYiIsInJlcXVlc3RlciI6eyJyb2xlIjoiam9iIiwiam9iIjoiZml4LTEyMyIsImhhcm5lc3MiOiJjbGF1ZGUtY29kZSIsInBhcmVudF9ncmFudCI6ImdfN2MxZSIsIm9ic2VydmVkIjp7InVpZCI6MTAwMSwidXNlciI6IndvcmtlciIsInZpYSI6ImxlYXNlIn19LCJzdWJqZWN0Ijp7ImdyYW50IjoiZ185MWFiIiwicHJvZmlsZSI6ImdpdGh1Yi13b3JrZXIiLCJyZXBvcyI6WyJhY21lL2xpYiJdLCJtb2RlIjoidXNlciIsImlkbGVfdHRsX21zIjo4NjQwMDAwMCwibWF4X3R0bF9tcyI6NjA0ODAwMDAwfSwicHJvbXB0Ijp7InNldmVyaXR5IjoiaGlnaCIsImNhcGFiaWxpdGllcyI6W3siY2FwYWJpbGl0eSI6ImdpdGh1YjphY21lL2xpYiNjb250ZW50cz13cml0ZSIsInZlcmRpY3QiOiJzdHJvbmciLCJsYWJlbHMiOlsicmVsZWFzZSJdLCJhY2Nlc3MiOiJ3cml0ZSIsInNldmVyaXR5IjoiaGlnaCIsInRleHQiOiJDaGFuZ2UgY29kZSBpbiBhY21lL2xpYiJ9XSwicmlzayI6W3sibGV2ZWwiOiJ3YXJuIiwidGV4dCI6IndyaXRlIGFjY2VzczogZ2l0aHViOmFjbWUvbGliI2NvbnRlbnRzPXdyaXRlIn0seyJsZXZlbCI6Indhcm4iLCJ0ZXh0IjoibGFiZWxsZWQgcmVsZWFzZTogZ2l0aHViOmFjbWUvbGliI2NvbnRlbnRzPXdyaXRlIn1dLCJleHBsYW5hdGlvbiI6eyJ3aGF0IjoiUHVzaCB0aGUgcGFyc2VyIGZpeCB0byBhIGJyYW5jaCBpbiBhY21lL2xpYiBhbmQgb3BlbiBhIHB1bGwgcmVxdWVzdCIsIndoeSI6IlRoZSByZWxlYXNlIGJ1aWxkIGZhaWxzIG9uIGVtcHR5IGlucHV0LiBUaGUgZml4IGJlbG9uZ3MgaW4gYWNtZS9saWIsIGFuZCB0aGlzIGpvYiBjYW4gb25seSB3cml0ZSB0byBhY21lL2FwcC4ifX0sImNyZWF0ZWRfYXQiOjE3OTcxNzUwMDAwMDAsImV4cGlyZXNfYXQiOjE3OTcxNzg2MDAwMDAsIm5vbmNlIjoiNWYxYzBhOWUyYjdkNGM2MWE4ZjAzZTVkN2I5YzFhMmYiLCJyb3N0ZXJfdmVyc2lvbiI6NywiaG9sZF9tcyI6NjAwMH0",
+      "key": "ed25519:IfpbD1j8uzKzPrrLsia4xGVL7f7a-2ihne96IdZcVBU",
+      "sig": "9gCg_REjXMZOBb7gz-I-i5oNe_5hDaLrqa0uiN284hn90ZsNmMyRaT5XOjyEjfEgJaRfAtCShn2jepjESxmoDw"
+    },
+    "roster": {
+      "body_b64": "eyJ2IjoxLCJ2ZXJzaW9uIjo3LCJpc3N1ZWRfYXQiOjE3OTcxNzAwMDAwMDAsIm93bmVyX2tleSI6ImVkMjU1MTk6c3Fqd21TbVoyeWlXZ2hnbGRDSnlOSUdxNjRFYUhpYlBVUGxWLU1Jcm5KNCIsImh1YiI6eyJ1cmxzIjpbImh0dHBzOi8vbWFjLmV4YW1wbGUtdGFpbG5ldC50cy5uZXQ6ODQ0MyJdfSwiYm94ZXMiOlt7Im5hbWUiOiJtYWMiLCJrZXkiOiJlZDI1NTE5OnFZc05RY2VzZ0FFNzUwQ19va2Y3OGRzRXlMNFdKbzBaQ3pLd2h2UXc2SWciLCJraW5kIjoibWFjb3MiLCJlbmZvcmNlZCI6ZmFsc2V9LHsibmFtZSI6ImRldmJveCIsImtleSI6ImVkMjU1MTk6SWZwYkQxajh1ekt6UHJyTHNpYTR4R1ZMN2Y3YS0yaWhuZTk2SWRaY1ZCVSIsImtpbmQiOiJsaW51eCIsImVuZm9yY2VkIjp0cnVlfV0sImRldmljZXMiOlt7ImlkIjoiZHZfYWMzZDQzNGE1ODY3NWM2YiIsIm5hbWUiOiJwaG9uZSIsInBsYXRmb3JtIjoiaW9zIiwiYXV0aF9rZXkiOiJwMjU2OkJGNENJMFBVcDJ0eDV5VENBclEzbFpvRkxnX05mTTQ3TENEd2t1SmVDRTc1NFJMNVo2dTVfU25oS0NSaUJpdHk5VWUtcHZtd3RLSThhOV9MSUkzX1R4cyIsImRlY2lkZV9rZXkiOiJwMjU2OkJFSXB2SHgtdWFUbnN3R3JDOVJJSEZWbVhlQjEwN24xbnpOWWxKSFpmTUZpdWc1cmxKRzZ0RWQzaDlaOGE3eWlFb3dDbnExR25rOWFjLVhkQndubUVvQSIsImtlbV9rZXkiOiJwMjU2OkJLVzFLSThRVHpWVFJTQXpycFF3SGJ6SlZYR191MTZ2OHRoWktmcWZxVXZmeS1BUGZCNXlsRzlMU1lkQ2FsLUVxOVdLRzlCU1JxckZwOXNwX3dfVDVKbyIsInByZXNlbmNlIjoiYmlvbWV0cnkiLCJ0aWVycyI6WyJ3b3JkIiwic3Ryb25nIl0sImFkZGVkX2F0IjoxNzk3MTcwMDAwMDAwfSx7ImlkIjoiZHZfYmIyY2U5MGMxNzg3NTliZiIsIm5hbWUiOiJ0YWJsZXQiLCJwbGF0Zm9ybSI6ImlvcyIsImF1dGhfa2V5IjoicDI1NjpCTS1OT2tERDhsVU1fYU9RSVFHM1R0bzdjWjJjSFMwMHVuWXNrMVFNaEFYb0UweWpfZDNza2ZoTU1VRWlSOTBmNThvOXNwb3YyOVRlN3lRdVlNZkNZZVUiLCJkZWNpZGVfa2V5IjoicDI1NjpCQW82WFRVdU41ZElOdEdoVllqTXlpX0s1Ykk2OGFQYTZoWE5BTUxlYTdrcUw5Sl9KdzdaZHNCVi1uRE9xaVdLT05OVTdzRkhLcko4dkw4WUxudXhNbm8iLCJrZW1fa2V5IjoicDI1NjpCS1NRWHpmRHZNR2NGSmctMWlzWDFNRU9FSWJyWWtYa1N0aUp2WGZRSUc1Z3BXMWtNNk1PYjFGUklWSWtpOEtjZVBSTXF1azZBN2RDcXdSMEZwUmkyd2MiLCJwcmVzZW5jZSI6Im5vbmUiLCJ0aWVycyI6WyJ3b3JkIl0sImFkZGVkX2F0IjoxNzk3MTcwMDAwMDAwfV19",
+      "key": "ed25519:sqjwmSmZ2yiWghgldCJyNIGq64EaHibPUPlV-MIrnJ4",
+      "sig": "eOiMIFcg5OJbkubCJAjfez5GL6nfKNOHK3njjgvNPi4KB6HzlVUzY3QGubDX4R-_kZ-sjO8G7u3a2WEusoaFBA"
+    }
+  },
+  "description": "A request whose box holds decisions (contract 1.14), and the decisions about it. `object` says what a case is.",
+  "keys": {
+    "box_devbox": {
+      "fingerprint": "95c9a33e11533cc6",
+      "private_b64": "mQLV3Y-Hj_gN4X2r935nj2cFm4yIah8R0Ttn2ARJllI",
+      "public": "ed25519:IfpbD1j8uzKzPrrLsia4xGVL7f7a-2ihne96IdZcVBU"
+    },
+    "owner": {
+      "fingerprint": "f6b271288aa4ec6b",
+      "private_b64": "KcGV5L771A9LyuxSCxBh9Thn3RcWod7nBRDeHI64MZk",
+      "public": "ed25519:sqjwmSmZ2yiWghgldCJyNIGq64EaHibPUPlV-MIrnJ4"
+    },
+    "phone_auth": {
+      "fingerprint": "ac3d434a58675c6b",
+      "private_b64": "U9kqhOVbl2cTPTJB_PcW9rh77bqzdbmcRUKD73U054g",
+      "public": "p256:BF4CI0PUp2tx5yTCArQ3lZoFLg_NfM47LCDwkuJeCE754RL5Z6u5_SnhKCRiBity9Ue-pvmwtKI8a9_LII3_Txs"
+    },
+    "phone_decide": {
+      "fingerprint": "1ddb2668f4f06811",
+      "private_b64": "Ktz-nmVUMW_Dd3Q-crEMcIsKYFthjwrMiWTwFDTv9h4",
+      "public": "p256:BEIpvHx-uaTnswGrC9RIHFVmXeB107n1nzNYlJHZfMFiug5rlJG6tEd3h9Z8a7yiEowCnq1Gnk9ac-XdBwnmEoA"
+    }
+  }
+}

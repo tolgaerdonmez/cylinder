@@ -1175,6 +1175,7 @@ pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
     let report = &m.gc;
     let secrets = delivery::sweep(&app.workspace_root(), |g| app.run_dir(g));
     let clean = secrets.failed.is_empty()
+        && m.not_taken_back.is_empty()
         && report
             .fibers
             .iter()
@@ -1187,6 +1188,8 @@ pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
         "orphaned": m.orphaned,
         "expired": m.expired,
         "secrets": secrets,
+        "taken_back": m.taken_back,
+        "not_taken_back": m.not_taken_back,
     });
     let mut text = format!(
         "gc: {} expired, {} resumed, {} recovered, {} reaped, {} secrets dir(s) removed",
@@ -1196,6 +1199,12 @@ pub(crate) fn gc(app: &App, maintenance: Option<grant::Maintenance>) -> Report {
         m.reaped.len(),
         secrets.removed.len()
     );
+    if m.taken_back > 0 {
+        let _ = write!(text, ", {} access(es) taken back", m.taken_back);
+    }
+    for left in &m.not_taken_back {
+        let _ = write!(text, "\n  {left}");
+    }
     for f in &secrets.failed {
         let _ = write!(
             text,
@@ -1312,6 +1321,9 @@ fn doctor_report(
         .map(str::to_owned)
         .into_iter()
         .collect();
+    if extra.plugins_in_grants && !app.is_privileged() {
+        warnings.push(plugins::kinds::ADVISORY.to_owned());
+    }
     // `cylinder` has no gh login, and `cy-priv` runs no program from the caller's PATH.
     if !app.is_privileged() && broad_gh_login() {
         warnings.push(

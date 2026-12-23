@@ -146,7 +146,10 @@ def review(ctx, request):
 def issue(ctx, params):
     if "crash" in params["capability"]:
         os._exit(3)
-    return {"lease": {"token": "tok-" + params["capability"]}, "handle": {"token_ref": params["capability"]}}
+    return {
+        "variables": {"SAMPLE_TOKEN": "tok-" + params["capability"]},
+        "handle": {"token_ref": params["capability"], "run": params["run"]},
+    }
 
 
 @plugin.compensator(NAME + ".sample-" + S + ".revoke")

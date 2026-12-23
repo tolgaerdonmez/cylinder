@@ -5,17 +5,19 @@ No I/O, no clock, no state: the caller passes the time and what it holds.
 The normative text is `contract.md` of the OpenSpec change `remote-approval`.
 
 - Sign with `Signed::seal`, read with `Signed::open`. A body reaches you only as `Verified`, after its signature was checked over the exact bytes it was read from.
-- `check_decision`, `check_command`, `accept_roster`, `verify_request`, `check_sync` and `check_box_pairing` return a typed `Refusal`; `Refusal::code` is its stable name.
+- `check_decision`, `check_command`, `check_decision_command`, `accept_roster`, `verify_request`, `check_sync` and `check_box_pairing` return a typed `Refusal`; `Refusal::code` is its stable name.
 - `pairing`: the offer link, the claim, the six words and the box's pairing call. `hubauth`: signed API calls. `sync`: the box's sync call.
 - Feature `soft`: software keys for tests and development tools.
 
-The caller still has to refuse a nonce it has seen, remember handled command ids, and apply a decision and mark the request as decided in one transaction.
+The caller still has to refuse a nonce it has seen, remember handled command ids and the digests of decisions that were taken back, and apply a decision and mark the request as decided in one transaction.
+A box that holds decisions keeps the time itself; `Decision::follows` says whether a second denial may take the place of a held one.
 
 ## Reading rules
 
 - Decisions, commands and pairing calls with an unknown field are refused. Requests, rosters, claims and sync bodies ignore unknown fields.
 - A repeated known field, a value of the wrong JSON type, a float where an integer belongs, and padded base64 are refused.
 - An optional field that is `null` counts as absent (in a decision: `note`, `constraints`, `max_ttl_ms`, `scope`).
+- Which of `grant`, `request`, `decision` and `hold_ms` a command has depends on its kind; one too many or too few refuses it.
 - "Plain" means no control character (tab included), no U+2028 or U+2029, and no direction character (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). Every string and every field name in a request, decision, command or roster is plain, unknown fields included, and so are a claim's `name` and `model`. The sync and box pairing bodies are not covered. Right-to-left letters are fine.
 - Lengths count Unicode scalar values (Swift: `unicodeScalars.count`). "Blank" means only white space, control or zero-width characters.
 - A decision may name only a scope the request lists in `subject.scopes`; no scope on a request that offers scopes means `once`. An unknown scope in a request is ignored; in a decision it is refused.
@@ -34,6 +36,9 @@ The caller still has to refuse a nonce it has seen, remember handled command ids
 | `decision-approve-scope.json` | approvals of a job's request, one per scope and one without |
 | `decision-deny.json` | denials by the auth key, the decide key and the owner key |
 | `command-grant-end.json` | the `grant.end` command |
+| `request-grant-hold.json` | a request whose box holds decisions, and the decisions about it (`object` says what a case is) |
+| `command-decision-undo.json` | the `decision.undo` command; `context.decision` is what it takes back |
+| `command-decision-hold.json` | the `decision.hold` command; `context.decision` is the denial it keeps longer |
 | `roster.json` | rosters |
 | `pairing.json` | the offer link, claim bytes, MAC, signatures, device id and the six words |
 | `box-pairing.json` | the box's `open`, `poll` and `reject` calls |

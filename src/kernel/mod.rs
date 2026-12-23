@@ -25,6 +25,8 @@ pub use project::{ProjectLayer, ProjectRules, ProjectState};
 pub use rules::{LabelRule, Requester, Rule, RuleSet};
 pub use verdict::Verdict;
 
+use crate::plugins::kinds::Offered;
+
 /// The verdict for a capability no rule matches. Fail safe until the default tables (V2) land.
 pub const FALLBACK: Verdict = Verdict::Strong;
 
@@ -115,6 +117,9 @@ pub struct Decision {
     pub labels: Vec<String>,
     /// Why, for denials.
     pub reason: Option<String>,
+    /// The plugin behind it, for a capability that is not cylinder's own. The kernel does not know
+    /// it; [`crate::scope::Decider`] adds it.
+    pub plugin: Option<Offered>,
 }
 
 impl Decision {
@@ -125,6 +130,7 @@ impl Decision {
             floor: None,
             labels: Vec::new(),
             reason: Some(reason),
+            plugin: None,
         }
     }
 
@@ -288,6 +294,7 @@ impl Kernel {
                 floor: Some(floor.verdict),
                 labels: floor.labels,
                 reason: floor.reason,
+                plugin: None,
             },
             Err(reason) => Decision::deny(reason),
         }

@@ -657,6 +657,8 @@ pub(super) fn resolution(conn: &Connection, row: &Stored) -> rusqlite::Result<Op
             .decision
             .clone()
             .filter(|_| row.decided_by.as_deref() == Some("owner-key")),
+        held: None,
+        undone: None,
     }))
 }
 

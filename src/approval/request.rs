@@ -188,6 +188,7 @@ pub fn build(
         expires_at,
         nonce: fsutil::random_hex(16),
         roster_version: me.roster.version,
+        hold_ms: None,
     };
     Signed::seal(&request, &me.key).map_err(refusal_error)
 }
@@ -206,6 +207,7 @@ pub(super) fn capabilities(grant: &Grant, names: &[String]) -> Value {
                     floor: None,
                     labels: Vec::new(),
                     reason: None,
+                    plugin: grant.plugins.iter().find(|o| o.capability == *c).cloned(),
                 })
                 .collect();
             crate::kernel::prompt::Prompt::new(&decisions, None, None).capabilities

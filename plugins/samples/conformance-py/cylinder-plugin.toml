@@ -39,6 +39,11 @@ description = "Refuses what is named forbidden"
 [providers.sample-py]
 description = "Issues fake tokens"
 
+[providers.sample-py.access.read]
+words = "Read the sample {resource}"
+reach = "read"
+variables = ["SAMPLE_TOKEN"]
+
 [compensators."conformance-py.cleanup"]
 version = 1
 payload = { item = "string" }

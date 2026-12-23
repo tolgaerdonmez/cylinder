@@ -120,6 +120,24 @@ fn grant_help(g: &Node, job: bool) -> Vec<String> {
     }
 }
 
+/// What plugins stand behind: the words, which `cy` marks as the plugin's, and how to use each one
+/// once it is issued.
+fn plugin_lines(g: &Node) -> Node {
+    let issued = matches!(g.str("state"), Some("approved" | "active"));
+    let lines = g.items("plugins").iter().map(|p| {
+        let part = |key: &str| p.str(key).unwrap_or_default().to_owned();
+        let mut line = Node::object([
+            ("capability", Node::Str(part("capability"))),
+            ("text", Node::Str(part("text"))),
+        ]);
+        if issued {
+            line.set("use", part("usage"));
+        }
+        line
+    });
+    Node::List(lines.collect())
+}
+
 /// The grant object for `grant view`, request results and the workspace home view.
 pub fn grant_view(g: &Node, full: bool) -> Node {
     let mut view = Node::map();
@@ -131,6 +149,7 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
         "verdict",
         "requester",
         "capabilities",
+        "plugins",
         "refused",
         "repos",
         "mode",
@@ -151,6 +170,7 @@ pub fn grant_view(g: &Node, full: bool) -> Node {
         let value = match key {
             "id" => g.get("grant").cloned(),
             "expires_in" => expires(g).map(Node::Str),
+            "plugins" => Some(plugin_lines(g)),
             "decided_by" | "note" | "scope" | "command" => {
                 g.get(key).filter(|v| v.truthy()).cloned()
             }

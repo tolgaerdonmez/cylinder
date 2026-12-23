@@ -299,6 +299,21 @@ impl Dir {
         &self.path
     }
 
+    /// Writes `value` to a new `0400` file `name`, which the manifest of a plugin was checked to have
+    /// without a separator.
+    ///
+    /// # Errors
+    ///
+    /// `name` is no plain file name, or a filesystem error (the file already exists).
+    pub fn write_plain(&self, name: &str, value: &[u8]) -> CyResult<PathBuf> {
+        let path = self.path.join(name);
+        if !cylinder_plugin_sdk::manifest::is_file_name(name) {
+            return Err(CyError::internal("a plugin's file has no plain name"));
+        }
+        create(&path, value)?;
+        Ok(path)
+    }
+
     /// Writes `value` to a new `0400` file `<owner>/<repo>/<file>/<key>` and returns its path.
     ///
     /// # Errors
@@ -315,17 +330,21 @@ impl Dir {
                 fsutil::private_dir(&dir).map_err(io(&dir))?;
             }
         }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o400)
-            .open(&path)
-            .map_err(io(&path))?;
-        file.write_all(value)
-            .and_then(|()| file.sync_all())
-            .map_err(io(&path))?;
+        create(&path, value)?;
         Ok(path)
     }
+}
+
+fn create(path: &Path, value: &[u8]) -> CyResult<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(path)
+        .map_err(io(path))?;
+    file.write_all(value)
+        .and_then(|()| file.sync_all())
+        .map_err(io(path))
 }
 
 impl Drop for Dir {

@@ -88,7 +88,10 @@ new Plugin()
   })
   .provider(`sample-${S}`, (_ctx, params) => {
     if (params.capability.includes("crash")) process.exit(3);
-    return { lease: { token: `tok-${params.capability}` }, handle: { token_ref: params.capability } };
+    return {
+      variables: { SAMPLE_TOKEN: `tok-${params.capability}` },
+      handle: { token_ref: params.capability, run: params.run },
+    };
   })
   .compensator(`${NAME}.sample-${S}.revoke`, async (ctx, params) => {
     await ctx.call("state", "put", {

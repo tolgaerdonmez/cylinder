@@ -207,6 +207,23 @@ pub struct EffectRef {
     pub detail: Option<String>,
 }
 
+/// An effect of one fiber that is not undone, with its checked payload and handle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveEffect {
+    /// Row id.
+    pub id: i64,
+    /// Kind.
+    pub kind: String,
+    /// State: `intent`, `open`, `disposing`, `failed` or `refused`.
+    pub state: String,
+    /// The payload.
+    pub payload: serde_json::Value,
+    /// The handle; `None` when its writer did not commit one.
+    pub handle: Option<serde_json::Value>,
+    /// Why the last compensation failed.
+    pub last_error: Option<String>,
+}
+
 /// Journal and audit health.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct JournalReport {
@@ -958,6 +975,91 @@ impl Journal {
         } else {
             self.release_fiber(fiber)?;
         }
+        Ok(report)
+    }
+
+    /// The effects of `fiber` that are not undone, oldest first. A row whose payload or handle is
+    /// refused is left out; [`Journal::report`] lists it.
+    ///
+    /// # Errors
+    ///
+    /// A database error.
+    pub fn live_effects(&self, fiber: &str) -> Result<Vec<LiveEffect>> {
+        let rows: Vec<(EffectRow, Option<String>)> = self.store.read(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {EFFECT_COLUMNS}, last_error FROM effects
+                 WHERE fiber_id = ?1 AND state IN {UNDONE} ORDER BY id"
+            ))?;
+            let rows = stmt.query_map([fiber], |r| Ok((effect_row(r)?, r.get(9)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(row, last_error)| {
+                let (payload, handle) = Self::check_row(&row).ok()?;
+                Some(LiveEffect {
+                    id: row.id,
+                    kind: row.kind,
+                    state: row.state,
+                    payload,
+                    handle,
+                    last_error,
+                })
+            })
+            .collect())
+    }
+
+    /// Compensates only the effects `ids` of `fiber`, in reverse order, and leaves the fiber and its
+    /// other effects as they are. An intent made before `writer_gone` (Unix milliseconds) is taken
+    /// as abandoned although its lease still runs: the caller knows that its writer is gone.
+    ///
+    /// # Errors
+    ///
+    /// A missing or refused fiber, or a database error. Compensator failures are reported, not
+    /// returned; `complete` says whether all of `ids` are undone.
+    pub async fn dispose_effects(
+        &self,
+        cause: &Cause,
+        fiber: &str,
+        ids: &[i64],
+        writer_gone: Option<i64>,
+    ) -> Result<DisposeReport> {
+        let record = self.load_fiber(fiber)?;
+        let mut report = DisposeReport {
+            fiber: fiber.to_owned(),
+            ..DisposeReport::default()
+        };
+        let load = |id: i64| -> Result<Option<(EffectRow, i64)>> {
+            self.store.read(|conn| {
+                Ok(conn
+                    .query_row(
+                        &format!(
+                            "SELECT {EFFECT_COLUMNS}, created_at FROM effects
+                             WHERE id = ?1 AND fiber_id = ?2 AND state IN {UNDONE}"
+                        ),
+                        params![id, fiber],
+                        |r| Ok((effect_row(r)?, r.get(9)?)),
+                    )
+                    .optional()?)
+            })
+        };
+        let mut ids = ids.to_vec();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        for id in &ids {
+            let Some((mut row, created_at)) = load(*id)? else {
+                continue;
+            };
+            if row.state == "intent" && writer_gone.is_some_and(|t| created_at < t) {
+                row.lease_until = None;
+            }
+            self.dispose_effect(cause, &record, row, &mut report)
+                .await?;
+        }
+        let mut left = false;
+        for id in &ids {
+            left |= load(*id)?.is_some();
+        }
+        report.complete = !left;
         Ok(report)
     }
 

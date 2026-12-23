@@ -19,7 +19,7 @@ fn presence_box() -> (Env, String) {
     std::fs::write(
         env.config.join("cylinder.toml"),
         std::fs::read_to_string(env.config.join("cylinder.toml")).unwrap()
-            + "\n[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]\n",
+            + "\n[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n",
     )
     .unwrap();
     let v = env.grant(&["w1", "--profile", "deployer"], 3);

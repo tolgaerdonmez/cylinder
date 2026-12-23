@@ -367,11 +367,11 @@ fn a_guard_never_loosens() {
     let env = Env::new();
     configure(&env, approval_support::DEPLOYER);
     let ttl = 30_i64 * 86_400_000;
-    let loose = json!({ "levels": { "deploy:web#run": "auto" }, "max_ttl_ms": ttl });
+    let loose = json!({ "levels": { "k8s:web#deploy": "auto" }, "max_ttl_ms": ttl });
     with_guard(&env, "generous", &says(&loose));
     let v = env.grant(&["w1", "--profile", "deployer", "--max-ttl", "1h"], 3);
     assert_eq!(v["verdict"], "strong");
-    assert_eq!(v["capabilities"], json!(["deploy:web#run"]));
+    assert_eq!(v["capabilities"], json!(["k8s:web#deploy"]));
     assert_eq!(v["guards"], json!([]));
     let grants = grant::list(&env.app().journal().unwrap()).unwrap();
     assert_eq!(grants[0].request.max_ttl_ms, 3_600_000);
@@ -785,7 +785,10 @@ fn doctor_names_a_broken_guard() {
     let env = Env::new();
     with_guard(&env, "office-hours", "exit 1");
     with_guard(&env, "strict", &raises(WRITE, "deny", "no"));
-    configure(&env, approval_support::DEPLOYER);
+    configure(
+        &env,
+        "[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]",
+    );
     let out = env.cy().args(["doctor", "--offline"]).output().unwrap();
     let text = show(&out);
     assert_eq!(out.status.code(), Some(1), "{text}");
@@ -798,7 +801,7 @@ fn doctor_names_a_broken_guard() {
         "a guard that denies is not broken: {text}"
     );
     assert!(
-        text.contains("profile deployer: nothing on this box gives `deploy:`"),
+        text.contains("profile deployer: nothing on this box gives the `deploy:`"),
         "{text}"
     );
     let v = env.json(&["doctor", "--offline"]).1;

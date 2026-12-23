@@ -34,7 +34,7 @@ pub mod method {
     pub const EVENT_WATERFALL: &str = "event/waterfall";
     /// Host → plugin request: run a command the plugin registered.
     pub const COMMAND_RUN: &str = "command/run";
-    /// Host → plugin request: issue a lease from a capability provider.
+    /// Host → plugin request: hand out access for a capability of the plugin's kind.
     pub const PROVIDER_ISSUE: &str = "provider/issue";
     /// Host → plugin request: undo a durable effect of a kind the plugin declares.
     pub const COMPENSATE: &str = "compensate";
@@ -311,23 +311,65 @@ pub struct FiberInfo {
     pub record: Value,
 }
 
-/// `provider/issue` parameters.
+/// Values that are credentials, by name. They are shown nowhere: `Debug` names them only.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Hidden(pub BTreeMap<String, String>);
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+impl Hidden {
+    /// Whether there is none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The value of `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name).map(String::as_str)
+    }
+}
+
+/// `provider/issue` parameters: one capability of the plugin's own kind. It names no other
+/// capability of the grant and holds no lease or token.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderIssueParams {
     /// The provider name.
     pub provider: String,
     /// The canonical capability string.
     pub capability: String,
-    /// The grant's durable fiber.
+    /// The grant's durable fiber; its record has the `grant`, the job (`subject`) and the `box`.
     pub fiber: FiberInfo,
+    /// The `cy run` this is for; `null` for a kind that hands out access per grant.
+    #[serde(default)]
+    pub run: Option<String>,
+    /// When the access ends at the latest, in Unix milliseconds.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// The secrets the manifest names, for this call only.
+    #[serde(default, skip_serializing_if = "Hidden::is_empty")]
+    pub secrets: Hidden,
 }
 
-/// `provider/issue` result.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+/// `provider/issue` result. The host takes it as untrusted data: an unknown field, a name the
+/// manifest does not declare for this access or a declared one that is missing fails the issue.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ProviderIssueResult {
-    /// What the grant result carries.
-    pub lease: Value,
-    /// What the compensator will need to undo it; never a path.
+    /// The declared variables of the run, with their values.
+    #[serde(default, skip_serializing_if = "Hidden::is_empty")]
+    pub variables: Hidden,
+    /// The declared files of the run, with their contents.
+    #[serde(default, skip_serializing_if = "Hidden::is_empty")]
+    pub files: Hidden,
+    /// What the take-back step will need. It is stored and shown when that step fails, so it must
+    /// be no credential (an id at the other system), and never a path.
     #[serde(default)]
     pub handle: Value,
 }
@@ -347,9 +389,13 @@ pub struct CompensateParams {
     pub version: u32,
     /// The validated payload.
     pub payload: Value,
-    /// The commit handle; absent when the writer crashed before committing.
+    /// The commit handle; absent when the writer crashed before committing. Then the plugin has to
+    /// find what it handed out by itself, for example by the grant and the run.
     #[serde(default)]
     pub handle: Option<Value>,
+    /// The secrets the manifest names for the kind, for this call only.
+    #[serde(default, skip_serializing_if = "Hidden::is_empty")]
+    pub secrets: Hidden,
 }
 
 /// `guard/review` parameters: a request before it is stored, as an approver would see it. It holds
