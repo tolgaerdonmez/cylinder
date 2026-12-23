@@ -6,6 +6,8 @@ import SwiftUI
 struct DeckView: View {
     let deck: Deck
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var hasVoiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var hasSwitchControl
 
     var body: some View {
         VStack(spacing: Space.m) {
@@ -30,6 +32,7 @@ struct DeckView: View {
         .padding(.top, Space.l).padding(.horizontal, Space.m).padding(.bottom, Space.s)
         .background(Ink.page)
         .onChange(of: reduceMotion, initial: true) { deck.reduceMotion = reduceMotion }
+        .onChange(of: hasVoiceOver || hasSwitchControl, initial: true) { deck.isAssisted = hasVoiceOver || hasSwitchControl }
         .onChange(of: deck.top?.phase) {
             guard let card = deck.top, let message = Wording.outcome(card.phase, box: card.request?.box ?? "the box", now: .now)
             else { return }
@@ -115,6 +118,7 @@ struct RequestCard: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured(text: $0) }
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .onScrollPhaseChange { _, phase in if phase == .interacting { deck.reads(card) } }
                 .scrollIndicators(.never)
                 .onScrollGeometryChange(for: [Bool].self) { shape in
                     [
@@ -146,6 +150,7 @@ struct RequestCard: View {
                 .onChange(of: card.stand) { scroll.scrollTo("top", anchor: .top) }
             }
         }
+        .onChange(of: card.showsExact) { deck.reads(card) }
         .overlay { AnswerWash(deck: deck, card: card) }
         .card(lifted: 1 + min(1, abs(card.x) / Deck.noAt))
         .overlay(alignment: .top) { HeldNote(card: card, isTop: isTop) }

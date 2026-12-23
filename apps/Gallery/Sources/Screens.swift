@@ -148,7 +148,7 @@ struct Shot {
         case "grant", "grant-long": if case .grant(let grant)? = route { pages = [.grant(grant)] }
         case "automatic": pages = [.automatic]
         case "earlier": pages = [.earlier]
-        case "activity": pages = [.earlier, .activity]
+        case "activity": pages = [.activity]
         case "boxes", "box", "device": pages = [.machines]
         case "settings": pages = [.settings]
         default: break

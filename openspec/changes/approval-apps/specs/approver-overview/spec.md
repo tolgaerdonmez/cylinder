@@ -18,7 +18,7 @@ The Mac app SHALL open on one view, "Requests", that shows in this order: the re
 - **THEN** the Mac app shows it in its list, and the iPhone app shows its card, with approve inactive for the first second
 
 ### Requirement: One button leads from the deck to everything else
-The iPhone app SHALL have one button over the deck that shows how many grants a person or an orchestrator approved and leads to them. Behind it SHALL also be the automatic grants, the earlier requests, the activity, the machines and devices, and the settings.
+The iPhone app SHALL have one button over the deck that shows how many grants a person or an orchestrator approved and leads to them. Behind it SHALL also be, each as a row of its own, the automatic grants, the earlier requests, the activity, the machines and devices, and the settings.
 
 #### Scenario: Two agents have access
 - **WHEN** two approved grants are active

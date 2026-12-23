@@ -53,6 +53,24 @@ import Testing
         #expect(spoken.contains { $0.contains("Strong request") && $0.contains("left") })
     }
 
+    /// A request behind the top one would sound as if the buttons were its own.
+    @Test func onlyTheTopCardIsRead() throws {
+        let session = FixtureSession(fixtures, pending: [fixtures.wordRequest, fixtures.strongRequest, fixtures.partialRequest])
+        let deck = deck(session)
+        for _ in 0..<2 {
+            let top = try #require(deck.top)
+            let screen = Screen(DeckView(deck: deck), width: 402, height: 1400)
+            let kinds = screen.spoken.filter { $0.contains("request,") || $0.hasPrefix("Request,") }
+            #expect(kinds.count == 1 && kinds.first?.contains(Words.title(top.request)) == true, "\(screen.spoken)")
+            let words = try #require(top.content?.explanation.what).description
+            for behind in deck.cards.dropFirst() {
+                let what = try #require(behind.content?.explanation.what).description
+                #expect(what == words || !screen.spoken.contains { $0.contains(what) })
+            }
+            deck.later()
+        }
+    }
+
     @Test func whatIsRefusedIsSaidBeforeTheYes() {
         let spoken = screen(fixtures.partialRequest) { decision, _ in decision.confirm(0, true, of: decision.request!) }.spoken
         #expect(spoken.contains { $0.contains("Will be refused.") })
@@ -163,7 +181,7 @@ import Testing
             ("grant", AnyView(GrantPage(session: session, reference: fixtures.partialGrant.id))),
             ("gone grant", AnyView(GrantPage(session: session, reference: GrantRef(box: "x", id: "g_0")))),
             ("automatic", AnyView(AutomaticPage(session: session, navigation: navigation))),
-            ("earlier", AnyView(EarlierPage(session: session, navigation: navigation))),
+            ("earlier", AnyView(EarlierPage(session: session))),
             ("activity", AnyView(ActivityPage(session: session) { _ in })),
             ("machines", AnyView(MachinesPage(session: session))),
         ]

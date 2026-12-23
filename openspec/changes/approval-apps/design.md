@@ -70,9 +70,10 @@ Data flow for one approval: the event stream says a request changed → `Approve
 | Place | Content |
 |---|---|
 | **The deck** | The waiting requests, those only the owner decides first, then the dangerous ones, then the others; last what only another device may decide. A new one never takes the place of the top one. Above it how many wait, and while one Face ID counts, that it does and for how long. With none: "Nothing is waiting", how many have access, and when the owner was last asked. |
-| **Behind the key** (its number: what people and orchestrators approved) | "Access now": a card per grant with what it may do, what was refused, who approved it, how long it lasts, and End. Below it as rows: Automatic, Earlier, Machines, Settings. |
+| **Behind the key** (its number: what people and orchestrators approved) | "Access now": a card per grant with what it may do, what was refused, who approved it, how long it lasts, and End. Below it as rows: Automatic, Earlier, Activity, Machines, Settings. |
 | **Automatic** | What the owner's rules gave, by profile. |
-| **Earlier** | The last requests with the agent's sentence, the result and the note, and from there "Everything that happened": notable events, routine ones as the hub's hourly rollups, the filters, a box filter. |
+| **Earlier** | The last requests with the agent's sentence, the result and the note. |
+| **Activity** | Notable events, routine ones as the hub's hourly rollups, the filters, a box filter. A row of its own, one tap less than inside "Earlier": the owner's choice of 2026-12-23. |
 | **Machines** | Boxes and approver devices; a tap opens the facts in place. |
 | **Settings** | Notifications and their detail level, this device and unpairing it, the hub address and owner key fingerprint (read only), the late-notification notice. |
 
@@ -160,7 +161,7 @@ Danger is read from the signed request only: `tier` is `strong`, or `prompt.seve
 | Approved or denied here | Mac: result, the signed decision's digest and time, link to the grant. iPhone: the card goes, and a bar says it for some seconds, with "End it" or "Undo" |
 | Sent, waiting for a remote box | "Sent, waiting for <box>" and when it last checked in; on the iPhone as a card among the access until the box answers |
 | Signed and not delivered | On the card: "Send again" sends the same signature |
-| Already decided | Who, which way, when; "your answer was not sent". On the iPhone the top card says it and stays until it is put away; behind it a card goes silently |
+| Already decided | Who, which way, when; "your answer was not sent". On the iPhone the top card says it for six seconds and goes by itself (the owner's choice of 2026-12-23), or stays once he touches it; for 0.7 seconds after that nothing he touches counts. Behind it a card goes silently |
 | Decided by an orchestrator (`word` only) | "Your orchestrator approved this" and its reason as an agent's words |
 | Expired; withdrawn | Nothing was granted; the agent has to ask again |
 | Box refused the decision | The box's reason; whether it can be decided again |

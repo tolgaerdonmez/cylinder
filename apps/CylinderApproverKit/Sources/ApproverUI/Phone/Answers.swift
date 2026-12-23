@@ -37,8 +37,14 @@ struct Answers: View {
                         .buttonStyle(.glassProminent).tint(Color.primary.opacity(0.85))
                 }
             case .loading, .over, .waitingForBox:
-                Button { deck.putAway() } label: { label(deck.cards.count > 1 ? "Next" : "Done", nil) }
-                    .buttonStyle(.glass)
+                Button { deck.putAway() } label: {
+                    HStack(spacing: Space.s) {
+                        if let goes = card.goes { Drain(from: goes.start, until: goes.end) }
+                        Text(deck.cards.count > 1 ? "Next" : "Done")
+                    }
+                    .frame(maxWidth: .infinity, minHeight: Self.height)
+                }
+                .buttonStyle(.glass)
             }
         }
         .font(Letters.strong).lineLimit(1).minimumScaleFactor(0.7)

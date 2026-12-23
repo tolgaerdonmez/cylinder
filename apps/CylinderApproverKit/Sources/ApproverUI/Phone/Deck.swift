@@ -19,6 +19,10 @@ public final class Deck {
         var undo: Duration = .seconds(6)
         /// How long an approval can be ended from the deck.
         var told: Duration = .seconds(9)
+        /// How long a card says that somebody else answered it, before it goes by itself.
+        var over: Duration = .seconds(6)
+        /// After that nothing he does counts for a moment: it was meant for the card that went.
+        var safe: Duration = .milliseconds(700)
         /// How long a card has to be held at the far end when no Face ID follows.
         var hold: Duration = .milliseconds(400)
         /// Long enough to read what was allowed before the card goes.
@@ -47,6 +51,8 @@ public final class Deck {
     private(set) var outcomes: [Outcome] = []
     /// Nothing lies over the deck. Only then a request counts as seen.
     var isShown = false { didSet { if isShown != oldValue { watch() } } }
+    /// VoiceOver or Switch Control is on: reading takes as long as it takes, and no card goes by itself.
+    @ObservationIgnored var isAssisted = false { didSet { if isAssisted != oldValue { tellAndGo() } } }
 
     /// Put away while the hub still listed them, by the digest of what was put away.
     @ObservationIgnored private var gone: [String: String] = [:]
@@ -58,6 +64,9 @@ public final class Deck {
     @ObservationIgnored private var dragged: Card?
     @ObservationIgnored private var isDragged = false
     @ObservationIgnored private var holding: Task<Void, Never>?
+    @ObservationIgnored private var going: Task<Void, Never>?
+    /// When a card last went by itself.
+    @ObservationIgnored private var went: ContinuousClock.Instant?
     @ObservationIgnored private var following: Task<Void, Never>?
 
     public convenience init(session: any SessionProviding) { self.init(session: session, pace: Pace()) }
@@ -223,10 +232,46 @@ public final class Deck {
         let seen = isShown ? top : nil
         for card in cards + leaving + answered where card !== seen { card.decision?.setOnScreen(false) }
         seen?.decision?.setOnScreen(true)
+        if let seen, seen.stand == .open, seen.request != nil { seen.wasOpen = true }
+        tellAndGo()
     }
+
+    /// The top card says for some seconds that somebody else answered it, or that it ended, and goes by
+    /// itself. Not while he reads it or something lies over it; then he puts it away.
+    private func tellAndGo() {
+        let card = top.flatMap { card in
+            isShown && !isAssisted && card.endedElsewhere && !card.stays && !card.showsExact && card.motion == .resting
+                ? card : nil
+        }
+        for other in cards where other !== card && other.goes != nil { other.goes = nil }
+        guard let card else {
+            going?.cancel()
+            return
+        }
+        guard card.goes == nil else { return }
+        let goes = DateInterval(start: .now, duration: pace.over / .seconds(1))
+        card.goes = goes
+        going?.cancel()
+        going = Task {
+            try? await Task.sleep(for: pace.over)
+            guard !Task.isCancelled, card === top, card.goes == goes, card.endedElsewhere else { return }
+            went = .now
+            putAway()
+        }
+    }
+
+    /// He scrolls the card, opens a part of it or pulls it.
+    func reads(_ card: Card) {
+        if card.stand == .over, !card.stays { card.stays = true }
+        tellAndGo()
+    }
+
+    /// A card went by itself a moment ago, so what he does now was meant for that one.
+    private var isTooSoon: Bool { went.map { ContinuousClock.now - $0 < pace.safe } ?? false }
 
     private func clear() {
         holding?.cancel()
+        going?.cancel()
         for card in cards + leaving + answered { card.decision?.setOnScreen(false) }
         (cards, leaving, answered, outcomes) = ([], [], [], [])
         (gone, sending, wanted, dragged) = ([:], [], nil, nil)
@@ -302,8 +347,9 @@ public final class Deck {
     func drag(_ dx: CGFloat) {
         guard let card = top, card.motion == .resting else { return }
         if !isDragged {
-            (isDragged, dragged) = (true, card)
+            (isDragged, dragged) = (true, isTooSoon ? nil : card)
             if card.said != nil { card.said = nil }
+            if dragged != nil { reads(card) }
         }
         guard dragged === card else { return }
         // Nothing to decide: either way puts it away.
@@ -413,7 +459,7 @@ public final class Deck {
     /// `isHeld`: it took more than a tap. Without that nothing is approved while no Face ID follows,
     /// whatever button was on screen.
     func approve(isHeld: Bool) {
-        guard let card = top, card.motion == .resting else { return }
+        guard let card = top, card.motion == .resting, !isTooSoon else { return }
         let block = card.blockOfYes(session.connection)
         guard block == nil, willAsk || isHeld else {
             bump(card, block) { card.x = reduceMotion ? 0 : 16 }
@@ -427,7 +473,7 @@ public final class Deck {
     }
 
     func deny() {
-        guard let card = top, card.motion == .resting, card.blockOfNo(session.connection) == nil else { return }
+        guard let card = top, card.motion == .resting, !isTooSoon, card.blockOfNo(session.connection) == nil else { return }
         // For a moment the card says what the button did.
         withAnimation(.snappy(duration: 0.12)) { card.armed = .deny }
         Task {
@@ -547,7 +593,7 @@ public final class Deck {
 
     /// The next card, without a decision on this one: it goes to the end.
     func later() {
-        guard let card = top, card.motion == .resting, canPutOff else { return }
+        guard let card = top, card.motion == .resting, !isTooSoon, canPutOff else { return }
         Feel.now(.tick)
         withAnimation(.spring(duration: 0.45, bounce: 0.12)) {
             card.said = nil

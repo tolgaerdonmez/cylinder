@@ -7,18 +7,12 @@ import SwiftUI
 /// Requests that are over, for reading.
 struct EarlierPage: View {
     let session: any SessionProviding
-    let navigation: PhoneNavigation
 
     var body: some View {
         let earlier = session.pending.earlier
         PhonePageBody(title: "Earlier") {
             await session.pending.refresh()
         } content: {
-            Rows {
-                LinkRow(symbol: "list.bullet", name: "Everything that happened", value: "", isLast: true) {
-                    navigation.path.append(.activity)
-                }
-            }
             if earlier.isEmpty {
                 Text("No request is over yet.").font(Letters.plain).foregroundStyle(Ink.quiet).padding(Space.l)
             }
@@ -76,7 +70,7 @@ struct ActivityPage: View {
     private var activity: any ActivityProviding { session.activity }
 
     var body: some View {
-        PhonePageBody(title: "What happened", isReport: true) {
+        PhonePageBody(title: "Activity", isReport: true) {
             await activity.refresh()
         } content: {
             Picker("Show", selection: Binding { activity.filter } set: { new in Task { await activity.show(new, box: activity.box) } }) {

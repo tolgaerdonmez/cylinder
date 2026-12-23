@@ -12,12 +12,15 @@ import Testing
     private static let fixtures = Fixtures.fixed
     private var fixtures: Fixtures { Self.fixtures }
 
-    private func deck(_ requests: RequestModel..., undo: Duration = .milliseconds(80)) -> (Deck, FixtureSession) {
+    private func deck(
+        _ requests: RequestModel..., undo: Duration = .milliseconds(80), over: Duration = .seconds(60),
+        safe: Duration = .zero
+    ) -> (Deck, FixtureSession) {
         let session = FixtureSession(fixtures, pending: requests)
         let deck = Deck(
             session: session,
             pace: .init(
-                undo: undo, told: .seconds(60), hold: .milliseconds(30), done: .milliseconds(5),
+                undo: undo, told: .seconds(60), over: over, safe: safe, hold: .milliseconds(30), done: .milliseconds(5),
                 short: .milliseconds(5), look: .milliseconds(5)))
         deck.isShown = true
         return (deck, session)
@@ -283,13 +286,77 @@ import Testing
         deck.drag(-260)
         deck.letGo(velocity: -3000)
         await settle()
-        // It says how it ended, until he puts it away.
+        // It says how it ended. He pulled at it, so he puts it away himself.
         #expect(deck.top?.id == fixtures.wordRequest.id && deck.top?.stand == .over && deck.count == 1)
         #expect(deck.outcomes.isEmpty && deck.top?.x == 0)
         await swipe(deck, 200)
         #expect(deck.top?.id == fixtures.advisoryRequest.id)
         #expect(decision(session, fixtures.advisoryRequest).approvals.isEmpty)
         #expect(decision(session, fixtures.advisoryRequest).denials.isEmpty)
+    }
+
+    private func somebodyElseAnswers(_ session: FixtureSession, _ request: RequestModel) {
+        decision(session, request).phase = .decidedElsewhere(fixtures.approvedElsewhere, answerDropped: false)
+        session.fixturePending.requests.removeAll { $0.id == request.id }
+    }
+
+    /// And what he does at that moment was meant for the card that went.
+    @Test func whatSomebodyElseAnsweredGoesByItself() async throws {
+        let (deck, session) = deck(
+            fixtures.wordRequest, fixtures.advisoryRequest, fixtures.strongRequest, over: .milliseconds(100), safe: .seconds(60))
+        #expect(deck.top?.goes == nil)
+        somebodyElseAnswers(session, fixtures.wordRequest)
+        await until("it says that it goes") { deck.top?.goes != nil }
+        #expect(deck.top?.id == fixtures.wordRequest.id && deck.top?.stand == .over)
+        await until("it is gone") { deck.top?.id != fixtures.wordRequest.id }
+        let next = try #require(deck.top?.id)
+        deck.deny()
+        deck.later()
+        deck.approve(isHeld: true)
+        await swipe(deck, -300, velocity: -3000)
+        await swipe(deck, 300)
+        await settle()
+        #expect(deck.top?.id == next && deck.top?.motion == .resting && deck.outcomes.isEmpty)
+        for request in [fixtures.advisoryRequest, fixtures.strongRequest] {
+            #expect(decision(session, request).approvals.isEmpty && decision(session, request).denials.isEmpty)
+        }
+    }
+
+    @Test func aMomentAfterACardWentTheNextOneCanBeAnswered() async {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, over: .milliseconds(5))
+        somebodyElseAnswers(session, fixtures.wordRequest)
+        await until("it is gone") { deck.top?.id == fixtures.advisoryRequest.id }
+        await swipe(deck, -200)
+        #expect(deck.outcome?.stage == .undo && deck.cards.isEmpty)
+    }
+
+    /// While he reads it, or is on another page, or listens to it.
+    @Test func aCardHeReadsStays() async throws {
+        let (deck, session) = deck(fixtures.wordRequest, fixtures.advisoryRequest, over: .milliseconds(200))
+        deck.isAssisted = true
+        somebodyElseAnswers(session, fixtures.wordRequest)
+        await until("it is over") { deck.top?.stand == .over }
+        #expect(deck.top?.goes == nil)
+        deck.isShown = false
+        deck.isAssisted = false
+        #expect(deck.top?.goes == nil)
+        deck.isShown = true
+        #expect(deck.top?.goes != nil)
+        deck.reads(try #require(deck.top))
+        #expect(deck.top?.goes == nil && deck.top?.stays == true)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(deck.top?.id == fixtures.wordRequest.id)
+        deck.putAway()
+        #expect(deck.top?.id == fixtures.advisoryRequest.id)
+    }
+
+    /// The box refused his own answer: he has to hear that, however long it takes.
+    @Test func whatHisOwnAnswerCameToStays() async {
+        let (deck, session) = deck(fixtures.wordRequest, over: .milliseconds(5))
+        decision(session, fixtures.wordRequest).phase = .refusedByBox(fixtures.boxRefusal)
+        await until("it is over") { deck.top?.stand == .over }
+        await settle()
+        #expect(deck.top?.id == fixtures.wordRequest.id && deck.top?.goes == nil)
     }
 
     @Test func otherBytesUnderTheThumb() async throws {
@@ -386,6 +453,15 @@ import Testing
         deck.putAway()
         #expect(deck.top?.id == fixtures.wordRequest.id)
         #expect(decision(session, fixtures.wordRequest).denials.isEmpty)
+    }
+
+    /// He asked for it, so it does not go by itself.
+    @Test func aLinkToWhatSomebodyElseAnsweredStays() async {
+        let (deck, session) = deck(fixtures.wordRequest, over: .milliseconds(5))
+        decision(session, fixtures.advisoryRequest).phase = .decidedElsewhere(fixtures.approvedElsewhere, answerDropped: false)
+        deck.show(fixtures.advisoryRequest.id)
+        await settle()
+        #expect(deck.top?.id == fixtures.advisoryRequest.id && deck.top?.stand == .over && deck.top?.goes == nil)
     }
 
     @Test func unpairedTheDeckIsEmpty() async {

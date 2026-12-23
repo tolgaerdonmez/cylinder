@@ -16,7 +16,7 @@ extension CoreTests {
             let deck = Deck(
                 session: rig.session,
                 pace: .init(
-                    undo: undo, told: .seconds(1), hold: .milliseconds(30), done: .milliseconds(5),
+                    undo: undo, told: .seconds(1), over: .seconds(60), hold: .milliseconds(30), done: .milliseconds(5),
                     short: .milliseconds(5), look: .milliseconds(5)))
             deck.isShown = true
             await until("the deck is dealt") { deck.count == rig.session.pending.requests.count }

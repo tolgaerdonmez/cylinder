@@ -90,6 +90,12 @@ final class Card: Identifiable {
     var isListed: Bool
     /// He answered it here, and has to hear when that comes to nothing.
     var isAnswered = false
+    /// It lay on top and could be decided. One that was over when a link opened it was asked for, and stays.
+    var wasOpen = false
+    /// He touched it after it was over: he reads it, and puts it away himself.
+    var stays = false
+    /// It is over, says so, and goes by itself at the end of this.
+    var goes: DateInterval?
 
     // What he set.
     var note = ""
@@ -143,6 +149,14 @@ final class Card: Identifiable {
         case .notDelivered(let verdict, _): .notDelivered(verdict)
         case .waitingForBox: .waitingForBox
         default: .over
+        }
+    }
+
+    /// Somebody else answered it, or it ended, while he had it before him.
+    var endedElsewhere: Bool {
+        switch phase {
+        case .decidedElsewhere, .expired, .withdrawn: wasOpen
+        default: false
         }
     }
 

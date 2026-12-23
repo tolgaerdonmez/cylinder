@@ -20,7 +20,7 @@ struct PhonePages: View {
                     switch page {
                     case .grant(let grant): GrantPage(session: session, reference: grant)
                     case .automatic: AutomaticPage(session: session, navigation: navigation)
-                    case .earlier: EarlierPage(session: session, navigation: navigation)
+                    case .earlier: EarlierPage(session: session)
                     case .activity:
                         ActivityPage(session: session) { id in
                             navigation.showsPages = false
@@ -104,6 +104,7 @@ struct AccessPage: View {
             Rows {
                 row("checklist", "Automatic", "\(grants.counts.auto), by your rules", .automatic)
                 row("clock.arrow.circlepath", "Earlier", earlier, .earlier)
+                row("list.bullet", "Activity", "", .activity)
                 row("desktopcomputer", "Machines", machines, .machines)
                 row("gearshape", "Settings", "", .settings, isLast: true)
             }

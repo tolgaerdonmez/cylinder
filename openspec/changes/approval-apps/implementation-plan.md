@@ -363,7 +363,8 @@ Unit and integration tests run with `swift test` on a Mac, against the in-proces
 | Friendly words for an admin permission | `HostileHubTests`; the marking in `RequestScreenModelTests` |
 | Changed before the tap; Changed under the prompt | `DecisionFlowTests` |
 | Face ID cancelled | `ApproverCoreTests/DecisionFlowTests.testPresenceCancelled` |
-| A strong request arrives while a harmless one is on top; Back in the app; Over while the card is under the thumb | `ApproverUITests/DeckTests` |
+| A strong request arrives while a harmless one is on top; Back in the app; Over while the card is under the thumb; He taps "Next" as the card goes | `ApproverUITests/DeckTests` |
+| The orchestrator answers the card on top | `DeckTests`, `ApproverIOSTouch/TouchTests` |
 | Not far enough; Nothing ticked; Tap and flick while remembered | `DeckTests`, `ApproverIOSTouch/TouchTests` |
 | Two quick swipes; An orchestrator was faster; Left in between | `ApproverCoreTests/DeckOnTheHubTests` |
 | Undo | `DeckTests`, `TouchTests` |

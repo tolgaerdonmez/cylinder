@@ -380,8 +380,19 @@ The request screen SHALL show a distinct state for each of: approved or denied b
 - **WHEN** a request carries a `last_refusal`
 - **THEN** the screen shows the box's reason and whether the request can be decided again
 
-### Requirement: A card that is over never gives way to the next one by itself
-On the iPhone a card on top whose request is over SHALL stay and say how it ended until the owner puts it away; behind the top one it SHALL go silently. An answer of the owner's that came to nothing SHALL bring its card back, behind the one on top, with a line that leads to it.
+### Requirement: A card that somebody else answered says so and goes by itself
+When the request on top of the iPhone's deck is decided elsewhere, expires or is withdrawn, its card SHALL say how it ended for some seconds and then go by itself. It SHALL stay until the owner puts it away once he touches it, while VoiceOver or Switch Control is on, and when a link opened it after it was over. For a moment after a card went by itself, no touch SHALL answer the next one.
+
+#### Scenario: The orchestrator answers the card on top
+- **WHEN** an orchestrator approves the request on top and the owner does not touch it
+- **THEN** the card says who approved it, and after some seconds the next card is on top
+
+#### Scenario: He taps "Next" as the card goes
+- **WHEN** the owner's tap lands on the next card's buttons just after a card went by itself
+- **THEN** nothing is answered
+
+### Requirement: The owner hears what became of his answers
+Behind the top one of the iPhone's deck a request that is over SHALL go silently. An answer of the owner's that came to nothing SHALL bring its card back, behind the one on top, with a line that leads to it.
 
 #### Scenario: Over while the card is under the thumb
 - **WHEN** a request is decided elsewhere while the owner is pulling its card

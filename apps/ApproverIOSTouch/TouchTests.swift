@@ -47,9 +47,17 @@ final class TouchTests: XCTestCase {
         app.switches.matching(NSPredicate(format: "value == %@", value))
     }
 
+    private func label(_ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
     private func has(_ text: String, _ line: UInt = #line) {
-        let found = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-        XCTAssert(found.waitForExistence(timeout: 10), text, line: line)
+        XCTAssert(label(text).waitForExistence(timeout: 10), text, line: line)
+    }
+    /// On the top card. XCTest also finds parts of the cards behind, which VoiceOver does not
+    /// (`DeckRenderTests.onlyTheTopCardIsRead`), so this asks what a finger would hit.
+    private func isOnTop(_ text: String, _ line: UInt = #line) {
+        let hit = expectation(for: NSPredicate(format: "isHittable == YES"), evaluatedWith: label(text))
+        XCTAssertEqual(XCTWaiter.wait(for: [hit], timeout: 12), .completed, "\(text) is on top", line: line)
     }
 
     private func face(_ answer: String, _ line: UInt = #line) {
@@ -234,7 +242,7 @@ final class TouchTests: XCTestCase {
     }
 
     /// A new request goes behind the card he reads, also a strong one. When somebody else answers the one he
-    /// reads, it says who, and stays until he puts it away.
+    /// reads, it says who, and goes by itself.
     func testDecidedByTheOrchestratorWhileOnTop() throws {
         try start("quiet")
         isEmpty()
@@ -243,15 +251,15 @@ final class TouchTests: XCTestCase {
         waits(1)
         _ = try hub.request("restart-service")
         waits(2)
-        // The cards behind are not read, so this is the one on top.
-        has("Read pull requests in acme/site")
+        isOnTop("Read pull requests in acme/site")
         try hub.tell("orchestrator \(id)", expecting: "the orchestrator approved")
         has("Your orchestrator approved this")
         has("Read pull requests in acme/site")
         waits(1)
         picture("7-orchestrator")
-        app.buttons["Next"].tap()
-        has("Strong request")
+        // Nobody touches it: after some seconds it goes by itself.
+        XCTAssertFalse(label("Strong request").isHittable)
+        isOnTop("Strong request")
         waits(1)
     }
 
@@ -265,14 +273,14 @@ final class TouchTests: XCTestCase {
         waits(1)
         let id = try hub.request("read-pulls")
         waits(2)
-        has("Change code in acme/docs")
+        isOnTop("Change code in acme/docs")
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'access now'")).firstMatch.tap()
         XCTAssert(app.navigationBars["Access now"].waitForExistence(timeout: 5))
         XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "cylinder-approver://request/\(id)")))
         // iOS asks when it was not the app itself.
         let question = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
         if question.waitForExistence(timeout: 3) { question.buttons.element(boundBy: 1).tap() }
-        has("Read pull requests in acme/site")
+        isOnTop("Read pull requests in acme/site")
         XCTAssertFalse(app.navigationBars["Access now"].exists)
         waits(2)
         XCTAssertFalse(app.alerts.firstMatch.exists)
@@ -301,7 +309,7 @@ final class TouchTests: XCTestCase {
         try start("busy-day")
         XCTAssert(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'waiting'")).firstMatch.waitForExistence(timeout: 10))
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'access now'")).firstMatch.tap()
-        for (row, title) in [("Automatic", "Automatic"), ("Earlier", "Earlier"), ("Machines", "Machines"), ("Settings", "Settings")] {
+        for (row, title) in [("Automatic", "Automatic"), ("Earlier", "Earlier"), ("Activity", "Activity"), ("Machines", "Machines"), ("Settings", "Settings")] {
             let link = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", row)).firstMatch
             while !link.isHittable { app.swipeUp() }
             link.tap()
