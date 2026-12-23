@@ -455,6 +455,26 @@ import Testing
         #expect(decision(session, fixtures.wordRequest).denials.isEmpty)
     }
 
+    /// iOS hands over the tap on a notification before it says that the app is in front.
+    @Test func whatWasOpenedOnTheWayBackStaysOnTop() {
+        let (deck, _) = deck(fixtures.strongRequest, fixtures.wordRequest)
+        // Started by the tap, and then back from the Home Screen.
+        for _ in 1...2 {
+            deck.show(fixtures.wordRequest.id)
+            deck.appIsBack()
+            #expect(deck.cards.map(\.id) == [fixtures.wordRequest, fixtures.strongRequest].map(\.id))
+            _ = deck.appLeaves()
+        }
+        // Also when it was on top already, and when it is over: then it says so.
+        deck.show("ar_gone")
+        deck.appIsBack()
+        #expect(deck.top?.id == "ar_gone" && deck.top?.stand == .over)
+        // The next look is a new one.
+        _ = deck.appLeaves()
+        deck.appIsBack()
+        #expect(deck.cards.map(\.id) == [fixtures.strongRequest, fixtures.wordRequest].map(\.id))
+    }
+
     /// He asked for it, so it does not go by itself.
     @Test func aLinkToWhatSomebodyElseAnsweredStays() async {
         let (deck, session) = deck(fixtures.wordRequest, over: .milliseconds(5))

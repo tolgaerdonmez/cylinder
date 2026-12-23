@@ -48,6 +48,10 @@ public final class Deck: Answering {
 
     /// A link asked for it while the top card could not give way.
     @ObservationIgnored private var wanted: String?
+    @ObservationIgnored private var isAway = true
+    /// What a link or a notification opened while the app was away. The system says that first, and only
+    /// then that the app is back.
+    @ObservationIgnored private var openedAway: String?
     /// The card under the thumb. `nil` with `isDragged`: it was taken from it, and the finger does nothing
     /// until it is lifted.
     @ObservationIgnored private var dragged: Card?
@@ -168,15 +172,20 @@ public final class Deck: Answering {
     // MARK: Where the app is
 
     public override func appLeaves() -> Task<Void, Never>? {
+        isAway = true
         if let top, top.motion == .resting { takeFromThumb(top) }
         return super.appLeaves()
     }
 
-    /// Back after it was away: a new look, so the order is that of the list again.
+    /// Back after it was away: a new look, so the order is that of the list again. Only what he came for
+    /// stays on top.
     public func appIsBack() {
+        let cameFor = openedAway
+        (isAway, openedAway) = (false, nil)
         guard top?.motion != .asking else { return }
-        if let top, !top.isAnswered, top.stand == .over { drop(top) }
-        arrange(session.pending.requests, keepsTop: false)
+        let keepsTop = cameFor != nil && top?.id == cameFor
+        if !keepsTop, let top, !top.isAnswered, top.stand == .over { drop(top) }
+        arrange(session.pending.requests, keepsTop: keepsTop)
         watch()
     }
 
@@ -185,6 +194,7 @@ public final class Deck: Answering {
         guard top?.motion != .asking else { return wanted = id }
         // He denied it a moment ago, and can still undo that where he is.
         guard !outcomes.contains(where: { $0.card.id == id && $0.stage == .undo }) else { return }
+        if isAway { openedAway = id }
         session.pending.bringBack(id)
         let card = (cards + answered).first { $0.id == id }
             ?? Card(id, session.pending.requests.first { $0.id == id })
