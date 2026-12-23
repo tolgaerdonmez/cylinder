@@ -132,6 +132,25 @@ A guard that cannot be started, exits, does not answer in time or answers someth
 - **WHEN** a guard that denies everything is installed and the owner disables it
 - **THEN** the guard was not started for that decision
 
+### Requirement: A guard can always be turned off
+`cy plugin disable <name>` SHALL NOT start, read or wait for any plugin, and SHALL work when every guard is broken and when the plugin's stored files are changed or missing. The refusal of a request by a broken guard and `cy doctor` SHALL each give the exact command for each broken guard. For a plugin that still has open effects, `disable` SHALL turn the guard off and stop new access at once, and keep only its take-back steps.
+
+#### Scenario: A guard with open effects
+- **WHEN** a plugin with a guard and a kind has an open effect and the owner disables it
+- **THEN** its guard is no longer asked, no run gets new access of its kind, and the grant's end still runs its take-back step
+
+#### Scenario: Every guard is broken
+- **WHEN** two guards are installed, both hang, and the owner disables one of them
+- **THEN** the command finishes without waiting for either, and the next request is decided by the other guard alone
+
+#### Scenario: The plugin's files are gone
+- **WHEN** the stored tree of a plugin with a guard was deleted and the owner runs `cy plugin disable <name>`
+- **THEN** the plugin is disabled, and the next request is decided without it
+
+#### Scenario: The exact command
+- **WHEN** the guard `office-hours` is broken
+- **THEN** the refused request and `cy doctor` both hold the line `cy plugin disable office-hours`
+
 ### Requirement: A request is bound to the plugin version that was shown
 A request that names a plugin capability SHALL record the plugin's name, version and tree hash. A grant SHALL be issued, and a run SHALL receive access of that kind, only while the installed pin equals the recorded hash; otherwise the step is refused with `grant.plugin_changed` and the grant keeps nothing new. `cy plugin upgrade`, `disable` and `remove` SHALL expire the pending and the approved, not yet issued requests that name the plugin's kinds, and SHALL say how many.
 

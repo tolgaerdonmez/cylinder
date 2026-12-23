@@ -169,7 +169,7 @@ tests/plugin_replace.rs                         (removed, piece 1)
 3. **Asking and combining** - `src/plugins/guards.rs`, `src/scope.rs`: `Decider::review`; strictest level, shortest lifetime, reasons kept; a failure refuses. Done: `tests/plugin_guards.rs`.
 4. **In the request** - `src/grant/mod.rs`, `src/commands/policy.rs`, `src/cli.rs`: open the session, call `review`, store and audit who denied or raised, the result texts and codes. Done: `cy grant` and `cy policy check` agree in the tests.
 5. **Remove what a guard replaces** - `src/kernel/mod.rs`, `src/plugins/mod.rs`, `tests/plugin_replace.rs`, `tests/plugin_kernel.rs`: the `policy` service, `PolicyDecide` on the bridge, the replacement guard and its config keys, the three event names nothing fires. `never_called` keeps refusing capability providers until piece 2. Done: the suite is green and `grep` finds none of the names.
-6. **Turning a guard off** - `trust.rs`, `cli.rs`: `disable` and `remove` of a plugin with a guard are decided as `cylinder:plugins/<name>#disable`; guards skip `cylinder:` capabilities. Done: the scenarios of "A broken plugin refuses" and "Only the owner turns a guard off" pass.
+6. **Turning a guard off** - `trust.rs`, `cli.rs`, `src/cli.rs` (`cy doctor`): `disable` and `remove` of a plugin with a guard are decided as `cylinder:plugins/<name>#disable`; guards skip `cylinder:` capabilities; `disable` opens no plugin session and reads only the owner config, so it works with every guard broken and with the stored tree missing; the refusal and `cy doctor` print `cy plugin disable <name>` for each broken guard. Done: the scenarios of "A broken plugin refuses", "Only the owner turns a guard off" and "A guard can always be turned off" pass.
 7. **Hub, axi, boxes** - `crates/cylinder-hub`, `plugins/axi`, `src/privileged/`: `decided_by: "plugin"`; a box with `cy-priv` refuses such plugins. Done: hub and axi tests named `plugin` pass.
 8. **Words** - `SECURITY.md`, `README.md`, `docs/guide.md`, the `plugin-protocol` specs: what a guard is, the stop it can cause, how to turn it off, what is advisory on a Mac. Done: the commands in the guide run as written.
 
@@ -215,7 +215,7 @@ After piece 2 the protocol parts cylinder calls are: commands, the guard, kinds 
 - Their halves in both SDKs, the conformance suite and the samples.
 - Already gone in piece 1: `tests/plugin_replace.rs` (about 400 lines), the replacement guard and the `policy` service in `src/kernel/mod.rs` (about 120 lines), three event names. In piece 2: `src/plugins/providers.rs` (about 200 lines, replaced by `kinds.rs`).
 
-Whether to delete the first three is a scope choice for the owner's superagent: each is something plugins could do to each other and nothing in cylinder needs.
+The first three are deleted too (agreed on 2026-12-23): each is something plugins could do to each other and nothing in cylinder needs.
 
 ## Test Plan
 
@@ -230,6 +230,7 @@ Integration tests run the real `cy` with sample plugins, as `tests/plugin_cli.rs
 | | A kind is never asked for another kind; A kind gets one capability | `tests/plugin_kinds.rs` (`sees_only_its_own`) |
 | | A reserved variable; A file outside the run's directory; An undeclared variable; Two capabilities, one variable | `manifest.rs` unit tests, `tests/plugin_kinds.rs` (`answer_checked`) |
 | | A guard that hangs; A changed tree; The owner turns the guard off; An agent cannot turn a guard off with a reason; A guard is not asked about its own removal | `tests/plugin_guards.rs` (`broken_guard`) |
+| | A guard with open effects; Every guard is broken; The plugin's files are gone; The exact command | `tests/plugin_guards.rs` (`disable_always_works`), `tests/plugin_cli.rs` (`doctor_names_broken_guard`) |
 | | A kind that crashes | `tests/plugin_kinds.rs` (`run_crash_of_kind`) |
 | | An upgrade between approval and issue; An upgrade under an active grant | `tests/plugin_kinds.rs` (`bound_to_version`) |
 | | A box without the plugin user; A plugin cannot read cylinder's state; The plugin user cannot approve | `tests/priv.rs` (`plugin_*`), the NixOS VM test |

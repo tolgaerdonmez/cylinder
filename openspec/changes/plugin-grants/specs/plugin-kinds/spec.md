@@ -161,7 +161,7 @@ The host SHALL hand a mapped secret to the plugin over its pipe, for the call th
 - **THEN** `cy plugin doctor` reports it, and an issue fails with `plugin.secret_missing` before the plugin starts
 
 ### Requirement: A grant is over only when the plugin took its access back
-Ending a grant SHALL ask every kind to take back each open effect of that grant. When a plugin cannot (it fails, it is gone, its pin does not match), the grant SHALL stay `end_incomplete`, `cy grant end` SHALL exit non-zero and show the kind and the handle, and `cy gc` SHALL try again. `cy plugin remove` and `disable` SHALL refuse while such effects are open, and an upgrade SHALL be refused when it drops a kind with open effects.
+Ending a grant SHALL ask every kind to take back each open effect of that grant. When a plugin cannot (it fails, it is gone, its pin does not match), the grant SHALL stay `end_incomplete`, `cy grant end` SHALL exit non-zero and show the kind and the handle, and `cy gc` SHALL try again. `cy plugin remove` SHALL refuse while such effects are open, `disable` SHALL keep the take-back steps, and an upgrade SHALL be refused when it drops a kind with open effects.
 
 #### Scenario: The other system does not answer
 - **WHEN** a grant ends and the plugin's take-back step fails

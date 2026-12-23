@@ -68,7 +68,7 @@ cy run exits  ─► kind takes back what this run got            (grant end / c
 - A broken guard refuses every new request on that box until it is fixed or turned off. Active grants, tokens and runs go on: guards are not on that path.
 - A broken kind stops runs that hold its capabilities. Other capabilities of the same grant are not affected in other runs, but one run is one unit: it does not start with part of its access.
 - A plugin that cannot take access back leaves the grant `end_incomplete`. The output shows the handle (for Tailscale, the key's id), so the owner can remove it at the other system by hand.
-- The way back is one owner action: `cy plugin disable <name>` (Touch ID, a paired device is not enough because it is decided at the box). The refusal text of every failed request names it.
+- The way back is one owner action: `cy plugin disable <name>` (Touch ID, a paired device is not enough because it is decided at the box). The refusal text of every failed request and `cy doctor` give that exact command. It only edits the owner config and the audit log: it starts no plugin, so it works with every guard broken and with the plugin's files missing. A failing guard must never be a way to stop the owner's own work for longer than that one command.
 - Cost in time: each `cy grant` starts every guard once. A Python or TypeScript guard adds roughly a tenth to a third of a second.
 
 ### Levels

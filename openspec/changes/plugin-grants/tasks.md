@@ -9,7 +9,7 @@ Each numbered group is one piece of implementation-plan.md and one pull request.
 - [ ] 1.3 Add `src/plugins/guards.rs` and `Decider::review` (strictest level, shortest lifetime, a failure refuses); verify `cargo test --test plugin_guards` passes, one test per scenario of `plugin-guards`
 - [ ] 1.4 Call `review` from `cy grant`, a job's request and `cy policy check`; store and audit who denied or raised; add `grant.denied_by_plugin` and `grant.plugin_failed`; verify the check and the grant agree in `plugin_guards`
 - [ ] 1.5 Remove the `policy` service, `PolicyDecide` on the bridge, the replacement guard with its three config keys (a config that sets one is refused by name), the event names nothing fires, and `tests/plugin_replace.rs`; verify `cargo test` is green and `grep` finds none of the names
-- [ ] 1.6 Decide `cy plugin disable` and `remove` of a plugin with a guard as `cylinder:plugins/<name>#disable`, and never ask guards about `cylinder:` capabilities; verify the scenarios of "A broken plugin refuses" and "Only the owner turns a guard off" pass
+- [ ] 1.6 Decide `cy plugin disable` and `remove` of a plugin with a guard as `cylinder:plugins/<name>#disable`, never ask guards about `cylinder:` capabilities, let `disable` work without starting or reading any plugin (every guard broken, files missing), and give the exact command in the refusal and in `cy doctor`; verify the scenarios of "A broken plugin refuses", "Only the owner turns a guard off" and "A guard can always be turned off" pass
 - [ ] 1.7 Report `decided_by: "plugin"` in the hub and in `cy axi`; refuse plugins with a guard or a kind on a box with `cy-priv`; list profiles nobody stands behind in `cy doctor`; verify the hub, axi and priv tests named `plugin` pass
 - [ ] 1.8 Add the sample `plugins/samples/office-hours`, update `SECURITY.md`, the README, the guide and the replaced requirements in `openspec/changes/plugin-protocol`; verify the guide's commands run as written and `openspec validate plugin-protocol --strict` passes
 
@@ -49,7 +49,7 @@ Each numbered group is one piece of implementation-plan.md and one pull request.
 
 ## 6. Clean-up
 
-- [ ] 6.1 If the superagent agrees: remove services provided by plugins, plugin `dispatch`, and `serial` and `parallel` listeners from the host, the SDKs, the conformance suite and the samples, as `cylinder-plugin/2`; verify `cargo test` is green and `cy axi` still works
+- [ ] 6.1 Remove services provided by plugins, plugin `dispatch`, and `serial` and `parallel` listeners from the host, the SDKs, the conformance suite and the samples, as `cylinder-plugin/2`; verify `cargo test` is green and `cy axi` still works
 
 ## 7. Integration
 
