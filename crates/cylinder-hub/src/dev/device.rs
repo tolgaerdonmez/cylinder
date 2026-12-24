@@ -9,9 +9,9 @@ use cylinder_approval::pairing::{Claim, NewDevice, Offer};
 use cylinder_approval::partial;
 use cylinder_approval::soft::P256Key;
 use cylinder_approval::{
-    Command as Order, CommandKind, Constraints, Decision, Platform, Presence, PublicKey, Request,
-    Roster, Scope, Signed, Signer, Verb, Verified, accept_roster, b64_decode, b64_encode,
-    verify_request,
+    Command as Order, CommandKind, Constraints, Decision, MAX_COMMAND_LIFETIME_MS, Platform,
+    Presence, PublicKey, Request, Roster, Scope, Signed, Signer, Verb, Verified, accept_roster,
+    b64_decode, b64_encode, verify_request,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -73,6 +73,19 @@ pub enum Command {
         /// A line the agent will see
         #[arg(long)]
         note: Option<String>,
+    },
+    /// Take an answer back while its box holds it
+    Undo {
+        /// The request; else the newest one with an answer that is not final
+        id: Option<String>,
+    },
+    /// Keep a denial from counting for longer, as an app does while its owner writes a note
+    Hold {
+        /// The request; else the newest one with an answer that is not final
+        id: Option<String>,
+        /// How long after the box took the denial, 1000 to 120000
+        #[arg(long, default_value_t = 120_000)]
+        ms: i64,
     },
     /// List grants
     Grants {
@@ -317,6 +330,10 @@ impl DevDevice {
     ///
     /// The id of a grant, or nothing is pending.
     pub async fn newest(&self, id: Option<String>) -> DevResult<String> {
+        self.newest_in(id, "pending").await
+    }
+
+    async fn newest_in(&self, id: Option<String>, state: &str) -> DevResult<String> {
         if let Some(id) = id {
             if id.starts_with("g_") {
                 return Err(format!(
@@ -331,10 +348,10 @@ impl DevDevice {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|r| r["state"] == "pending")
+            .find(|r| r["state"] == state)
             .and_then(|r| r["id"].as_str())
             .map(str::to_owned)
-            .ok_or_else(|| "nothing is pending".to_owned())
+            .ok_or_else(|| format!("nothing is {state}"))
     }
 
     /// Signs a decision about `request`: `approve` with the decide key unless `auth_key`, `deny`
@@ -400,18 +417,61 @@ impl DevDevice {
     ///
     /// The hub cannot be reached.
     pub async fn end(&self, name: &str, grant: &str) -> DevResult<Answer> {
+        let mut body = self.order(CommandKind::GrantEnd, name)?;
+        body.grant = Some(grant.to_owned());
+        self.command(&body).await
+    }
+
+    /// Signs and posts `decision.undo` for the answer to `id` that waits for its box or is held by
+    /// it, or `decision.hold` with `hold_ms`.
+    ///
+    /// # Errors
+    ///
+    /// No such answer is there, or the hub cannot be reached.
+    pub async fn about(&self, id: &str, hold_ms: Option<i64>) -> DevResult<Answer> {
+        let row = self.get(&format!("/v1/requests/{id}")).await?;
+        let answer = &row["resolution"]["signed"];
+        if answer.is_null() {
+            return Err(format!("no answer of a device to `{id}` is at the hub"));
+        }
+        let answer: Signed = serde_json::from_value(answer.clone()).map_err(text)?;
+        let kind = match hold_ms {
+            Some(_) => CommandKind::DecisionHold,
+            None => CommandKind::DecisionUndo,
+        };
+        let mut body = self.order(kind, row["box"].as_str().unwrap_or_default())?;
+        body.request = Some(id.to_owned());
+        body.decision = Some(cylinder_approval::digest(
+            &answer.body_bytes().map_err(text)?,
+        ));
+        body.hold_ms = hold_ms;
+        self.command(&body).await
+    }
+
+    fn order(&self, command: CommandKind, name: &str) -> DevResult<Order> {
         let issued_at = now();
-        let body = Order {
+        // A take-back may wait for its box as long as the answer does.
+        let lives = match command {
+            CommandKind::DecisionUndo => MAX_COMMAND_LIFETIME_MS,
+            CommandKind::GrantEnd | CommandKind::DecisionHold => 600_000,
+        };
+        Ok(Order {
             v: 1,
             id: format!("cm_{}", hex(10)?),
-            command: CommandKind::GrantEnd,
+            command,
             box_name: name.to_owned(),
-            grant: grant.to_owned(),
+            grant: None,
+            request: None,
+            decision: None,
+            hold_ms: None,
             device: self.id(),
             issued_at,
-            expires_at: issued_at + 600_000,
-        };
-        let signed = Signed::seal(&body, &self.auth).map_err(text)?;
+            expires_at: issued_at + lives,
+        })
+    }
+
+    async fn command(&self, body: &Order) -> DevResult<Answer> {
+        let signed = Signed::seal(body, &self.auth).map_err(text)?;
         let bytes = serde_json::to_vec(signed.signed()).map_err(text)?;
         self.call("POST", "/v1/commands", bytes).await
     }
@@ -493,6 +553,9 @@ fn outcome(answer: Answer) -> DevResult<()> {
         body["id"].as_str().unwrap_or("?"),
         body["state"].as_str().unwrap_or("?")
     ));
+    if let Some(left) = body["resolution"]["held"]["left_ms"].as_i64() {
+        say(&format!("the box holds it: `undo` within {left} ms"));
+    }
     if !body["last_refusal"].is_null() {
         say(&format!(
             "the box refused: {}",
@@ -579,6 +642,19 @@ async fn approve(
     outcome(device.post_decision(&id, &signed).await?)
 }
 
+/// Takes an answer back or keeps it from counting, and says what the box made of it.
+async fn about(device: &DevDevice, id: Option<String>, hold_ms: Option<i64>) -> DevResult<()> {
+    let id = device.newest_in(id, "submitted").await?;
+    let answer = device.about(&id, hold_ms).await?.ok()?;
+    let why = answer["message"].as_str();
+    say(&format!(
+        "{id}: {}{}",
+        answer["state"].as_str().unwrap_or("?"),
+        why.map(|w| format!(" ({w})")).unwrap_or_default()
+    ));
+    Ok(())
+}
+
 /// Runs one `cy-hub dev device` command.
 ///
 /// # Errors
@@ -635,6 +711,8 @@ pub async fn run(dir: &Path, command: Command) -> DevResult<()> {
             let id = device.newest(id).await?;
             outcome(device.decide(&id, Verb::Deny, note.as_deref()).await?)?;
         }
+        Command::Undo { id } => about(&device, id, None).await?,
+        Command::Hold { id, ms } => about(&device, id, Some(ms)).await?,
         Command::Grants { all } => list_grants(&device, all).await?,
         Command::End { name, grant } => {
             let answer = device.end(&name, &grant).await?.ok()?;

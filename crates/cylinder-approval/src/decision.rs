@@ -100,6 +100,18 @@ impl Decision {
         self.constraints.as_ref().and_then(|c| c.scope)
     }
 
+    /// Whether it may take the place of `held`, a decision the box holds for the same request:
+    /// only a denial after a denial of the same device, and only a later one, so that an older one
+    /// that is handed over again changes nothing (contract 4.2).
+    #[must_use]
+    pub fn follows(&self, held: &Self) -> bool {
+        self.decision == Verb::Deny
+            && held.decision == Verb::Deny
+            && self.device == held.device
+            && self.device != OWNER_DEVICE
+            && self.decided_at > held.decided_at
+    }
+
     /// The capabilities the decision allows; none means all of them.
     #[must_use]
     pub fn capabilities(&self) -> Option<&[String]> {

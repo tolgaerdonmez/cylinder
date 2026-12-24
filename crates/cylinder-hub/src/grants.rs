@@ -228,7 +228,7 @@ pub fn counts(conn: &Connection, name: Option<&str>) -> ApiResult<Value> {
 
 const COLUMNS: &str = "box, id, seq, state, tier, body, reported_at,
     EXISTS (SELECT 1 FROM commands c WHERE c.box = grants.box AND c.grant_id = grants.id
-            AND c.state = 'queued')";
+            AND c.state = 'queued' AND c.request IS NULL)";
 
 type Stored = (String, String, i64, String, String, String, i64, bool);
 

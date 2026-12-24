@@ -16,6 +16,7 @@ pub mod apply;
 pub mod carrier;
 pub mod compare;
 pub mod enable;
+mod hold;
 pub mod owner;
 pub mod request;
 pub mod store;
@@ -68,7 +69,8 @@ fn failed(e: impl std::fmt::Display) -> cylinder_core::Error {
 
 /// Signs and stores the request of a grant that just became pending, inside the transaction that
 /// stores the grant. Returns the request's id. `me` is loaded before the transaction ([`usable`]):
-/// loading it reads the same database. `once_ttl_ms` is `[grants] once_ttl`.
+/// loading it reads the same database. `once_ttl_ms` and `hold_ms` are `[grants] once_ttl` and
+/// `hold`.
 ///
 /// # Errors
 ///
@@ -80,8 +82,10 @@ pub fn on_pending(
     prompt: &StoredPrompt,
     observed: Option<Observed>,
     once_ttl_ms: i64,
+    hold_ms: i64,
 ) -> cylinder_core::Result<String> {
-    let signed = request::build(me, grant, prompt, observed, once_ttl_ms).map_err(failed)?;
+    let signed =
+        request::build(me, grant, prompt, observed, once_ttl_ms, hold_ms).map_err(failed)?;
     store::insert_request(tx, &grant.id, &signed)?;
     Ok(signed.id.clone())
 }
@@ -137,6 +141,46 @@ pub fn open_request(app: &App, grant_id: &str) -> CyResult<Option<String>> {
             )
             .optional()?)
     })?)
+}
+
+/// Applies the answers of approver devices whose time to be taken back is over.
+///
+/// # Errors
+///
+/// A database or file error.
+pub fn settle(app: &App) -> CyResult<()> {
+    hold::settle(app).map(|_| ())
+}
+
+/// When the answer that is held for a grant counts, for whoever wants to decide it meanwhile:
+/// `approval.held`, or `None` when nothing is held. `ended` is the hold a caller is just ending.
+///
+/// # Errors
+///
+/// A database error.
+pub(crate) fn held(
+    conn: &rusqlite::Connection,
+    grant_id: &str,
+    now: i64,
+) -> cylinder_core::Result<Option<(String, CyError)>> {
+    Ok(store::held_for(conn, grant_id)?.and_then(|row| {
+        let held = row.held?;
+        let error = held_error(grant_id, &held, now);
+        Some((held.digest, error))
+    }))
+}
+
+/// Why nobody else decides now.
+fn held_error(grant_id: &str, held: &store::Holding, now: i64) -> CyError {
+    let seconds = held.left_ms(now).div_euclid(1000) + 1;
+    CyError::new(
+        "approval.held",
+        format!(
+            "the owner answered grant `{grant_id}` on a device, and can take it back for another \
+             {seconds} s; until then nobody else decides"
+        ),
+    )
+    .hint(format!("look again then: `cy grant show {grant_id}`"))
 }
 
 /// Records that an owner action stopped because nobody could confirm it here, so that the owner's

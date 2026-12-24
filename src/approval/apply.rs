@@ -8,18 +8,21 @@
 //!
 //! What is refused changes nothing, is audited once as `approval.refused`, and is reported to the
 //! hub.
+//!
+//! A device's decision does not count when it is taken: it is held first, see [`super::hold`].
 
 use cylinder_approval::sync::CommandState;
 use cylinder_approval::{
-    AcceptedDecision, CommandContext, DecisionContext, PublicKey, Refusal, Signed, SignedBy, Verb,
-    check_command, check_decision,
+    AcceptedCommand, AcceptedDecision, CommandContext, CommandKind, DecisionContext, PublicKey,
+    Refusal, Signed, SignedBy, Verb, check_command, check_decision,
 };
 use cylinder_core::{Cause, Tx};
 use rusqlite::{OptionalExtension as _, params};
 use serde_json::json;
 
+use super::hold;
 use super::request::clean;
-use super::store::{self, Me};
+use super::store::{self, Me, Stored};
 use super::{DEVICE_FACTOR, OWNER_KEY_FACTOR, PLUGIN};
 use crate::app::App;
 use crate::fsutil;
@@ -55,7 +58,9 @@ pub enum Outcome {
         /// Yes or no.
         verb: Verb,
     },
-    /// This very decision was applied before.
+    /// It is held: it counts when the time to take it back is over.
+    Held,
+    /// This very decision was applied or taken back before, or is held already.
     Known,
     /// It did not count.
     Refused(Refused),
@@ -161,8 +166,9 @@ pub(super) fn refuse(
     Ok(())
 }
 
-/// Checks a signed decision and applies it. `about` is the request it is said to be for; the
-/// signed body has to name the same one.
+/// Checks a signed decision and holds it, or applies it at once: one of the owner key, and any on
+/// a box that does not hold. `about` is the request it is said to be for; the signed body has to
+/// name the same one.
 ///
 /// The caller holds [`store::lock`].
 ///
@@ -172,6 +178,7 @@ pub(super) fn refuse(
 pub(super) fn decision(app: &App, me: &Me, about: &str, signed: &Signed) -> CyResult<Outcome> {
     let journal = app.journal()?;
     let now = app.clock.now_ms();
+    let holds = app.config.hold()? > 0;
     let row = journal.store().read(|conn| {
         if store::has_tables(conn)? {
             Ok(store::request(conn, about)?)
@@ -197,7 +204,9 @@ pub(super) fn decision(app: &App, me: &Me, about: &str, signed: &Signed) -> CyRe
             message: "this box has no such request".to_owned(),
         });
     };
-    if row.decision.as_ref() == Some(signed) {
+    let digest = signed.body_bytes().map(|b| cylinder_approval::digest(&b));
+    let digest = digest.unwrap_or_default();
+    if row.decision.as_ref() == Some(signed) || hold::knows(app, row, &digest)? {
         // The hub did not hear the result: say it again.
         journal.store().write(|tx| {
             tx.conn().execute(
@@ -212,44 +221,57 @@ pub(super) fn decision(app: &App, me: &Me, about: &str, signed: &Signed) -> CyRe
         Ok(request) => request,
         Err(refusal) => return refuse_as(refusal.into()),
     };
+    let replaces = hold::replaced(row, signed);
     let context = DecisionContext {
         box_name: &me.name,
         roster: &me.roster,
         request: &request,
-        pending: row.state == "pending",
-        now,
+        pending: row.state == "pending" && (row.held.is_none() || replaces.is_some()),
+        // The request was answered in time: its deadline does not cut the note off.
+        now: replaces.map_or(now, |held| now.min(held.at)),
     };
     let accepted = match check_decision(signed, &context) {
         Ok(accepted) => accepted,
         Err(refusal) => return refuse_as(refusal.into()),
     };
-    let verb = accepted.decision.decision;
-    match commit(app, &row.id, &row.grant_id, accepted) {
-        Ok(()) => Ok(Outcome::Applied {
-            grant: row.grant_id.clone(),
-            verb,
-        }),
+    // The request says how long; the owner may have turned holding off since it was made.
+    let time = request.hold_ms.filter(|_| holds);
+    if let (SignedBy::Device { id, .. }, Some(ms)) = (&accepted.by, time) {
+        return if hold::take(app, row, signed, id, ms, replaces)? {
+            Ok(Outcome::Held)
+        } else {
+            refuse_as(Refusal::Decided.into())
+        };
+    }
+    match commit(app, row, accepted, None)? {
+        Ok(applied) => Ok(applied),
         // The grant was decided or ran out of time since the check.
-        Err(e) if e.code == "approval.not_pending" => refuse_as(Refusal::Decided.into()),
-        Err(e) if e.code == "approval.expired" => refuse_as(Refusal::Expired.into()),
-        Err(e) if e.code == "approval.constraints" => refuse_as(Refusal::Constraints.into()),
-        Err(e) => Err(e),
+        Err(refusal) => refuse_as(refusal.into()),
     }
 }
 
-/// Moves the grant. Closing the request happens in the same transaction, in
-/// [`super::on_resolution`].
-fn commit(app: &App, request: &str, grant: &str, accepted: AcceptedDecision) -> CyResult<()> {
+/// Moves the grant of `row`. Closing the request happens in the same transaction, in
+/// [`super::on_resolution`]. `held` is the hold that ended, for a decision this box held.
+///
+/// # Errors
+///
+/// A database error; the [`Refusal`] (inner) when the grant is not open to this decision any more.
+pub(super) fn commit(
+    app: &App,
+    row: &Stored,
+    accepted: AcceptedDecision,
+    held: Option<grant::Hold>,
+) -> CyResult<Result<Outcome, Refusal>> {
     let AcceptedDecision { decision, by } = accepted;
     let (factor, decided_by, device) = match by {
         SignedBy::Device { id, .. } => (DEVICE_FACTOR, DecidedBy::Device, Some(id)),
         SignedBy::OwnerKey => (OWNER_KEY_FACTOR, DecidedBy::OwnerKey, None),
     };
-    let audit = json!({ "request": request, "decision": decision.signed() });
-    match decision.decision {
+    let audit = json!({ "request": row.id, "decision": decision.signed() });
+    let done = match decision.decision {
         Verb::Approve => approve::apply_factor(
             app,
-            grant,
+            &row.grant_id,
             approve::Applied {
                 factor: factor.to_owned(),
                 decided_by,
@@ -258,35 +280,60 @@ fn commit(app: &App, request: &str, grant: &str, accepted: AcceptedDecision) -> 
                 scope: decision.scope(),
                 only: decision.capabilities().map(<[_]>::to_vec),
                 note: decision.note.clone(),
+                held,
                 audit,
             },
         ),
         Verb::Deny => grant::deny_with(
             app,
-            grant,
+            &row.grant_id,
             Denial {
                 by: decided_by,
                 device,
                 note: decision.note.clone(),
+                held,
                 audit,
             },
         ),
+    };
+    match done {
+        Ok(_) => Ok(Ok(Outcome::Applied {
+            grant: row.grant_id.clone(),
+            verb: decision.decision,
+        })),
+        Err(e) if e.code == "approval.not_pending" => Ok(Err(Refusal::Decided)),
+        Err(e) if e.code == "approval.expired" => Ok(Err(Refusal::Expired)),
+        Err(e) if e.code == "approval.constraints" => Ok(Err(Refusal::Constraints)),
+        Err(e) => Err(e),
     }
-    .map(|_| ())
 }
 
 /// [`decision`] for a decision made on this machine, under the lock.
 ///
 /// # Errors
 ///
-/// `approval.refused` when it does not count, or as [`decision`].
+/// `approval.held` while a device's answer is held, `approval.refused` when it does not count, or
+/// as [`decision`].
 pub fn decide(app: &App, request: &str, signed: &Signed) -> CyResult<()> {
     let _lock = store::lock(app)?;
+    hold::settle_locked(app)?;
     let me = Me::load(app)?.ok_or_else(|| {
         CyError::new("approval.off", "this box has no roster").hint("run `cy approvals init`")
     })?;
+    let row = app.journal()?.store().read(|conn| {
+        if store::has_tables(conn)? {
+            Ok(store::request(conn, request)?)
+        } else {
+            Ok(None)
+        }
+    })?;
+    if let Some(row) = &row
+        && let Some(held) = &row.held
+    {
+        return Err(super::held_error(&row.grant_id, held, app.clock.now_ms()));
+    }
     match decision(app, &me, request, signed)? {
-        Outcome::Applied { .. } | Outcome::Known => Ok(()),
+        Outcome::Applied { .. } | Outcome::Held | Outcome::Known => Ok(()),
         Outcome::Refused(r) if r.code == "decided" => {
             Err(CyError::new("approval.not_pending", r.message))
         }
@@ -299,30 +346,32 @@ pub fn decide(app: &App, request: &str, signed: &Signed) -> CyResult<()> {
     }
 }
 
-/// The id a command gives itself, before anything about it was checked: only to say which one
-/// was refused.
-fn claimed_id(signed: &Signed) -> String {
+/// A field of a command before anything about it was checked: only to say which one was refused,
+/// and where it is looked at.
+fn claimed(signed: &Signed, field: &str) -> String {
     signed
         .body_bytes()
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|body| Some(body.get("id")?.as_str()?.to_owned()))
+        .and_then(|body| Some(body.get(field)?.as_str()?.to_owned()))
         .unwrap_or_default()
 }
 
-/// Checks a signed command and applies it: ends the grant and every grant made from it. Returns
-/// `None` when it could not be finished now; the hub then hands it over again.
-///
-/// Ending only takes access away and can be repeated, so a crash between ending and remembering
-/// the command does no harm: the command comes again and finds the grant over.
-///
-/// The caller holds the command lock.
-///
-/// # Errors
-///
-/// A database error or a host that does not start. A command that does not count is a
-/// [`CommandState`].
-pub(super) async fn command(app: &App, me: &Me, signed: &Signed) -> CyResult<Option<CommandState>> {
+/// Whether a command says that it is about a decision. Those are looked at under
+/// [`store::lock`], right after the decisions ([`hold::command`]); the others may talk to
+/// GitHub and wait for each other ([`command`]).
+pub(super) fn is_about_a_decision(signed: &Signed) -> bool {
+    CommandKind::named(&claimed(signed, "command")).is_some_and(CommandKind::is_about_a_decision)
+}
+
+/// A command that passed the checks every command has to pass, or the state that answers it.
+pub(super) enum Checked {
+    New(Box<AcceptedCommand>),
+    Done(CommandState),
+}
+
+/// Checks who signed a command, for which box, and whether it was handled before.
+pub(super) fn checked(app: &App, me: &Me, signed: &Signed) -> CyResult<Checked> {
     let journal = app.journal()?;
     let now = app.clock.now_ms();
     let context = CommandContext {
@@ -342,23 +391,6 @@ pub(super) async fn command(app: &App, me: &Me, signed: &Signed) -> CyResult<Opt
                 .unwrap_or(false))
         })
     };
-    let refuse_as = |id: &str, refused: Refused| -> CyResult<_> {
-        let state = if refused.code == "expired" {
-            CommandState::Expired
-        } else {
-            CommandState::Refused
-        };
-        let object = Object {
-            what: What::Command,
-            signed,
-            about: id,
-            grant: None,
-        };
-        journal
-            .store()
-            .write(|tx| refuse(tx, me, &object, &refused, now))?;
-        Ok(Some(state))
-    };
     let mut lookup = Ok(false);
     let checked = check_command(signed, &context, |id| {
         lookup = known(id);
@@ -366,34 +398,82 @@ pub(super) async fn command(app: &App, me: &Me, signed: &Signed) -> CyResult<Opt
         !matches!(lookup, Ok(false))
     });
     lookup?;
-    let accepted = match checked {
-        Ok(accepted) => accepted,
+    match checked {
+        Ok(accepted) => Ok(Checked::New(Box::new(accepted))),
         Err(Refusal::Replayed) => {
             // Handled before: tell the hub the result again.
             journal.store().write(|tx| {
                 tx.conn().execute(
                     "UPDATE approval_commands SET sent = 0 WHERE id = ?1",
-                    [claimed_id(signed)],
+                    [claimed(signed, "id")],
                 )?;
                 Ok(())
             })?;
-            return Ok(Some(CommandState::AlreadyEnded));
+            Ok(Checked::Done(CommandState::AlreadyEnded))
         }
-        Err(refusal) => return refuse_as(&claimed_id(signed), refusal.into()),
+        Err(refusal) => refuse_command(app, me, signed, &claimed(signed, "id"), &refusal.into())
+            .map(Checked::Done),
+    }
+}
+
+/// Records that a command was refused and returns the state that says so.
+pub(super) fn refuse_command(
+    app: &App,
+    me: &Me,
+    signed: &Signed,
+    id: &str,
+    refused: &Refused,
+) -> CyResult<CommandState> {
+    let object = Object {
+        what: What::Command,
+        signed,
+        about: id,
+        grant: None,
     };
-    let grant = accepted.command.grant.clone();
+    let now = app.clock.now_ms();
+    app.journal()?
+        .store()
+        .write(|tx| refuse(tx, me, &object, refused, now))?;
+    Ok(if refused.code == "expired" {
+        CommandState::Expired
+    } else {
+        CommandState::Refused
+    })
+}
+
+/// Checks a signed command and applies it: ends the grant and every grant made from it. Returns
+/// `None` when it could not be finished now; the hub then hands it over again.
+///
+/// Ending only takes access away and can be repeated, so a crash between ending and remembering
+/// the command does no harm: the command comes again and finds the grant over.
+///
+/// The caller holds the command lock.
+///
+/// # Errors
+///
+/// A database error or a host that does not start. A command that does not count is a
+/// [`CommandState`].
+pub(super) async fn command(app: &App, me: &Me, signed: &Signed) -> CyResult<Option<CommandState>> {
+    let accepted = match checked(app, me, signed)? {
+        Checked::New(accepted) => accepted,
+        Checked::Done(state) => return Ok(Some(state)),
+    };
+    let journal = app.journal()?;
+    let now = app.clock.now_ms();
     let id = accepted.command.id.clone();
+    // Without a grant it is about a decision, and was looked at before.
+    let Some(grant) = accepted.command.grant.clone() else {
+        return Ok(None);
+    };
     if let Err(e) = grant::get(&journal, &grant) {
         if e.code != "grant.not_found" {
             return Err(e);
         }
-        return refuse_as(
-            &id,
-            Refused {
-                code: "grant",
-                message: "this box has no such grant".to_owned(),
-            },
-        );
+        let refused = Refused {
+            code: "grant",
+            message: "this box has no such grant".to_owned(),
+        };
+        return refuse_command(app, me, signed, &id, &refused).map(Some);
     }
     let Some(ended) = end_family(app, &grant, &accepted.device, signed).await? else {
         return Ok(None);

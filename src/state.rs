@@ -199,7 +199,9 @@ pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> 
                 })
                 .optional()
                 .unwrap_or(None);
-            Ok(schema.as_deref() == Some("1") && missing_grant_columns(conn)?.is_empty())
+            Ok(schema.as_deref() == Some("1")
+                && missing_grant_columns(conn)?.is_empty()
+                && !crate::approval::store::is_older(conn)?)
         })
         .map_err(|e| e.to_string())?;
     if ready {
@@ -239,6 +241,9 @@ pub fn open_with(dir: &Path, workspaces: &Path) -> Result<Arc<Journal>, String> 
             }
             for (name, kind) in missing_grant_columns(conn)? {
                 conn.execute_batch(&format!("ALTER TABLE grants ADD COLUMN {name} {kind}"))?;
+            }
+            if crate::approval::store::is_older(conn)? {
+                crate::approval::store::add_columns(conn)?;
             }
             Ok(())
         })

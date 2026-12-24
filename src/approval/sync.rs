@@ -1,12 +1,17 @@
 //! The box sync (design, "The box sync"): build a signed body, let a carrier carry it, take the
-//! answer in the order roster, decisions, commands, acknowledgements.
+//! answer in the order roster, decisions, commands about decisions, other commands,
+//! acknowledgements.
+//!
+//! A sync that takes a device's answer into hold stays until that answer counts ([`stay`]): it
+//! waits at the hub for the owner to take it back, and applies it when he does not. So the
+//! take-back finds somebody who listens, also on a box that only syncs from a timer.
 //!
 //! Nothing here can lose anything: what the hub did not acknowledge is handed over again by the
 //! next sync. What was acknowledged is read from the signed body that was sent, not from what the
 //! box knows by then, so a change made during a call is not taken for delivered.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cylinder_approval::sync::{
     Audit, AuditRecord, CommandResult, CommandState, MAX_WAIT_SECONDS, RefusedRequest, Resolution,
@@ -14,12 +19,14 @@ use cylinder_approval::sync::{
 };
 use cylinder_approval::{JsonText, PublicKey, Refusal, Signed, Verb, Verified};
 use cylinder_core::{Cause, Journal, Tx};
+use futures::future::BoxFuture;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::apply::{self, Object, Outcome, What};
 use super::carrier::{Call, Carrier, Http, HubError, Method, TOTAL, WAIT_EXTRA};
+use super::hold::{self, Taken};
 use super::store::{self, Me};
 use super::{refusal_error, request};
 use crate::app::App;
@@ -40,6 +47,13 @@ const MAX_DELIVERIES: usize = 200;
 const HISTORY: i64 = 7 * DAY;
 /// How long a hub that did not answer is left alone.
 const BREAKER: i64 = 5 * MINUTE;
+/// A sync stays for answers that count within this time.
+const STAY: Duration = Duration::from_secs(10);
+/// A sync that stays ends after this time, whatever comes in. The hub gives the sync of its own
+/// box thirty seconds.
+const STAY_AT_MOST: Duration = Duration::from_secs(20);
+/// The least time between two calls while nothing happens: a hub from before 1.14 does not wait.
+const PAUSE: Duration = Duration::from_secs(1);
 
 /// Whose view of the box a sync body holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +74,9 @@ pub struct SyncOut {
     pub signed: Signed,
     /// How long the hub may hold the call.
     pub wait_s: u32,
+    /// What became of answers whose time was over: the body says it already.
+    #[serde(default)]
+    pub settled: SyncReport,
 }
 
 /// What a sync did.
@@ -82,6 +99,12 @@ pub struct SyncReport {
     pub refused: Vec<String>,
     /// Commands that were handled.
     pub commands: usize,
+    /// Answers this sync took that do not count yet: they can be taken back.
+    #[serde(default)]
+    pub held: Vec<Holding>,
+    /// Requests whose answer is not held any more: it counts, was refused or was taken back.
+    #[serde(default)]
+    pub over: Vec<String>,
     /// Requests and grant snapshots the hub did not take, with why. Nothing changes at this box.
     pub undelivered: Vec<String>,
     /// Audit records the hub has now taken.
@@ -90,12 +113,38 @@ pub struct SyncReport {
     pub more: bool,
 }
 
+/// An answer that is held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holding {
+    /// The request.
+    pub request: String,
+    /// What is left of the hold.
+    pub left_ms: i64,
+}
+
 impl SyncReport {
     /// Whether the hub should hear what became of what it handed over.
     #[must_use]
     pub fn has_news(&self) -> bool {
         self.commands > 0
+            || !(self.held.is_empty() && self.over.is_empty())
             || !(self.approved.is_empty() && self.denied.is_empty() && self.refused.is_empty())
+    }
+
+    /// Adds what became of a decision about `request`.
+    fn add(&mut self, request: &str, outcome: Outcome) {
+        match outcome {
+            Outcome::Applied { grant, verb } => match verb {
+                Verb::Approve => self.approved.push(grant),
+                Verb::Deny => self.denied.push(grant),
+            },
+            Outcome::Held | Outcome::Known => {}
+            Outcome::Refused(r) => self.refused.push(format!(
+                "decision for {}: {}",
+                request::clean(request),
+                r.code
+            )),
+        }
     }
 
     /// Adds what a later sync did.
@@ -108,6 +157,11 @@ impl SyncReport {
         self.denied.extend(other.denied);
         self.refused.extend(other.refused);
         self.undelivered.extend(other.undelivered);
+        let again =
+            |id: &String| other.over.contains(id) || other.held.iter().any(|h| h.request == *id);
+        self.held.retain(|h| !again(&h.request));
+        self.held.extend(other.held);
+        self.over.extend(other.over);
         self.commands += other.commands;
         self.records += other.records;
         self.more = other.more;
@@ -324,7 +378,8 @@ fn hand_over(
     for row in store::requests(
         conn,
         &format!(
-            "WHERE r.resolution_sent = 0 AND r.created_at > ?2 AND {IN_SCOPE}
+            "WHERE (r.resolution_sent = 0 OR (r.state = 'pending' AND r.held_until IS NOT NULL))
+             AND r.created_at > ?2 AND {IN_SCOPE}
              ORDER BY r.created_at DESC LIMIT {}",
             2 * MAX_ITEMS
         ),
@@ -342,7 +397,7 @@ fn hand_over(
         return Ok(Handover {
             requests,
             resolutions,
-            commands: Vec::new(),
+            commands: own_command_results(conn, job)?,
             audit: Audit::default(),
             grants: BTreeSet::new(),
         });
@@ -371,15 +426,31 @@ fn command_results(conn: &Connection) -> cylinder_core::Result<Vec<CommandResult
            AND subject NOT IN (SELECT id FROM approval_commands)
          LIMIT {MAX_ITEMS}"
     ))?;
-    let rows = stmt.query_map([], |r| {
-        Ok(CommandResult {
-            id: r.get(0)?,
-            state: serde_json::from_value(json!(r.get::<_, String>(1)?))
-                .unwrap_or(CommandState::Refused),
-            at: r.get(2)?,
-            message: r.get(3)?,
-        })
-    })?;
+    let rows = stmt.query_map([], command_result)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn command_result(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommandResult> {
+    Ok(CommandResult {
+        id: r.get(0)?,
+        state: serde_json::from_value(json!(r.get::<_, String>(1)?))
+            .unwrap_or(CommandState::Refused),
+        at: r.get(2)?,
+        message: r.get(3)?,
+    })
+}
+
+/// Of those, the results of commands about the answers to the requests of `job`.
+fn own_command_results(
+    conn: &Connection,
+    job: Option<&str>,
+) -> cylinder_core::Result<Vec<CommandResult>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.id, c.state, c.at, c.message FROM approval_commands c
+         JOIN approval_requests r ON r.id = c.request
+         WHERE c.sent = 0 AND {IN_SCOPE} LIMIT {MAX_ITEMS}"
+    ))?;
+    let rows = stmt.query_map([job], command_result)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -394,6 +465,7 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<(&str, u32)>) -> CyResult
     let Some(me) = Me::load(app)? else {
         return Ok(None);
     };
+    let settled = settled(app, scope)?;
     grant::sweep(app)?;
     let journal = app.journal()?;
     if let (Scope::Job(parent), Some((request, _))) = (scope, wait) {
@@ -432,9 +504,23 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<(&str, u32)>) -> CyResult
             Ok(snapshot(&journal, &grant::get(&journal, id)?, &children))
         })
         .collect::<CyResult<Vec<_>>>()?;
+    let held = match wait {
+        None => None,
+        Some((request, _)) => journal
+            .store()
+            .read(|conn| Ok(store::request(conn, request)?))?
+            .and_then(|row| row.held),
+    };
+    // While an answer is held, the hub answers for a take-back, and not later than it counts.
     let wait = wait.map(|(request, seconds)| Wait {
         request: request.to_owned(),
-        seconds: seconds.min(MAX_WAIT_SECONDS),
+        seconds: held
+            .as_ref()
+            .and_then(|h| u32::try_from(h.left_ms(now).div_euclid(1000) + 1).ok())
+            .unwrap_or(MAX_WAIT_SECONDS)
+            .min(seconds)
+            .min(MAX_WAIT_SECONDS),
+        holding: held.as_ref().map(|h| h.digest.clone()),
     });
     let wait_s = wait.as_ref().map_or(0, |w| w.seconds);
     let body = SyncBody {
@@ -457,14 +543,39 @@ pub fn sync_out(app: &App, scope: &Scope, wait: Option<(&str, u32)>) -> CyResult
         urls: hub_urls(app, &me)?,
         signed: signed.signed().clone(),
         wait_s,
+        settled,
     }))
+}
+
+/// Applies the answers whose time is over and says so, to a job only about its own requests.
+fn settled(app: &App, scope: &Scope) -> CyResult<SyncReport> {
+    let mut report = SyncReport::default();
+    for (request, outcome) in hold::settle(app)? {
+        let theirs = match scope {
+            Scope::All => true,
+            Scope::Job(parent) => !app
+                .journal()?
+                .store()
+                .read(|conn| {
+                    let filter = format!("WHERE {IN_SCOPE} AND r.id = ?2");
+                    Ok(store::requests(conn, &filter, &[&Some(parent), &request])?)
+                })?
+                .is_empty(),
+        };
+        if theirs {
+            report.add(&request, outcome);
+            report.over.push(request);
+        }
+    }
+    Ok(report)
 }
 
 // In
 
 /// Takes the hub's answer to `sent`, the body [`sync_out`] signed. Nothing in the answer is
 /// trusted: a roster has to be the owner's and newer, and decisions and commands are checked
-/// against the roster held then.
+/// against the roster held then. An answer that was held and whose time is over counts before
+/// anything in this answer is looked at: a take-back that comes with it is too late.
 ///
 /// # Errors
 ///
@@ -479,11 +590,16 @@ pub async fn sync_in(app: &App, sent: &Signed, answer: &[u8]) -> CyResult<SyncRe
             format!("the hub's answer is malformed: {e}"),
         )
     })?;
+    let (about_decisions, others): (Vec<&Signed>, Vec<&Signed>) = answer
+        .commands
+        .iter()
+        .partition(|c| apply::is_about_a_decision(c));
     let mut report = SyncReport {
         reached: true,
         ..SyncReport::default()
     };
     let mut trouble = None;
+    let mut held = BTreeSet::new();
     {
         let _lock = store::lock(app)?;
         // Approvals may have been turned off meanwhile: then the answer must not bring them back.
@@ -493,27 +609,55 @@ pub async fn sync_in(app: &App, sent: &Signed, answer: &[u8]) -> CyResult<SyncRe
         }
         // Read again under the lock: this roster is the one decisions are checked against.
         me = Me::load(app)?.ok_or_else(off)?;
+        // A job that carried this hears only about its own requests, which its body names.
+        let named = body.scope.is_some().then(|| named(&body));
+        match hold::settle_locked(app) {
+            Ok(done) => {
+                for (request, outcome) in done {
+                    if named.as_ref().is_none_or(|n| n.contains(&request)) {
+                        report.add(&request, outcome);
+                        report.over.push(request);
+                    }
+                }
+            }
+            Err(e) => trouble = Some(e),
+        }
         for delivery in answer.decisions.iter().take(MAX_DELIVERIES) {
             match apply::decision(app, &me, &delivery.request, &delivery.signed) {
-                Ok(Outcome::Applied { grant, verb }) => match verb {
-                    Verb::Approve => report.approved.push(grant),
-                    Verb::Deny => report.denied.push(grant),
-                },
-                Ok(Outcome::Known) => {}
-                Ok(Outcome::Refused(r)) => report.refused.push(format!(
-                    "decision for {}: {}",
-                    request::clean(&delivery.request),
-                    r.code
-                )),
+                Ok(outcome) => {
+                    if outcome == Outcome::Held {
+                        held.insert(delivery.request.clone());
+                    }
+                    report.add(&delivery.request, outcome);
+                }
                 // One that cannot be handled now must not hold up the others.
                 Err(e) => trouble = Some(e),
             }
         }
+        for signed in about_decisions.iter().take(MAX_DELIVERIES) {
+            match hold::command(app, &me, signed) {
+                Ok(taken) => {
+                    report.commands += 1;
+                    match taken {
+                        Taken::Undone(request) => {
+                            held.remove(&request);
+                            report.over.push(request);
+                        }
+                        Taken::HeldLonger(request) => {
+                            held.insert(request);
+                        }
+                        Taken::Nothing => {}
+                    }
+                }
+                Err(e) => trouble = Some(e),
+            }
+        }
+        report.held = still_held(app, &held)?;
     }
-    if !answer.commands.is_empty()
+    if !others.is_empty()
         && let Some(_lock) = apply::command_lock(app)?
     {
-        for signed in answer.commands.iter().take(MAX_DELIVERIES) {
+        for signed in others.iter().take(MAX_DELIVERIES) {
             match apply::command(app, &me, signed).await {
                 Ok(Some(_)) => report.commands += 1,
                 Ok(None) => {}
@@ -523,6 +667,37 @@ pub async fn sync_in(app: &App, sent: &Signed, answer: &[u8]) -> CyResult<SyncRe
     }
     acknowledge(app, &body, &answer, &mut report)?;
     trouble.map_or(Ok(report), Err)
+}
+
+/// The requests a body hands over, by their own word: this box signed it.
+fn named(body: &SyncBody) -> BTreeSet<String> {
+    let requests = body
+        .requests
+        .iter()
+        .filter_map(|s| serde_json::from_slice::<Value>(&s.body_bytes().ok()?).ok())
+        .filter_map(|b| Some(b["id"].as_str()?.to_owned()));
+    let told = body.resolutions.iter().map(|r| r.request.clone());
+    let waited = body.wait.iter().map(|w| w.request.clone());
+    requests.chain(told).chain(waited).collect()
+}
+
+/// Those of `requests` whose answer is held now, with what is left.
+fn still_held(app: &App, requests: &BTreeSet<String>) -> CyResult<Vec<Holding>> {
+    let now = app.clock.now_ms();
+    let mut out = Vec::new();
+    for id in requests {
+        let row = app
+            .journal()?
+            .store()
+            .read(|conn| Ok(store::request(conn, id)?))?;
+        if let Some(held) = row.and_then(|r| r.held) {
+            out.push(Holding {
+                request: id.clone(),
+                left_ms: held.left_ms(now),
+            });
+        }
+    }
+    Ok(out)
 }
 
 fn take_roster(
@@ -709,9 +884,9 @@ fn acknowledge(
 
 // Together
 
-/// One sync over the built-in carrier: out, carry, in. A hub that does not answer is not an
-/// error: [`SyncReport::reached`] is `false` then, and calls that can wait are skipped for five
-/// minutes.
+/// One sync over the built-in carrier: out, carry, in, and [`stay`] when it took an answer into
+/// hold. A hub that does not answer is not an error: [`SyncReport::reached`] is `false` then, and
+/// calls that can wait are skipped for five minutes.
 ///
 /// # Errors
 ///
@@ -734,8 +909,118 @@ pub async fn sync_with(
     carrier: &dyn Carrier,
     wait: Option<(&str, u32)>,
 ) -> CyResult<SyncReport> {
+    let mut report = exchange(app, carrier, wait).await?;
+    stay(&mut report, |wait| {
+        Box::pin(async move {
+            let wait = wait
+                .as_ref()
+                .map(|(request, seconds)| (request.as_str(), *seconds));
+            once(app, carrier, wait, TOTAL).await
+        })
+    })
+    .await?;
+    Ok(report)
+}
+
+/// What one call brought.
+#[derive(Debug, Default)]
+pub(crate) struct Heard {
+    /// What it did.
+    pub report: SyncReport,
+    /// Whether the hub should hear what became of what it handed over. What the body of this very
+    /// call said ([`SyncOut::settled`]) is told already.
+    pub news: bool,
+}
+
+impl Heard {
+    /// Puts what was settled before the call beside what the call brought.
+    pub(crate) fn new(settled: SyncReport, brought: SyncReport) -> Self {
+        let news = brought.reached && brought.has_news();
+        let mut report = settled;
+        report.merge(brought);
+        Self { report, news }
+    }
+}
+
+/// Stays with the hub until the answers in `report` count or were taken back, as far as that takes
+/// no longer than [`STAY`]. `call` makes one call; with a request and seconds the hub holds it for
+/// that request.
+///
+/// The box applies an answer itself, in the first call after its time is over. It needs no hub for
+/// that: when the hub is away, this waits here.
+pub(crate) async fn stay<'a>(
+    report: &mut SyncReport,
+    call: impl Fn(Option<(String, u32)>) -> BoxFuture<'a, CyResult<Option<Heard>>>,
+) -> CyResult<()> {
+    let started = Instant::now();
+    let ends = |held: &[Holding]| -> Vec<(String, Instant)> {
+        let now = Instant::now();
+        let left = |h: &Holding| Duration::from_millis(u64::try_from(h.left_ms).unwrap_or(0));
+        held.iter()
+            .map(|h| (h.request.clone(), now + left(h)))
+            .collect()
+    };
+    let mut held = ends(&report.held);
+    while started.elapsed() < STAY_AT_MOST {
+        let turn = Instant::now();
+        let Some((request, end)) = held.iter().min_by_key(|(_, end)| *end).cloned() else {
+            break;
+        };
+        let left = end.saturating_duration_since(turn);
+        if left > STAY {
+            break;
+        }
+        let seconds = u32::try_from(left.as_millis().div_ceil(1000)).unwrap_or(1);
+        let wait = Some((request.clone(), seconds.max(1)));
+        let Some(Heard {
+            report: mut seen,
+            news,
+        }) = call(wait).await?
+        else {
+            break;
+        };
+        let over = seen.over.contains(&request);
+        if !news && !over {
+            // Nothing came, or nobody answered. The next call finds the answer counted.
+            let now = Instant::now();
+            let until = if seen.reached {
+                end.min(turn + PAUSE)
+            } else {
+                end
+            };
+            tokio::time::sleep(until.saturating_duration_since(now)).await;
+        }
+        if (news || (!over && Instant::now() >= end))
+            && let Some(told) = call(None).await?
+        {
+            seen.merge(told.report);
+        }
+        held.retain(|(id, end)| !seen.over.contains(id) && *end > Instant::now());
+        for (id, end) in ends(&seen.held) {
+            held.retain(|(other, _)| *other != id);
+            held.push((id, end));
+        }
+        report.merge(seen);
+    }
+    report
+        .held
+        .retain(|h| held.iter().any(|(id, _)| *id == h.request));
+    Ok(())
+}
+
+/// One sync without staying: a call, and a second one when the hub should hear what became of what
+/// it handed over.
+///
+/// # Errors
+///
+/// As [`sync`].
+pub async fn exchange(
+    app: &App,
+    carrier: &dyn Carrier,
+    wait: Option<(&str, u32)>,
+) -> CyResult<SyncReport> {
     let budget = TOTAL;
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let mut report = SyncReport::default();
     if wait.is_none() {
         match publish_pending(app, carrier, budget).await? {
@@ -754,16 +1039,16 @@ pub async fn sync_with(
     let Some(first) = once(app, carrier, wait, left).await? else {
         return Ok(report);
     };
-    report.merge(first);
+    report.merge(first.report);
     // Tell the hub at once what became of what it handed over: a device may be waiting.
-    if report.reached && report.has_news() {
+    if first.news {
         let left = if wait.is_some() {
             budget
         } else {
             budget.saturating_sub(started.elapsed())
         };
         if let Some(second) = once(app, carrier, None, left).await? {
-            report.merge(second);
+            report.merge(second.report);
         }
     }
     Ok(report)
@@ -775,27 +1060,27 @@ async fn once(
     carrier: &dyn Carrier,
     wait: Option<(&str, u32)>,
     left: Duration,
-) -> CyResult<Option<SyncReport>> {
+) -> CyResult<Option<Heard>> {
     let Some(out) = sync_out(app, &Scope::All, wait)? else {
         return Ok(None);
     };
-    let failed = |away: bool, why: String| -> CyResult<Option<SyncReport>> {
+    let failed = |away: bool, why: String| -> CyResult<SyncReport> {
         hub_failed(app)?;
-        Ok(Some(SyncReport {
+        Ok(SyncReport {
             away,
             hub_error: Some(why),
             ..SyncReport::default()
-        }))
+        })
     };
     let within = if wait.is_some() {
         Duration::from_secs(u64::from(out.wait_s)) + WAIT_EXTRA
     } else {
         left
     };
-    match carrier.call(sync_call(&out.signed, within)?).await {
+    let brought = match carrier.call(sync_call(&out.signed, within)?).await {
         Ok(answer) => match sync_in(app, &out.signed, &answer).await {
             Err(e) if e.code == "approval.hub_answer" => failed(false, e.message),
-            other => other.map(Some),
+            other => other,
         },
         Err(e) => {
             if matches!(&e, HubError::Refused { code, .. } if code == "unauthenticated") {
@@ -803,7 +1088,8 @@ async fn once(
             }
             failed(matches!(e, HubError::Away(_)), e.to_string())
         }
-    }
+    }?;
+    Ok(Some(Heard::new(out.settled, brought)))
 }
 
 /// The HTTP call that hands `signed` to the hub.
