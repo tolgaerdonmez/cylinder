@@ -412,7 +412,10 @@ final class Session: SessionProviding {
             }
         case .grant: grantsStore.refreshSoon()
         case .command:
-            if let id = change.id { Task { await grantsStore.commandChanged(id) } }
+            if let id = change.id {
+                Task { await grantsStore.commandChanged(id) }
+                for decision in openDecisions { Task { await decision.commandChanged(id) } }
+            }
         case .activity: activityStore.refreshSoon()
         case .roster: rosterStore.refreshSoon()
         case .box: rosterStore.refreshReportsSoon()
@@ -448,7 +451,8 @@ final class Session: SessionProviding {
                 decided: { [weak self] in
                     self?.pendingStore.refreshSoon()
                     self?.grantsStore.refreshSoon()
-                }))
+                },
+                takesBack: { [weak self] in self?.notificationModel.takesBack(requestID) }))
         decisions.setObject(decision, forKey: requestID as NSString)
         // The list has the signed bytes already.
         if let row = pendingStore.rows.first(where: { $0.id == requestID }) { decision.take(row) }

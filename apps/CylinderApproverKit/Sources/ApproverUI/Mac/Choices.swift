@@ -3,8 +3,6 @@ import Foundation
 
 /// Small things that are a matter of the owner's taste, in one place.
 enum Choices {
-    /// How long a no can be taken back.
-    static let undo: Duration = .seconds(6)
     /// With less than this a request says how long it still waits. `.infinity`: always.
     static let saysTimeBelow = TimeInterval.infinity
     /// Under the pointer a closed line has a "Deny". A yes is only on an open request.

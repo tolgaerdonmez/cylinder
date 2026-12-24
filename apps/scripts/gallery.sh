@@ -2,13 +2,14 @@
 # Shows the screens of ApproverUI with made-up content (apps/Gallery), or saves pictures of them.
 #
 #   apps/scripts/gallery.sh mac <out.png> [-dark YES] [-scale 1.4] [-room 420] [-do "<steps>"] <what>
-#   apps/scripts/gallery.sh phone <out.png> [-dark YES] [-text <size>] [-end YES] <what>
+#   apps/scripts/gallery.sh phone <out.png> [-dark YES] [-text <size>] [-end YES] [-done approve|deny [-then undo|end|note]] <what>
 #   apps/scripts/gallery.sh film <folder> [-dark YES] [-still YES]
 #   apps/scripts/gallery.sh build mac|phone
 #
 # <what> is `-screen <name>` (an unknown name lists them), or `-scene <scene of the fake hub>
 # [-index <n>]` for a real session on it. The phone is the booted simulator, or the one named in
-# APPROVER_SIMULATOR; it has to be booted. <size> is a name of `simctl ui content_size`.
+# APPROVER_SIMULATOR; it has to be booted. <size> is a name of `simctl ui content_size`. `-box away|faster|refused|slow`
+# plays a box that has not checked in, was faster than "Undo", does not take it, or lets one wait.
 #
 # `film` photographs the Mac's panel outside of every screen, about a hundred times a second while it goes from page to
 # page: a folder for each change, with `frames.tsv` (time, upper and lower edge). The upper edge has to be the same in

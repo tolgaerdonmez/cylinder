@@ -132,6 +132,8 @@ public struct HubErrorCode: OpenCode {
     public static let notFound = HubErrorCode(rawValue: "not_found")
     public static let alreadyDecided = HubErrorCode(rawValue: "already_decided")
     public static let digestMismatch = HubErrorCode(rawValue: "digest_mismatch")
+    /// No such decision waits for its box or is held by it (contract 1.14).
+    public static let notHeld = HubErrorCode(rawValue: "not_held")
     public static let expired = HubErrorCode(rawValue: "expired")
     public static let pairingRejected = HubErrorCode(rawValue: "pairing_rejected")
     public static let rateLimited = HubErrorCode(rawValue: "rate_limited")
@@ -140,8 +142,8 @@ public struct HubErrorCode: OpenCode {
     /// Every code of the table, for tests that must cover it.
     public static let all: [HubErrorCode] = [
         .invalid, .unsupportedVersion, .unauthenticated, .badSignature, .clockSkew, .replayed, .deviceRevoked,
-        .tierNotAllowed, .presenceRequired, .vetoed, .notFound, .alreadyDecided, .digestMismatch, .expired,
-        .pairingRejected, .rateLimited, .pushUnavailable,
+        .tierNotAllowed, .presenceRequired, .vetoed, .notFound, .alreadyDecided, .digestMismatch, .notHeld,
+        .expired, .pairingRejected, .rateLimited, .pushUnavailable,
     ]
 }
 
@@ -151,7 +153,7 @@ public struct HubRefusal: Hashable, Sendable {
     public let code: HubErrorCode
     public let message: String
     public let retryAfterMs: Int64?
-    /// With `already_decided` on a decision: the request and its resolution.
+    /// With `already_decided` on a decision and `not_held` on a command: the request and its resolution.
     public let request: HubRequest?
     /// With `clock_skew`: the hub's clock, which the client reads from `GET /v1/info`.
     public let hubTime: UnixMs?
@@ -195,11 +197,14 @@ public struct HubInfo: Codable, Hashable, Sendable {
         public let scope: Bool
         /// Whether it takes a decision that names capabilities (contract 1.11).
         public let partial: Bool
-        public init(events: Bool, push: Bool, scope: Bool = false, partial: Bool = false) {
+        /// Whether it passes on that an answer is taken back, or held longer (contract 1.14).
+        public let undo: Bool
+        public init(events: Bool, push: Bool, scope: Bool = false, partial: Bool = false, undo: Bool = false) {
             self.events = events
             self.push = push
             self.scope = scope
             self.partial = partial
+            self.undo = undo
         }
 
         public init(from decoder: any Decoder) throws {
@@ -208,6 +213,7 @@ public struct HubInfo: Codable, Hashable, Sendable {
             push = try c.decode(Bool.self, forKey: .push)
             scope = try c.decodeIfPresent(Bool.self, forKey: .scope) ?? false
             partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
+            undo = try c.decodeIfPresent(Bool.self, forKey: .undo) ?? false
         }
     }
 
@@ -348,6 +354,12 @@ public struct DecidedBy: OpenCode {
 }
 
 public struct Resolution: Codable, Hashable, Sendable {
+    public struct Held: Codable, Hashable, Sendable {
+        /// What was left when the hub wrote this answer, by the box's own clock.
+        public let leftMs: Int64
+        public init(leftMs: Int64) { self.leftMs = leftMs }
+    }
+
     /// `nil` when nobody decided (expired, withdrawn).
     public let decision: DecisionVerdict?
     public let decidedBy: DecidedBy
@@ -358,9 +370,11 @@ public struct Resolution: Codable, Hashable, Sendable {
     public let confirmedByBox: Bool?
     /// The stored signed decision, for `device` and `owner-key`.
     public let signed: SignedObject?
+    /// Set while the box holds the decision and it does not count yet (contract 1.14).
+    public let held: Held?
     public init(
         decision: DecisionVerdict?, decidedBy: DecidedBy, device: String? = nil, deviceName: String? = nil,
-        at: UnixMs, note: String? = nil, confirmedByBox: Bool? = nil, signed: SignedObject? = nil
+        at: UnixMs, note: String? = nil, confirmedByBox: Bool? = nil, signed: SignedObject? = nil, held: Held? = nil
     ) {
         self.decision = decision
         self.decidedBy = decidedBy
@@ -370,6 +384,7 @@ public struct Resolution: Codable, Hashable, Sendable {
         self.note = note
         self.confirmedByBox = confirmedByBox
         self.signed = signed
+        self.held = held
     }
 }
 
@@ -773,6 +788,7 @@ public struct GrantPage: Codable, Hashable, Sendable {
     }
 }
 
+/// What became of a command. For one about a decision `expired` says that the decision was final before.
 public struct CommandState: OpenCode {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }

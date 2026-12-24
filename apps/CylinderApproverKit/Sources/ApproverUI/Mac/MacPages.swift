@@ -121,7 +121,7 @@ private struct AccessLines: View {
         let asked = grants.grants.filter { $0.tier != .auto }
         ForEach(inbox.underWay) { card in
             Live { now in
-                if let message = Wording.outcome(card.phase, box: card.request?.box ?? "the box", now: now) {
+                if let message = card.news(now) {
                     VStack(alignment: .leading, spacing: Space.xs) {
                         Text(verbatim: Words.line(card.drawn).what).font(Letters.plain).unhyphenated()
                         Text(verbatim: ([message.title + "."] + message.lines).joined(separator: " ")).font(Letters.small).foregroundStyle(Ink.quiet)

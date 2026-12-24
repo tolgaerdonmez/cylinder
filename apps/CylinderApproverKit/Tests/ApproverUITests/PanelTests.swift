@@ -62,7 +62,7 @@ extension Issue {
         // The third is always included, so only the second is refused.
         #expect(decision.approvals == [ApprovalOptions(refused: [1])], "\(decision.approvals)")
         #expect(inbox.current?.id == fixtures.jobRequest.id && inbox.waiting.count == 7, "the next one opens by itself")
-        #expect(stage.shows("Allowed 1, refused 1") && stage.shows("End it"))
+        #expect(stage.shows("Allowed 1, refused 1") && stage.shows("Undo"))
     }
 
     @Test func theSecondHalfOfADoubleClickOpensNothingMore() async throws {
@@ -98,13 +98,11 @@ extension Issue {
         await stage.click("Deny")
         await stage.click("Say why")
         #expect(inbox.writing != nil && stage.shows("Denied. Why?"))
-        #expect(stage.decision(first).denials.isEmpty, "nobody has heard of it")
+        #expect(stage.decision(first).denials == [nil, nil] && stage.decision(first).holds == [.seconds(120)], "the box keeps it meanwhile")
         await stage.click("Ask for less.")
         #expect(inbox.writing == nil && inbox.current?.id == second.id, "back to where he was")
-        #expect(stage.shows("Denied, with a note"))
-        inbox.outcome?.until = .now
-        await stage.rest(0.3)
-        #expect(stage.decision(first).denials == ["Ask for less."])
+        #expect(stage.shows("Denied, with a note") && stage.shows("Undo"))
+        #expect(stage.decision(first).denials == [nil, nil, "Ask for less."])
         await stage.click("Back to the list")
         #expect(inbox.showsList)
     }
@@ -137,10 +135,205 @@ extension Issue {
         await stage.rest(0.4)
         await stage.click("Undo")
         #expect(inbox.showsList && inbox.waiting.count == 7 && inbox.lines.map(\.id) == eight.map(\.id).filter { $0 != first.id })
-        #expect(stage.decision(first).denials.isEmpty && stage.decision(second).denials.isEmpty, "nobody has heard of either")
-        inbox.outcomes.forEach { $0.until = .now }
-        await stage.until { !stage.decision(first).denials.isEmpty }
-        #expect(stage.decision(first).denials.count == 1 && stage.decision(second).denials.isEmpty)
+        #expect(stage.decision(first).takeBacks == 0 && stage.decision(second).takeBacks == 1)
+        #expect(stage.decision(first).denials.count == 1 && stage.decision(second).phase == .open)
+    }
+
+    // MARK: Taking back
+
+    private func approveFirst(_ stage: PanelStage) async {
+        stage.inbox.show(fixtures.wordRequest.id)
+        await stage.rest()
+        await scrollToEnd(stage)
+        await stage.click("Approve")
+        await stage.until { stage.inbox.outcome != nil }
+    }
+
+    @Test func undoAfterAYesThenEndIt() async throws {
+        let stage = await stage([fixtures.wordRequest, fixtures.advisoryRequest])
+        defer { stage.close() }
+        let inbox = stage.inbox, decision = stage.decision(fixtures.wordRequest)
+        await approveFirst(stage)
+        #expect(stage.shows("Allowed") && stage.shows("Undo") && !stage.shows("End it") && !stage.shows("Say why"))
+        await stage.click("Undo")
+        #expect(inbox.current?.id == fixtures.wordRequest.id && inbox.waiting.count == 2, "it is open again, as before")
+        #expect(decision.takeBacks == 1 && decision.approvals.count == 1)
+        await scrollToEnd(stage)
+        await stage.click("Approve")
+        await stage.until { inbox.outcome != nil }
+        let undo = try #require(stage.place("Undo"))
+        decision.count()
+        await stage.until { stage.shows("End it") }
+        #expect(!stage.shows("Undo") && stage.shows("Allowed"))
+        #expect(stage.place("End it").map { abs($0.midY - undo.midY) < 2 } == true)
+    }
+
+    @Test func takenBackOnlyWhenApplied() async throws {
+        let stage = await stage(eight)
+        defer { stage.close() }
+        let inbox = stage.inbox, first = fixtures.wordRequest, decision = stage.decision(first)
+        await stage.click("Read pull requests in acme/site")
+        await stage.click("Deny")
+        let undo = try #require(stage.place("Undo")), no = try #require(stage.place("Deny")), next = inbox.current?.id
+        decision.isSlow = true
+        // The second half of a double click hits nothing.
+        await stage.click("Undo", times: 2)
+        #expect(stage.shows("Taking back…") && !stage.shows("Undo") && inbox.current?.id == next && inbox.waiting.count == 7)
+        #expect(stage.place("Deny") == no && undo.minX > 0)
+        decision.isSlow = false
+        await stage.until { inbox.current?.id == first.id }
+        #expect(inbox.waiting.count == 8 && inbox.outcomes.isEmpty && decision.takeBacks == 1)
+        #expect(stage.place("Deny") == no, "the two answers have not moved")
+    }
+
+    /// The box answers when he is at another request: that one stays under his pointer.
+    @Test func whatComesBackLateIsInTheList() async throws {
+        let stage = await stage(eight)
+        defer { stage.close() }
+        let inbox = stage.inbox, first = fixtures.wordRequest, decision = stage.decision(first)
+        decision.isSlow = true
+        await stage.click("Read pull requests in acme/site")
+        await stage.click("Deny")
+        await stage.click("Undo")
+        await stage.key(.down)
+        let now = try #require(inbox.current?.id)
+        decision.isSlow = false
+        await stage.until { inbox.waiting.count == 8 }
+        #expect(inbox.current?.id == now && stage.shows("It waits again"))
+        await stage.click("Show")
+        #expect(inbox.current?.id == first.id && inbox.outcomes.isEmpty)
+    }
+
+    /// His pointer rests on the words below the list. A line more would move them.
+    @Test func whatComesBackMovesNothingUnderThePointer() async throws {
+        let stage = await stage([fixtures.wordRequest, fixtures.advisoryRequest])
+        defer { stage.close() }
+        let inbox = stage.inbox, decision = stage.decision(fixtures.wordRequest)
+        decision.isSlow = true
+        inbox.show(fixtures.wordRequest.id)
+        await stage.rest()
+        await stage.click("Deny")
+        await stage.click("Undo")
+        inbox.show(nil)
+        inbox.pointer = { .foot }
+        await stage.rest()
+        decision.isSlow = false
+        await stage.until { decision.phase == .open }
+        #expect(decision.phase == .open && inbox.lines.count == 1)
+        #expect(stage.shows("Taking back…"), "and nothing else is said meanwhile")
+        inbox.pointer = { .elsewhere }
+        inbox.update()
+        #expect(inbox.lines.count == 2 && inbox.outcomes.isEmpty && inbox.underWay.isEmpty)
+    }
+
+    @Test func tooLateForAYesOffersEndIt() async throws {
+        let stage = await stage([fixtures.wordRequest, fixtures.advisoryRequest])
+        defer { stage.close() }
+        stage.decision(fixtures.wordRequest).box = .isFaster
+        await approveFirst(stage)
+        await stage.click("Undo")
+        await stage.until { stage.shows("End it") }
+        #expect(stage.shows("Too late. Already allowed.") && stage.inbox.current?.id == fixtures.advisoryRequest.id)
+    }
+
+    @Test func tooLateForANo() async throws {
+        let stage = await stage([fixtures.wordRequest, fixtures.advisoryRequest])
+        defer { stage.close() }
+        stage.decision(fixtures.wordRequest).box = .isFaster
+        await stage.click("Read pull requests in acme/site")
+        await stage.click("Deny")
+        await stage.click("Undo")
+        #expect(stage.shows("Too late. Already denied.") && !stage.shows("Undo") && !stage.shows("Say why") && !stage.shows("Show"))
+    }
+
+    @Test func takingBackWaitsForTheBox() async throws {
+        let stage = await stage([fixtures.wordRequest, fixtures.advisoryRequest])
+        defer { stage.close() }
+        let box = fixtures.wordRequest.box
+        stage.decision(fixtures.wordRequest).box = .isAway
+        await stage.click("Read pull requests in acme/site")
+        await stage.click("Deny")
+        #expect(stage.shows("Sent to \(box)") && stage.shows("Undo"))
+        await stage.click("Undo")
+        #expect(stage.shows("Taking back… waiting for \(box)") && !stage.shows("Undo"))
+        #expect(stage.inbox.underWay.map(\.id) == [fixtures.wordRequest.id])
+        stage.inbox.go(to: .access)
+        await stage.rest()
+        #expect(stage.shows("Taking back, waiting for \(box)"))
+    }
+
+    @Test func undoThatCouldNotBeSent() async throws {
+        let stage = await stage([fixtures.wordRequest, fixtures.advisoryRequest])
+        defer { stage.close() }
+        stage.decision(fixtures.wordRequest).box = .isRefused
+        await stage.click("Read pull requests in acme/site")
+        await stage.click("Deny")
+        await stage.click("Undo")
+        await stage.until { stage.shows("Show") }
+        #expect(stage.shows("Could not take it back"))
+        await stage.click("Show")
+        #expect(stage.inbox.current?.id == fixtures.wordRequest.id && stage.shows("Denied, not final yet"))
+    }
+
+    // MARK: Who needs longer, and who goes away
+
+    @Test func voiceOverHoldsADenialThirtySeconds() async throws {
+        let inbox = listening([fixtures.wordRequest]), decision = decision(inbox)
+        inbox.show(fixtures.wordRequest.id)
+        inbox.deny()
+        #expect(decision.denials.count == 1 && decision.holds == [.seconds(30)])
+        let outcome = try #require(inbox.outcome)
+        inbox.update()
+        #expect(abs(outcome.until.timeIntervalSince(outcome.from) - 30) < 1 && outcome.stage == .undo)
+        // The box kept only its own six seconds: then the ring is no longer than that.
+        let other = listening([fixtures.wordRequest])
+        self.decision(other).box = .isRefused
+        other.show(fixtures.wordRequest.id)
+        other.deny()
+        other.update()
+        let short = try #require(other.outcome)
+        #expect(abs(short.until.timeIntervalSince(short.from) - 6) < 1)
+    }
+
+    @Test func voiceOverLeavesAYesAlone() async throws {
+        let inbox = listening([fixtures.wordRequest]), decision = decision(inbox)
+        inbox.show(fixtures.wordRequest.id)
+        inbox.reached(end: true, of: inbox.sight(of: try #require(inbox.current)))
+        inbox.approve()
+        for _ in 0..<400 where inbox.outcome == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let outcome = try #require(inbox.outcome)
+        #expect(decision.approvals.count == 1 && decision.holds.isEmpty)
+        #expect(outcome.stage == .undo && abs(outcome.until.timeIntervalSince(outcome.from) - 6) < 1)
+    }
+
+    private func listening(_ requests: [RequestModel]) -> Inbox {
+        let inbox = Inbox(session: FixtureSession(fixtures, pending: requests), pace: .init(done: .milliseconds(5), look: .milliseconds(10)))
+        inbox.hasVoiceOver = { true }
+        inbox.settles = 0
+        inbox.opens()
+        return inbox
+    }
+
+    private func decision(_ inbox: Inbox) -> FixtureDecision {
+        inbox.session.decision(for: fixtures.wordRequest.id) as! FixtureDecision
+    }
+
+    /// The panel closes over his note: nothing goes out, half of a sentence least of all, and the no stands.
+    @Test func closingThePanelSendsNothing() async throws {
+        let stage = await stage([fixtures.wordRequest, fixtures.advisoryRequest])
+        defer { stage.close() }
+        let inbox = stage.inbox, decision = stage.decision(fixtures.wordRequest)
+        await stage.click("Read pull requests in acme/site")
+        await stage.click("Deny")
+        await stage.click("Say why")
+        inbox.writing?.card.note = "half a sen"
+        #expect(inbox.closes() == nil && inbox.writing == nil)
+        await stage.rest()
+        #expect(decision.denials == [nil] && decision.takeBacks == 0)
+        // He opens it again a moment later.
+        inbox.opens()
+        await stage.rest()
+        #expect(stage.shows("Denied") && stage.shows("Undo") && inbox.outcome?.card.note.isEmpty == true)
     }
 
     /// The pointer rests on one place, and he says no to all.

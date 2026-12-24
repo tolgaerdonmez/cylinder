@@ -31,7 +31,10 @@ struct CommandBody: Encodable {
     var id = FakeID.make("cm_")
     var command = "grant.end"
     var box: String
-    var grant: String
+    var grant: String?
+    var request: String?
+    var decision: String?
+    var holdMs: Int64?
     var device: String
     var issuedAt: UnixMs
     var expiresAt: UnixMs
@@ -57,11 +60,11 @@ struct Phone {
 
     static let start: UnixMs = 1_797_175_400_000
 
-    /// A hub in `scene` with one paired phone.
+    /// A hub in `scene` with one paired phone. Its boxes apply a decision at once, unless told to hold it.
     static func paired(
-        _ scene: FakeScene, tiers: [Tier] = [.word, .strong]
+        _ scene: FakeScene, tiers: [Tier] = [.word, .strong], holdMs: Int64 = 0
     ) async throws -> (any FakeHubControlling, Phone) {
-        let hub = FakeHubs.make(scene: scene, now: start)
+        let hub = FakeHubs.make(scene: scene, now: start, holdMs: holdMs)
         let phone = Phone(transport: hub.transport, now: start)
         try await phone.pair(with: hub, tiers: tiers)
         return (hub, phone)

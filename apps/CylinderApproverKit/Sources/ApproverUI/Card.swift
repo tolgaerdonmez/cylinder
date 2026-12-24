@@ -1,6 +1,7 @@
 // One request that waits, in both apps: what is drawn of it, what was set on it, and on the iPhone how it moves.
 import ApprovalProtocol
 import ApproverCore
+import HubClient
 import Observation
 import SwiftUI
 
@@ -45,7 +46,7 @@ struct Drawn: Equatable {
     private static func signed(_ phase: DecisionPhase?, _ request: RequestModel) -> Set<Int>? {
         let receipt: DecisionReceipt
         switch phase {
-        case .decidedHere(let own)?, .waitingForBox(let own, _)?: receipt = own
+        case .decidedHere(let own)?, .waitingForBox(let own, _)?, .held(let own)?: receipt = own
         default: return nil
         }
         guard receipt.decision == .approve, let all = request.verifiedContent?.capabilities else { return nil }
@@ -84,6 +85,7 @@ final class Card: Identifiable {
         case open
         /// Signed here, and it did not arrive.
         case notDelivered(DecisionVerdict)
+        /// On its way to its box, or held there: it does not count yet.
         case waitingForBox
         case over
     }
@@ -96,6 +98,15 @@ final class Card: Identifiable {
     var isListed: Bool
     /// He answered it here, and has to hear when that comes to nothing.
     var isAnswered = false
+    /// He took his answer back, and the box has not said yet what came of that.
+    var isTakingBack = false
+    @ObservationIgnored var askedBackAt = Date.distantPast
+    /// As it was before his answer: the box's last refusal, to tell a new one from it, and his note.
+    @ObservationIgnored var before: (refusal: BoxRefusal?, note: String) = (nil, "")
+    /// He was told that his note came too late.
+    @ObservationIgnored var knowsOfItsNote = false
+    /// It waits again, and the hub's list does not have it yet.
+    var isAhead = false
     /// It lay on top and could be decided. One that was over when a link opened it was asked for, and stays.
     var wasOpen = false
     /// He touched it after it was over: he reads it, and puts it away himself.
@@ -150,13 +161,15 @@ final class Card: Identifiable {
     var request: RequestModel? { drawn?.request }
     var content: RequestContent? { drawn?.content }
     var phase: DecisionPhase { decision?.phase ?? .open }
+    /// How long its box holds an answer. `nil`: an answer counts at once.
+    var undoTime: Duration? { (decision?.request ?? request)?.undoTime }
 
     var stand: Stand {
         switch phase {
         case .loading: .loading
         case .open, .working: .open
         case .notDelivered(let verdict, _): .notDelivered(verdict)
-        case .waitingForBox: .waitingForBox
+        case .waitingForBox, .held: .waitingForBox
         default: .over
         }
     }
@@ -229,18 +242,38 @@ final class Card: Identifiable {
 @MainActor @Observable
 final class Outcome: Identifiable {
     enum Stage {
-        /// A denial that nobody has heard of yet.
+        /// The answer does not count yet, and can be taken back.
         case undo
-        /// On its way, or arrived.
+        /// He took it back, and the box has not said yet what came of that.
+        case takingBack
+        /// Nothing to take back.
         case sent
     }
+    /// What came of taking it back.
+    enum End {
+        /// The request waits again.
+        case back
+        case tooLate
+        case failed
+    }
+    /// What came of the note that goes with a denial.
+    enum Note { case arrived, tooLate, lost }
+
     let verdict: DecisionVerdict
     let card: Card
-    let from: Date
+    /// The ring runs from here to `until`.
+    var from: Date
     var until: Date
     var stage: Stage
     /// While a note is written, the time stands still.
     var isHeld = false
+    /// The ring is never longer than this, however long the box keeps the answer.
+    var most = Date.distantFuture
+    var end: End?
+    var note: Note?
+    /// Nothing on it can be pressed: a moment ago something else was in its place.
+    var isQuiet = false
+    @ObservationIgnored var quietUntil = Date.distantPast
     /// The access of this approval, once he ended it from here.
     var ended: GrantRef?
     /// The hub does not list that access.
@@ -252,5 +285,12 @@ final class Outcome: Identifiable {
         self.stage = stage
         from = .now
         until = .now + time / .seconds(1)
+    }
+
+    /// `ends` is when the box counts the answer.
+    func runs(until ends: ContinuousClock.Instant) {
+        let date = min(most, .now + (ends - .now) / .seconds(1))
+        // The two clocks are read one after the other.
+        if abs(date.timeIntervalSince(until)) > 0.05 { until = date }
     }
 }

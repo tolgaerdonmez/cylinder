@@ -15,12 +15,14 @@ struct Gallery: App {
         @MainActor init(_ shot: Shot) {
             self.shot = shot
             deck = Deck(session: shot.session)
+            setBoxes(shot.session)
             if let id = shot.requestID { deck.show(id) }
             if let pages = shot.pages { navigation.open(pages) }
         }
 
         /// `-drag <points>` or `-left <points>` pulls the top card and keeps it there, `-done approve` or
-        /// `deny` answers it.
+        /// `deny` answers it. After that `-then undo` takes the answer back, `end` ends the access, `note` sends
+        /// one, each after `-after <seconds>`.
         @MainActor func play() async {
             let options = UserDefaults.standard
             try? await Task.sleep(for: .seconds(1.2))
@@ -28,6 +30,18 @@ struct Gallery: App {
             if options.object(forKey: "left") != nil { deck.drag(-options.double(forKey: "left")) }
             if options.string(forKey: "done") == "approve" { deck.approve(isHeld: true) }
             if options.string(forKey: "done") == "deny" { deck.deny() }
+            guard let then = options.string(forKey: "then") else { return }
+            try? await Task.sleep(for: .seconds(max(1.4, options.double(forKey: "after"))))
+            guard let outcome = deck.outcome else { return }
+            switch then {
+            case "undo": deck.undo(outcome)
+            case "end": deck.end(outcome)
+            case "note":
+                guard deck.startNote(outcome) else { return }
+                outcome.card.note = "Ask for less."
+                deck.endNote(outcome)
+            default: print("no such step: \(then)")
+            }
         }
     }
 

@@ -10,16 +10,18 @@ enum NotificationPolicy {
     /// can make any number of them, with any text.
     static let unverifiedID = "unverified-requests"
 
-    /// What to post and to remove for the lists as they are now. Call it only after the hub answered.
+    /// What to post and to remove for the lists as they are now. Call it only after the hub answered. `known`:
+    /// requests that are no news to him, though they were not in the list a moment ago.
     static func changes(
-        requests: [RequestModel], notices: [DeviceNotice], badge: Int, memory: inout NotificationMemory
+        requests: [RequestModel], notices: [DeviceNotice], badge: Int, known: Set<String> = [],
+        memory: inout NotificationMemory
     ) -> NotificationChanges {
         let mine = requests.filter(\.canDeny)
         var current = mine.filter { $0.failure == nil }.compactMap { about($0, details: memory.showsDetails) }
         if mine.contains(where: { $0.failure != nil }) { current.append(unverified) }
         current += notices.map(about)
         let ids = Set(current.map(\.id))
-        let post = current.filter { !memory.posted.contains($0.id) }
+        let post = current.filter { !memory.posted.contains($0.id) && !known.contains($0.id) }
         let remove = memory.posted.subtracting(ids).sorted()
         memory.posted = ids
         return NotificationChanges(post: post, remove: remove, badge: badge)
@@ -59,6 +61,8 @@ final class NotificationCenterModel: NotificationsProviding {
     @ObservationIgnored private let configuration: SessionConfiguration
     /// Deliveries in the order they were decided.
     @ObservationIgnored private var delivery: Task<Void, Never>?
+    /// Taken back here, and when.
+    @ObservationIgnored private var takenBack: [String: ContinuousClock.Instant] = [:]
 
     init(_ configuration: SessionConfiguration, cache: SnapshotCache) {
         self.configuration = configuration
@@ -77,11 +81,17 @@ final class NotificationCenterModel: NotificationsProviding {
 
     func refreshPermission() async { isAllowed = await configuration.notifier?.isAllowed() }
 
+    /// He takes an answer back here. That its request waits again is no news to him, unless its box says so only
+    /// much later.
+    func takesBack(_ id: String) { takenBack[id] = .now }
+
     func update(requests: [RequestModel], notices: [DeviceNotice], badge: Int) {
         // The extension may have written since.
         var memory = cache.notifications()
         let before = memory
-        let changes = NotificationPolicy.changes(requests: requests, notices: notices, badge: badge, memory: &memory)
+        takenBack = takenBack.filter { .now - $0.value < .seconds(15) }
+        let changes = NotificationPolicy.changes(
+            requests: requests, notices: notices, badge: badge, known: Set(takenBack.keys), memory: &memory)
         if memory != before { cache.save(memory) }
         self.memory = memory
         deliver(changes)
@@ -89,6 +99,7 @@ final class NotificationCenterModel: NotificationsProviding {
 
     /// Unpaired: nothing waits here any more.
     func clear() {
+        takenBack.removeAll()
         let posted = cache.notifications().posted
         cache.wipe()
         memory = cache.notifications()

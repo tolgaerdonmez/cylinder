@@ -43,7 +43,7 @@ struct Desk: View {
     }
 }
 
-/// What a hand does, one after the other: `-do "open 0, tick 0, approve, wait 1, deny, say, undo, page machines"`.
+/// What a hand does, one after the other: `-do "open 0, tick 0, approve, wait 1, deny, say, note, undo, page machines"`.
 @MainActor func play(_ steps: String, _ inbox: Inbox) async {
     func rest(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
     let places: [String: Inbox.Place] = [
@@ -72,6 +72,8 @@ struct Desk: View {
         case "line-deny": if let number, inbox.lines.indices.contains(number) { inbox.deny(inbox.lines[number]) }
         case "end": if let outcome = inbox.outcome { inbox.end(outcome) }
         case "say": if let outcome = inbox.outcome { inbox.write(outcome) }
+        case "note": inbox.send(note: "Ask for less.")
+        case "undo": if let outcome = inbox.outcome { inbox.undo(outcome) }
         case "back": inbox.back()
         case "page": if let place = places[words[1]] { inbox.go(to: place) }
         case "grant": if let grant = inbox.session.grants.grants.first(where: { $0.tier != .auto }) { inbox.go(to: .grant(grant.id)) }
@@ -122,6 +124,7 @@ struct Gallery {
             }
             let inbox = Inbox(session: shot.session, admin: admin)
             if options.object(forKey: "room") != nil { inbox.room = options.double(forKey: "room") }
+            setBoxes(shot.session)
             inbox.opens()
             if let id = shot.requestID { inbox.open(id) }
             let view = Group {

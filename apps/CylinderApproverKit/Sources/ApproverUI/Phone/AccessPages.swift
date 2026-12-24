@@ -141,7 +141,7 @@ private struct UnderWayCard: View {
     let card: Card
     var body: some View {
         Live { now in
-            if let message = Wording.outcome(card.phase, box: card.request?.box ?? "the box", now: now) {
+            if let message = card.news(now) {
                 VStack(alignment: .leading, spacing: Space.xs) {
                     Text(verbatim: message.title).font(Letters.title)
                     Text(verbatim: card.content?.requester.claimedJob.quoted ?? "").font(Letters.plain)

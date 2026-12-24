@@ -150,29 +150,67 @@ final class TouchTests: XCTestCase {
         swipeLeft()
         waits(1)
         picture("5-denied")
+        try XCTAssertEqual(Hub().denials(), 1, "it went out at once")
         app.buttons["Undo"].tap()
         waits(2)
-        // Longer than the undo would have lasted: it is still there.
+        // Longer than its box would have held it: it is still there.
         Thread.sleep(forTimeInterval: 7)
         waits(2)
         app.buttons["Deny"].tap()
         waits(1)
-        Thread.sleep(forTimeInterval: 8)
+        // The bar goes by itself, and with it everything that could be pressed there.
+        XCTAssert(app.buttons["Undo"].waitForNonExistence(timeout: 10))
         waits(1)
-        try XCTAssertEqual(Hub().denials(), 1)
+        try XCTAssertEqual(Hub().denials(), 2)
     }
 
-    /// Left while it could be undone: the hub hears of it at once.
-    func testLeavingSendsTheDenial() throws {
+    /// Taking a yes back asks for no Face ID, and "End it" comes only after the ring.
+    func testAYesAndItsUndo() throws {
+        try start("quiet", ["docs-typo", "read-pulls"])
+        waits(2)
+        read()
+        swipeRight()
+        face("Look")
+        waits(1)
+        has("Allowed")
+        XCTAssertFalse(app.buttons["End it"].exists)
+        picture("5-allowed")
+        app.buttons["Undo"].tap()
+        waits(2)
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        isOnTop("Change code in acme/docs")
+        read()
+        app.buttons["Hold to approve"].press(forDuration: 1.1)
+        waits(1)
+        XCTAssert(app.buttons["Undo"].waitForExistence(timeout: 5))
+        XCTAssert(app.buttons["End it"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["Undo"].exists)
+    }
+
+    func testUndoThatIsTooLate() throws {
+        try start("undo-too-late")
+        waits(2)
+        swipeLeft()
+        waits(1)
+        app.buttons["Undo"].tap()
+        has("Too late. Already denied.")
+        picture("5-too-late")
+        waits(1)
+        XCTAssertFalse(app.buttons["Undo"].exists)
+    }
+
+    /// Leaving sends nothing and changes nothing: the denial was out before.
+    func testLeavingChangesNothing() throws {
         try start("two-pending")
         waits(2)
         swipeLeft()
         waits(1)
         XCUIDevice.shared.press(.home)
-        Thread.sleep(forTimeInterval: 2)
+        Thread.sleep(forTimeInterval: 7)
         try XCTAssertEqual(Hub().denials(), 1)
         app.activate()
         waits(1)
+        try XCTAssertEqual(Hub().denials(), 1)
     }
 
     // MARK: Face ID

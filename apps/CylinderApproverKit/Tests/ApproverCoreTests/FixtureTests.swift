@@ -48,6 +48,11 @@ extension CoreTests {
             #expect(decision.phase == .open && decision.readiness == .unconfirmed([1]))
             decision.confirm(1, true, of: request)
             await decision.approve(request, ApprovalOptions())
+            guard case .held = decision.phase else {
+                Issue.record("not held")
+                return
+            }
+            decision.count()
             guard case .decidedHere(let receipt) = decision.phase else {
                 Issue.record("not approved")
                 return
@@ -68,7 +73,7 @@ extension CoreTests {
                 }
                 await decision.deny(fixtures.wordRequest, note: "use the reader profile")
             }
-            #expect(decision.phase == .decidedHere(fixtures.deniedReceipt))
+            #expect(decision.phase == .held(fixtures.deniedReceipt))
             #expect(session.decision(for: fixtures.wordRequest.id) === decision)
         }
 

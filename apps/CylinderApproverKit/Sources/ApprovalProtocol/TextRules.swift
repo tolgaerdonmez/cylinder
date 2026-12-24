@@ -25,6 +25,12 @@ extension String {
         utf8.count == length && utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }
 
+    /// `sha256:` and 64 hex digits.
+    var isDigest: Bool {
+        let mark = "sha256:".utf8
+        return utf8.starts(with: mark) && String(decoding: utf8.dropFirst(mark.count), as: UTF8.self).isHex(64)
+    }
+
     /// `prefix` and 1 to 64 lowercase letters or digits. Ids travel in paths and in signed lines.
     func isID(_ prefix: String) -> Bool {
         let bytes = Array(utf8)

@@ -144,7 +144,12 @@ Every screen of both apps. An app makes the session, and the Mac app one `Inbox(
 
 ### What both apps share
 
-`Answering` holds what becomes of an answer: the waiting requests, the undo of a no, an answer that comes back, what the box says later. `Deck` adds the order of cards and swiping, `Inbox` the list, the pages and the pointer. `Card` and most of its parts are the same views on both.
+`Answering` holds what becomes of an answer: the waiting requests, taking an answer back, an answer that comes back, what the box says later. `Deck` adds the order of cards and swiping, `Inbox` the list, the pages and the pointer. `Card` and most of its parts are the same views on both.
+
+- **An answer goes out when it is given.** Its box holds it for the request's `hold_ms` before it counts, so the time to take it back runs there and not in the app. Leaving or quitting the app sends nothing: `appLeaves()` only gives the task that ends when what is on its way has arrived.
+- **"Taken back" is what the box says**, never a guess: after "Undo" the bar says "Taking back…", and the request comes back when it is `open` again. The core sends one thing about an answer after the other, so an undo never overtakes its answer.
+- **`undoTime` is `nil`** for a box that does not hold answers and behind a hub without `features.undo`: then there is no Undo and no "Say why". `undoEnds` is when the answer counts, and the ring is never longer.
+- **Nothing pressed hits something else** (`Outcome.isQuiet`, `Pace.quiet`, `Pace.rest`): where another button stood a moment ago nothing can be pressed at first, and the bar stays for a moment after its ring. A request comes back to where he is only right after "Undo"; later it is behind the one he reads, or in the Mac's list.
 
 ### The deck
 
@@ -153,7 +158,7 @@ Every screen of both apps. An app makes the session, and the Mac app one `Inbox(
 - **A card draws a snapshot, `Card.drawn`, and an answer names exactly that**: the request, and what it shows as refused. The core signs nothing when it holds something else.
 - **The top card stays** until it is answered, put off or put away. New requests go behind it. Only one that somebody else answered, or that ended, goes by itself after `Pace.over`; it stays when he touches it (`reads`), with VoiceOver, and when a link opened it. For `Pace.safe` after that no touch counts, because it was meant for the card that went. When its request ends or changes under the thumb, the card goes back and the finger does nothing until it is lifted.
 - **`approve(isHeld:)`**: while a Face ID is remembered (`willAsk` is `false`) nothing is approved without `isHeld: true`, whatever button was on screen. Only the button that has to be held, a card held at the far end, and an action picked with VoiceOver pass it.
-- **A denial is signed when the undo is over.** The app calls `deck.appLeaves()` before `session.setForeground(false)`: open denials go out then, and the task it returns ends when they are sent.
+- **When the app goes to the background** it calls `deck.appLeaves()` before `session.setForeground(false)` and stays awake until the task it returns has ended.
 - **An answer that came to nothing** brings its card back, behind the top one, and the bar says so.
 - **SwiftUI**: what belongs together changes in one `withAnimation`. A change without animation right before an animated one can keep that one from ever starting.
 

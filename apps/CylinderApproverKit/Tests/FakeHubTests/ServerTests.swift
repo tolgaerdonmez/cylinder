@@ -83,7 +83,8 @@ import Testing
         #expect(
             try FakeHubCommand.parse(["--scene", "busy-day", "--port", "0", "--hub", "https://a", "--tiers", "word", "--yes"])
                 == .init(scene: .busyDay, port: 0, hub: "https://a", tiers: [.word], confirms: true))
-        for bad in [["--scene"], ["--scene", "x"], ["--port", "70000"], ["--tiers", "auto"], ["--tiers", ""], ["x"]] {
+        #expect(try FakeHubCommand.parse(["--hold-ms", "0"])?.holdMs == 0)
+        for bad in [["--hold-ms", "500"], ["--hold-ms", "x"], ["--scene"], ["--scene", "x"], ["--port", "70000"], ["--tiers", "auto"], ["--tiers", ""], ["x"]] {
             #expect(throws: FakeHubCommand.BadArgument.self) { try FakeHubCommand.parse(bad) }
         }
     }

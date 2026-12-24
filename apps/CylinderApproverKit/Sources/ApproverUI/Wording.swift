@@ -355,7 +355,8 @@ enum Wording {
                     lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now))."] + refused)
                 : Message(
                     look: .neutral, symbol: "xmark.circle.fill", title: "Denied",
-                    lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now)). \(nothing)"])
+                    lines: ["\(box) confirmed it \(atMoment(receipt.at, now: now)). \(nothing)"]
+                        + (receipt.noteIsLost ? ["Your note came too late. The agent did not get it."] : []))
         case .waitingForBox(let receipt, let seen):
             return Message(
                 look: .neutral, symbol: "hourglass", title: "Sent, waiting for \(box)",
@@ -363,6 +364,11 @@ enum Wording {
                     "Your \(receipt.decision == .approve ? "approval" : "denial") counts when \(box) picks it up.",
                     seen.map { "It last checked in \(ago($0, now: now))." } ?? "It has not checked in yet.",
                 ])
+        case .held(let receipt):
+            return Message(
+                look: .neutral, symbol: "hourglass",
+                title: "\(receipt.decision == .approve ? "Approved" : "Denied"), not final yet",
+                lines: ["It counts in a few seconds, unless it is taken back."])
         case .decidedElsewhere(let resolution, let dropped):
             let verb = resolution.decision == .deny ? "Denied" : "Approved"
             let sent = dropped ? "Your answer came later and did not count." : "Nothing was sent from this device."
@@ -398,6 +404,19 @@ enum Wording {
                 lines: ["Your hub does not know it any more."])
         case .unavailable(let problem): return Self.problem(problem, now: now)
         }
+    }
+
+    /// He took his answer back, and the box has not said whether that was in time.
+    static func takingBack(_ phase: DecisionPhase, box: String, now: Date) -> Message? {
+        var seen: Date?
+        switch phase {
+        case .waitingForBox(_, let last): seen = last
+        case .working, .loading, .notDelivered, .held: break
+        default: return outcome(phase, box: box, now: now)
+        }
+        return Message(
+            look: .neutral, symbol: "arrow.uturn.backward", title: "Taking back, waiting for \(box)",
+            lines: ["\(box) says whether it was in time."] + (seen.map { ["It last checked in \(ago($0, now: now))."] } ?? []))
     }
 
     static func notice(_ notice: DecisionNotice) -> Message {

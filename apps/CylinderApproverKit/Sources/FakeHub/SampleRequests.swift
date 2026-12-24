@@ -38,10 +38,11 @@ public enum SampleRequest: String, Sendable, CaseIterable {
     case reversedText = "reversed-text"
     case reversedCapability = "reversed-capability"
 
-    /// The request as its box would sign it.
+    /// The request as its box would sign it. `holdMs`: how long that box holds a decision, `nil` for one that
+    /// applies it at once.
     public func request(
         id: String = FakeID.make("ar_"), box: String? = nil, now: UnixMs, expiresIn: Duration = .seconds(3600),
-        age: Duration = .zero
+        age: Duration = .zero, holdMs: Int64? = nil
     ) -> ApprovalRequest {
         let spec = spec
         let capabilities = spec.capabilities.map(\.contract)
@@ -64,7 +65,8 @@ public enum SampleRequest: String, Sendable, CaseIterable {
                     ?? .normal,
                 capabilities: capabilities, risk: Self.risk(of: capabilities),
                 explanation: Explanation(what: spec.what, why: spec.why)),
-            createdAt: created, expiresAt: now + expiresIn, nonce: FakeID.hex(bytes: 16), rosterVersion: 1)
+            createdAt: created, expiresAt: now + expiresIn, nonce: FakeID.hex(bytes: 16), rosterVersion: 1,
+            holdMs: holdMs)
     }
 
     /// What cylinder offers: `metadata=read` of a repository comes along with anything else there.
