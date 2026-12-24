@@ -41,7 +41,7 @@ const MAX_TOPIC: usize = 155;
 
 // Registration
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct Target {
     kind: String,
     token: String,
@@ -185,7 +185,6 @@ pub fn forget_gone(tx: &Tx<'_>) -> ApiResult<()> {
 // Sending
 
 /// One push that is due.
-#[derive(Debug)]
 struct Job {
     request: String,
     device: String,

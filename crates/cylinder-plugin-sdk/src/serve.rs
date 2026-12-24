@@ -116,7 +116,10 @@ impl Context {
     /// # Errors
     ///
     /// The host's error (for example [`code::UNDECLARED`]).
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "plugin authors build the parameters inline with json!"
+    )]
     pub fn call(&self, service: &str, method_name: &str, params: Value) -> HandlerResult {
         self.conn.request(
             method::HOST_CALL,

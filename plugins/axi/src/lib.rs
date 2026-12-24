@@ -5,6 +5,8 @@
 //! Exit codes: 0 for results (a pending approval included), 1 for errors, 2 for usage errors.
 //! Nothing prompts except `setup hooks`, and that only in the foreground of a terminal.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 mod cli;
 mod commands;
 mod cy;

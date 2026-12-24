@@ -43,7 +43,7 @@ pub(crate) fn from_slice<T: Serialize + DeserializeOwned>(
     }
 }
 
-#[allow(clippy::needless_pass_by_value)] // for `map_err`
+#[expect(clippy::needless_pass_by_value, reason = "for `map_err`")]
 fn malformed(error: serde_json::Error) -> Refusal {
     Refusal::Malformed(error.to_string())
 }

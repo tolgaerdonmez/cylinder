@@ -1,0 +1,45 @@
+# cargo-deny: what the dependencies may be. `cargo xtask check` runs bans, licenses and sources;
+# advisories run when Cargo.lock changes and once a week.
+
+[graph]
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+
+[licenses]
+# Permissive licenses only: cylinder is MIT OR Apache-2.0.
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "BSL-1.0",
+  "CC0-1.0",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+[advisories]
+# Each entry says why it does not hit cylinder, or what has to happen first.
+ignore = [
+  { id = "RUSTSEC-2026-0387", reason = "timing of secret numbers in crypto-bigint: cylinder's P-256 code in production only verifies signatures, over public numbers. Goes away with p256 0.14." },
+  { id = "RUSTSEC-2026-0459", reason = "SQLite reading a hostile database with its -wal: cylinder opens only its own files. Goes away with rusqlite 0.41, a change of its own." },
+  { id = "RUSTSEC-2026-0620", reason = "the AVX-512 backend of curve25519-dalek 4.1.3 exists only on a nightly compiler; rust-toolchain.toml pins stable. Goes away with ed25519-dalek 3." },
+]
+
+[bans]
+# Two versions of a crate come from upstream crates that move at different times (sha2 0.10 and
+# 0.11, for example). Nothing here can fix that, so it is not reported.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  { crate = "openssl-sys", reason = "TLS and signatures use rustls and aws-lc; one stack to watch" },
+  { crate = "native-tls", reason = "TLS uses rustls" },
+  { crate = "serde_yaml", reason = "unmaintained; sops and kubectl speak JSON" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

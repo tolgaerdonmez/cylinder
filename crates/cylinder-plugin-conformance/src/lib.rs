@@ -8,7 +8,10 @@
 //!
 //! This is test support: its functions assert and panic on purpose.
 
-#![allow(clippy::missing_panics_doc)]
+#![allow(
+    clippy::missing_panics_doc,
+    reason = "test support: its functions assert and panic on purpose"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

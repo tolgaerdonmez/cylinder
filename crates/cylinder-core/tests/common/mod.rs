@@ -1,6 +1,9 @@
 //! A fixture effect kind: a file under the `resources` root, named by the fiber record.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

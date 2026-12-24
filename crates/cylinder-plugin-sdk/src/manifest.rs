@@ -785,7 +785,10 @@ impl Manifest {
     /// # Errors
     ///
     /// `(key path, message)` for the first problem.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one list of checks, in the order the manifest is written"
+    )]
     pub fn validate(&self) -> Result<(), (String, String)> {
         let err = |path: &str, message: String| Err((path.to_owned(), message));
         if !is_plugin_name(&self.name) {

@@ -44,7 +44,26 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo fmt --check
       - name: cargo clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # The project's own rules and the checks of dependencies, history, scripts and workflows
+  # (`cargo xtask check`, see AGENTS.md). Clippy runs in the lint job, on both systems.
+  quality:
+    name: cargo xtask check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The whole history: the baseline is compared with the commit the branch started from, and
+      # gitleaks reads every commit.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v32
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo xtask check --no-clippy
+        run: cargo xtask check --no-clippy
 
   # The package build, which runs the whole workspace test suite in the nix sandbox. On macOS it
   # also signs `cy` with the hardened runtime and checks the signed binary starts.

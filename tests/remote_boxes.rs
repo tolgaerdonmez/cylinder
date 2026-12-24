@@ -262,7 +262,10 @@ fn box_with_app(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // one scenario: two boxes, a grant on each, one removal
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario: two boxes, a grant on each, one removal"
+)]
 fn removing_a_box_reaches_it_and_leaves_the_others() {
     if !enabled() {
         return;

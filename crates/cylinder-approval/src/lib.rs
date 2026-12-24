@@ -13,6 +13,21 @@
 //! Field names and encodings follow `contract.md` of the `OpenSpec` change `remote-approval`.
 //! `vectors/v1` holds the test vectors other implementations build on.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+// These checks decide whether an approval counts, over bytes a stranger sent: nothing here may
+// panic, wrap around or fall into a default arm that nobody chose.
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::wildcard_enum_match_arm
+    )
+)]
+
 mod check;
 mod command;
 mod decision;

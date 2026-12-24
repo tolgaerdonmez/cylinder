@@ -340,7 +340,7 @@ fn a_kind_that_cannot_take_back_has_no_take_back_step() {
 
 /// What a person will read, and what a run will receive, is refused here or nowhere.
 #[test]
-#[allow(clippy::too_many_lines)] // one list of cases
+#[expect(clippy::too_many_lines, reason = "one list of cases")]
 fn a_kind_that_breaks_a_rule_is_refused() {
     let with = |line: &str| kind("", &format!("{JOIN}\n{line}"));
     let words = |words: &str| {

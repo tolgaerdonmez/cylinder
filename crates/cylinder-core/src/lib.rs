@@ -11,6 +11,8 @@
 //!
 //! The crate knows nothing about the application built on it.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 pub mod audit;
 pub mod config;
 pub mod effect;

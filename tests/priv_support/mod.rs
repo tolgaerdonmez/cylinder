@@ -9,7 +9,10 @@
 //! [`FakeSsh`] maps host names to boxes, records its arguments and environment, and runs the
 //! remote command (the box's `cy-priv`) with the box's test root.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

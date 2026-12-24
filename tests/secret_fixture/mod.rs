@@ -2,7 +2,10 @@
 //! directory, throwaway age identities, a sealed owner key, a fake `op` that counts its calls
 //! and a sops wrapper that records every argument list before running the real sops.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};

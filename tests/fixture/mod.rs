@@ -1,6 +1,9 @@
 //! A project fixture: a bare "origin" repository and a worker's clone of it.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

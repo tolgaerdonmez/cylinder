@@ -379,7 +379,9 @@ fn memory_backed(dir: &Path) -> CyResult<()> {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        clippy::unnecessary_cast
+        clippy::unnecessary_cast,
+        clippy::allow_attributes,
+        reason = "which of them fires depends on the platform's type of f_type"
     )]
     let kind = fs.f_type as u32;
     if !cfg!(target_os = "linux") || is_memory_fs(kind) {

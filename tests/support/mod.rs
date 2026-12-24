@@ -1,7 +1,10 @@
 //! Test harness: a temporary box with its own state, config, workspaces and HOME, a fake GitHub
 //! with two allowlisted accounts, and this box's App imported through `cy github import`.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 pub mod fake_github;
 

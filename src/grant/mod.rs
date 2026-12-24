@@ -754,7 +754,6 @@ fn decide_pending(
 }
 
 /// A command error that must undo the transaction it happened in.
-#[allow(clippy::needless_pass_by_value)] // used as `map_err(rolled_back)`
 fn rolled_back(e: CyError) -> cylinder_core::Error {
     cylinder_core::Error::Journal(e.message)
 }
@@ -1145,7 +1144,10 @@ fn next_step(text: &mut String, grant: &Grant, needs: Option<&str>) {
 
 /// The structured result of a grant operation.
 #[must_use]
-#[allow(clippy::too_many_lines)] // two flat lists: the JSON fields and the lines of the text
+#[expect(
+    clippy::too_many_lines,
+    reason = "two flat lists: the JSON fields and the lines of the text"
+)]
 pub fn result(app: &App, grant: &Grant) -> Report {
     // Never report a grant as waiting when its time is up, whichever command asks.
     let swept = overdue_now(app, grant);
@@ -1346,7 +1348,10 @@ fn every_repository_is_asked_for(repos: &[String], capabilities: &[String]) -> C
 /// for, an explanation that is too long), `grant.no_provider` or `grant.unknown_access` for a
 /// capability nobody on this box gives, `grant.delivers_twice`,
 /// `grant.explanation_missing` when it needs an approval, or a failure while issuing.
-#[allow(clippy::too_many_lines)] // one linear flow: validate, decide, record, issue
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear flow: validate, decide, record, issue"
+)]
 pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     let explanation = explain(new.what.as_deref(), new.why.as_deref())?;
     let usage = |code, msg: String| CyError::new(code, msg).exit(crate::output::EXIT_USAGE);

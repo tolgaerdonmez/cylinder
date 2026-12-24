@@ -255,7 +255,10 @@ fn orchestrator_or_job(
     }
 }
 
-#[allow(clippy::too_many_lines)] // one match: each op, its role check and the code it reuses
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match: each op, its role check and the code it reuses"
+)]
 async fn dispatch(app: &App, caller: &Caller, op: Op) -> CyResult<Reply> {
     let name = op.name();
     match op {
@@ -711,7 +714,10 @@ fn audit(app: &App, action: &str, subject: &str, data: &Value) -> CyResult<()> {
     Ok(())
 }
 
-#[allow(clippy::needless_pass_by_value)] // the received material is dropped (zeroed) here
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the received material is dropped (zeroed) here"
+)]
 fn receive(app: &App, box_name: &str, receive: Receive) -> CyResult<Report> {
     let recipient = identity::box_identity(&app.state_dir, true)
         .map_err(|e| CyError::new("priv.identity", e.to_string()))?

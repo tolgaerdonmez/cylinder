@@ -1,6 +1,10 @@
 //! Security.framework declarations not in `core-foundation-sys`, and small helpers.
 
-#![allow(non_upper_case_globals, non_camel_case_types)]
+#![allow(
+    non_upper_case_globals,
+    non_camel_case_types,
+    reason = "the names Apple gives them"
+)]
 
 use std::ffi::c_void;
 

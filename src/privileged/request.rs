@@ -474,7 +474,10 @@ impl Op {
     /// # Errors
     ///
     /// `priv.bad_request` naming the field.
-    #[allow(clippy::too_many_lines)] // one match: each op and the check of its fields
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one match: each op and the check of its fields"
+    )]
     pub fn validate(&self) -> CyResult<()> {
         let lease = |l: Option<&String>| l.map_or(Ok(()), |l| check_lease(l));
         // `what` and `why` are flattened and limited where they are stored, by the same code as
