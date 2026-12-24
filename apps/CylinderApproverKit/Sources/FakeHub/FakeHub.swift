@@ -6,7 +6,9 @@ import Foundation
 import HubClient
 
 enum FakeHubsImplementation {
-    static func make(scene: FakeScene, now: UnixMs) -> any FakeHubControlling { FakeHub(scene: scene, now: now) }
+    static func make(scene: FakeScene, now: UnixMs, holdMs: Int64) -> any FakeHubControlling {
+        FakeHub(scene: scene, now: now, holdMs: holdMs)
+    }
     static func serve(
         _ hub: any FakeHubControlling, port: UInt16, onReady: @Sendable (UInt16) async -> Void
     ) async throws {
@@ -90,6 +92,16 @@ actor FakeHub: FakeHubControlling {
         /// `nil` when the signed body is not a request.
         let body: ApprovalRequest?
         var decision: SignedObject?
+        /// The decision its box holds, which does not count yet.
+        var held: Held?
+        /// The digests of those that were taken back. They never count again.
+        var undone: Set<String> = []
+    }
+
+    struct Held {
+        let signed: SignedObject
+        let takenAt: UnixMs
+        var until: UnixMs
     }
 
     /// A command as its box will see it.
@@ -102,7 +114,8 @@ actor FakeHub: FakeHubControlling {
     /// Something that happens by itself at a time of the fake's clock.
     enum Later {
         case boxDecides(request: String)
-        case boxEnds(command: String)
+        case holdEnds(request: String)
+        case boxObeys(command: String)
         case deviceJoins
         case orchestratorDecides(request: String)
     }
@@ -126,6 +139,8 @@ actor FakeHub: FakeHubControlling {
     private var advanced = Duration.zero
 
     private(set) var scene: FakeScene
+    /// For the requests of the scenes and of the `fake-hub` command. `nil`: boxes that do not hold.
+    let holdMs: Int64?
     let hubID = FakeID.make("hub_", length: 8)
 
     /// The decide key of the owner's other approver, a Mac. It is on every roster and decides what
@@ -162,8 +177,9 @@ actor FakeHub: FakeHubControlling {
     private var failures: [(error: TransportError, afterHandling: Bool)] = []
     private var onNotice: (@Sendable (Notice) -> Void)?
 
-    init(scene: FakeScene, now: UnixMs) {
+    init(scene: FakeScene, now: UnixMs, holdMs: Int64 = 6000) {
         self.scene = scene
+        self.holdMs = holdMs > 0 ? holdMs : nil
         start = now
         let (auth, decide) = (FakeKey.p256().publicKey, studio.publicKey)
         studioID = auth.deviceID!
@@ -187,7 +203,7 @@ actor FakeHub: FakeHubControlling {
             setUp()
         }
         let now = now
-        while let index = later.firstIndex(where: { $0.at <= now }) {
+        while let index = later.indices.min(by: { later[$0].at < later[$1].at }), later[index].at <= now {
             run(later.remove(at: index).what)
         }
         for index in requests.indices
@@ -360,7 +376,8 @@ actor FakeHub: FakeHubControlling {
     private func run(_ what: Later) {
         switch what {
         case .boxDecides(let id): boxDecides(id)
-        case .boxEnds(let id): boxEnds(id)
+        case .holdEnds(let id): holdEnds(id)
+        case .boxObeys(let id): boxObeys(id)
         case .deviceJoins: deviceJoins()
         case .orchestratorDecides(let id): try? orchestratorDecides(id, .approve, reason: Self.orchestratorsReason)
         }
@@ -477,15 +494,40 @@ actor FakeHub: FakeHubControlling {
             notice("\(row.box) refused the decision on \(id)")
             return
         }
-        let decision = requests[index].decision?.body.flatMap {
-            try? ContractJSON.decoder().decode(Decision.self, from: $0)
+        guard let ms = requests[index].body?.holdMs, let signed = requests[index].decision else { return apply(index) }
+        guard requests[index].held?.signed != signed else { return }
+        let until = now + .milliseconds(ms)
+        requests[index].held = Held(signed: signed, takenAt: now, until: until)
+        requests[index].row = row.with(seq: emit(.request, row.box, id, "submitted"))
+        later.append((until, .holdEnds(request: id)))
+        if let body = requests[index].body {
+            log(about(body, .init(level: .routine, at: now, box: row.box, action: "approval.held", title: "answered")))
         }
+    }
+
+    /// Nobody took it back in time: now it counts.
+    private func holdEnds(_ id: String) {
+        guard let index = requests.firstIndex(where: { $0.row.id == id }), let held = requests[index].held,
+            held.until <= now
+        else { return }
+        apply(index)
+    }
+
+    /// The decision counts.
+    private func apply(_ index: Int) {
+        guard let resolution = requests[index].row.resolution else { return }
+        requests[index].held = nil
+        let decision = requests[index].decision.flatMap(Self.read)
         settle(
             index, as: resolution.decision == .approve ? .approved : .denied,
             Resolution(
                 decision: resolution.decision, decidedBy: .device, device: resolution.device, at: resolution.at,
                 note: resolution.note, confirmedByBox: true, signed: requests[index].decision),
             constraints: decision?.constraints)
+    }
+
+    static func read(_ decision: SignedObject) -> Decision? {
+        decision.body.flatMap { try? ContractJSON.decoder().decode(Decision.self, from: $0) }
     }
 
     /// Hands a decision or a command to its box, now or when the box next asks.
@@ -506,28 +548,70 @@ actor FakeHub: FakeHubControlling {
         grants.append(grant)
     }
 
-    private func boxEnds(_ id: String) {
-        guard let command = commands[id] else { return }
-        let ref = GrantRef(box: command.body.box, id: command.body.grant)
-        seen(ref.box)
-        var state = CommandState.applied
+    /// The box does what a command says, once, and reports what became of it.
+    private func boxObeys(_ id: String) {
+        guard let command = commands[id]?.body else { return }
+        seen(command.box)
+        var state = CommandState.refused, message: String?
         if scene == .submittedThenRefused {
-            state = .refused
-        } else if !grants.contains(where: { $0.ref == ref && $0.state == .active }) {
-            state = .alreadyEnded
-        } else {
-            end(ref)
-            let grant = grants.first { $0.ref == ref }!
-            log(
-                .init(
-                    level: .attention, at: now, box: ref.box, action: "grant.ended", grant: ref.id,
-                    tier: grant.tier, decidedBy: .device, device: command.body.device, job: grant.job,
-                    profile: grant.profile, requester: grant.requester, title: "\(grant.title) ended"))
+            message = "\(command.box) does not know this device yet: its roster is older"
+        } else if let grant = command.grant {
+            state = boxEnds(GrantRef(box: command.box, id: grant), command)
+        } else if let about = command.about {
+            (state, message) = boxChanges(about, command)
         }
-        commands[id]?.status = CommandStatus(
-            id: id, state: state, at: now,
-            message: state == .refused ? "\(ref.box) does not know this device yet: its roster is older" : nil)
-        emit(.command, ref.box, id, state.rawValue)
+        commands[id]?.status = CommandStatus(id: id, state: state, at: now, message: message)
+        emit(.command, command.box, id, state.rawValue)
+    }
+
+    /// Takes a held decision back, or keeps a denial longer.
+    private func boxChanges(_ about: DecisionRef, _ command: Command) -> (CommandState, String?) {
+        guard let index = requests.firstIndex(where: { $0.row.id == about.request }) else {
+            return (.refused, "\(about.box) has no such request")
+        }
+        let takesBack = command.command == Command.takesBack
+        if scene == .undoTooLate, takesBack { apply(index) }
+        let row = requests[index].row
+        guard let held = requests[index].held else {
+            let isFinal = row.state == .approved || row.state == .denied
+            return isFinal ? (.expired, nil) : (.refused, "\(about.box) holds no answer to this request")
+        }
+        guard held.signed.body.map(DecisionRef.digest) == about.digest else {
+            return (.refused, "\(about.box) holds another answer to this request")
+        }
+        guard takesBack else {
+            let until = max(held.until, held.takenAt + .milliseconds(command.holdMs ?? 0))
+            requests[index].held?.until = until
+            requests[index].row = row.with(seq: emit(.request, row.box, row.id, "submitted"))
+            later.append((until, .holdEnds(request: row.id)))
+            return (.applied, nil)
+        }
+        requests[index].undone.insert(about.digest)
+        (requests[index].held, requests[index].decision) = (nil, nil)
+        requests[index].row = row.with(
+            seq: emit(.request, row.box, row.id, "pending"), state: .pending, resolution: .some(nil))
+        if let body = requests[index].body {
+            log(
+                self.about(
+                    body,
+                    .init(
+                        level: .notable, at: now, box: row.box, action: "approval.undone", decidedBy: .device,
+                        device: command.device, title: "answer taken back",
+                        detail: name(of: command.device).map { "by \($0)" })))
+        }
+        return (.applied, nil)
+    }
+
+    private func boxEnds(_ ref: GrantRef, _ command: Command) -> CommandState {
+        if !grants.contains(where: { $0.ref == ref && $0.state == .active }) { return .alreadyEnded }
+        end(ref)
+        let grant = grants.first { $0.ref == ref }!
+        log(
+            .init(
+                level: .attention, at: now, box: ref.box, action: "grant.ended", grant: ref.id,
+                tier: grant.tier, decidedBy: .device, device: command.device, job: grant.job,
+                profile: grant.profile, requester: grant.requester, title: "\(grant.title) ended"))
+        return .applied
     }
 
     /// Ends a grant and every grant made from it.

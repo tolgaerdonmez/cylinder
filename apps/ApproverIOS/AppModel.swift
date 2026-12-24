@@ -116,7 +116,7 @@ final class AppModel {
             askForNotifications()
         case .background:
             isInFront = false
-            // Before the session stops: a denial that he could still undo goes out now.
+            // Nothing is sent for that. What he answered a moment ago still has to arrive.
             let sending = deck.appLeaves()
             session.setForeground(false)
             if let sending { stayAwake(until: sending) }
@@ -138,7 +138,7 @@ final class AppModel {
             UIApplication.shared.endBackgroundTask(stay)
             stay = .invalid
         }
-        stay = UIApplication.shared.beginBackgroundTask(withName: "denials") { end() }
+        stay = UIApplication.shared.beginBackgroundTask(withName: "answers") { end() }
         Task {
             await work.value
             end()

@@ -166,13 +166,14 @@ struct LastAnswer: View {
         if let outcome = inbox.outcome, inbox.writing == nil {
             Live(every: 1) { now in
                 HStack(spacing: Space.s) {
+                    // Two lines for a long name of a box, or larger text: the head is high enough for them.
                     Text(verbatim: inbox.text(outcome, now: now)).font(Letters.small).foregroundStyle(Ink.quiet)
-                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.trailing)
                     Group {
-                        if inbox.isBack(outcome) {
-                            Button("Show") { inbox.show(outcome.card.id) }
+                        if inbox.canShow(outcome) {
+                            Button("Show") { inbox.open(outcome.card.id) }
                         } else if outcome.stage == .undo {
-                            if outcome.card.note.isEmpty, inbox.current?.motion != .asking { Button("Say why") { inbox.write(outcome) } }
+                            if inbox.offersNote(outcome), inbox.current?.motion != .asking { Button("Say why") { inbox.write(outcome) } }
                             Button { inbox.undo(outcome) } label: {
                                 HStack(spacing: Space.s) {
                                     Drain(from: outcome.from, until: outcome.until, isHeld: outcome.isHeld)

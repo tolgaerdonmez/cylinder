@@ -157,6 +157,28 @@ import Testing
             ])
     }
 
+    /// A hub of before contract 1.14 does not name it, so nobody offers it there.
+    @Test func anOlderHubHasNoUndo() async throws {
+        func features(_ more: String) async throws -> HubInfo.Features {
+            let info = Example.info.replacingOccurrences(of: #""push": false"#, with: #""push": false"# + more)
+            return try await makeClient(ScriptedTransport { _ in ok(info) }).info().features
+        }
+        #expect(try await !features("").undo)
+        #expect(try await !features(#", "scope": true, "partial": true"#).undo)
+        #expect(try await features(#", "undo": true"#).undo)
+    }
+
+    @Test func aHeldAnswerSaysHowLongItIsHeld() async throws {
+        func held(_ field: String) async throws -> Resolution.Held? {
+            let request = Example.request.replacingOccurrences(
+                of: #""at": 1797175400000"#, with: #""at": 1797175400000"# + field)
+            return try await makeClient(ScriptedTransport { _ in ok(request) }).request("ar_1").resolution?.held
+        }
+        #expect(try await held(#", "held": { "left_ms": 5200 }"#) == Resolution.Held(leftMs: 5200))
+        #expect(try await held(#", "held": null"#) == nil)
+        #expect(try await held("") == nil)
+    }
+
     @Test func aRetriedDecisionSendsTheSameBody() async throws {
         let transport = ScriptedTransport { _ in ok(Example.request) }
         let client = makeClient(transport)

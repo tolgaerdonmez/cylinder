@@ -37,8 +37,7 @@ struct DeckView: View {
         .onChange(of: reduceMotion, initial: true) { deck.reduceMotion = reduceMotion }
         .onChange(of: hasVoiceOver || hasSwitchControl, initial: true) { deck.isAssisted = hasVoiceOver || hasSwitchControl }
         .onChange(of: deck.top?.phase) {
-            guard let card = deck.top, let message = Wording.outcome(card.phase, box: card.request?.box ?? "the box", now: .now)
-            else { return }
+            guard let card = deck.top, let message = card.news(.now) else { return }
             AccessibilityNotification.Announcement(message.title).post()
         }
     }
@@ -198,14 +197,14 @@ struct CardText: View {
             .frame(maxWidth: .infinity, minHeight: 160)
         case .over, .waitingForBox:
             Live { now in
-                if let message = Wording.outcome(card.phase, box: card.request?.box ?? "the box", now: now) {
+                if let message = card.news(now) {
                     OverPart(message: message, reason: reason)
                 }
             }
             request(isEditable: false)
         case .notDelivered:
             Live { now in
-                if let message = Wording.outcome(card.phase, box: card.request?.box ?? "the box", now: now) {
+                if let message = card.news(now) {
                     CareNote(message: message)
                 }
             }
@@ -369,13 +368,12 @@ private struct AnswerWash: View {
     private var title: String {
         guard isYes else { return card.motion == .leaving ? "Denied" : "Deny" }
         guard isDone else { return card.decision?.isSending == true ? "Sending…" : Words.yes(card.drawn) }
-        // The box has not said yes yet.
-        return card.stand == .waitingForBox ? "Sent" : Words.done(card.drawn)
+        return Words.done(card)
     }
 
     private var detail: String {
         if isDone { return "" }
-        guard isYes else { return card.motion == .leaving ? "" : "Let go. You can undo it." }
+        guard isYes else { return card.motion == .leaving ? "" : card.undoTime == nil ? "Let go." : "Let go. You can undo it." }
         if card.motion == .asking { return card.decision?.isSending == true ? "" : PresenceSymbol.word }
         return deck.willAsk ? "Let go for \(PresenceSymbol.word)." : "Let go. No \(PresenceSymbol.word) is asked."
     }

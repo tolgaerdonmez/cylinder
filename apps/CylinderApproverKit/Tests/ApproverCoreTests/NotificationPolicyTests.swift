@@ -45,6 +45,21 @@ extension CoreTests {
             #expect(changes([fixtures.notDecidableRequest], &memory).post.isEmpty)
         }
 
+        @Test func knownRequestIsNoNewsAndStaysRemembered() {
+            var memory = NotificationMemory()
+            let first = NotificationPolicy.changes(
+                requests: [fixtures.strongRequest, fixtures.wordRequest], notices: [], badge: 2,
+                known: [fixtures.strongRequest.id], memory: &memory)
+            #expect(first.post.map(\.id) == [fixtures.wordRequest.id])
+            #expect(first.remove.isEmpty && first.badge == 2)
+            #expect(memory.posted == [fixtures.strongRequest.id, fixtures.wordRequest.id])
+            // Once the short suppression window is over, it is still remembered as already seen.
+            let later = NotificationPolicy.changes(
+                requests: [fixtures.strongRequest, fixtures.wordRequest], notices: [], badge: 2,
+                known: [], memory: &memory)
+            #expect(later.post.isEmpty && later.remove.isEmpty)
+        }
+
         /// Whoever imitates the hub can invent requests without end. They make one notification.
         @Test func forgeriesShareOneNotification() {
             var memory = NotificationMemory(showsDetails: true)

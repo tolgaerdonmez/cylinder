@@ -33,6 +33,7 @@ final class HubLink {
     private var hubFeatures: HubInfo.Features?
     var hubTakesScope: Bool { hubFeatures?.scope ?? false }
     var hubTakesPartial: Bool { hubFeatures?.partial ?? false }
+    var hubTakesUndo: Bool { hubFeatures?.undo ?? false }
     /// The app is in front. A decide key is used only then.
     var isForeground = false
 
@@ -184,8 +185,8 @@ final class HubLink {
 
     /// Whether the hub has to say first whether it takes what `request` offers.
     func mustAsk(about request: ApprovalRequest?) -> Bool {
-        guard let subject = request?.subject else { return false }
-        return subject.scopes != nil && !hubTakesScope || subject.partial != nil && !hubTakesPartial
+        guard let request, let subject = request.subject else { return false }
+        return request.holdMs != nil && !hubTakesUndo || subject.scopes != nil && !hubTakesScope || subject.partial != nil && !hubTakesPartial
     }
 
     func failure(_ error: any Error, at endpoint: HubEndpoint) -> CallFailure {

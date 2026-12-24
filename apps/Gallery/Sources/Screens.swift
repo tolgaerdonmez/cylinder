@@ -209,3 +209,18 @@ struct Shot {
         return Shot(options.string(forKey: "screen") ?? "requests")
     }
 }
+
+/// `-box away`, `faster`, `refused` or `slow`: how the box of every request plays, see `FixtureBox`.
+@MainActor func setBoxes(_ session: any SessionProviding) {
+    guard let name = UserDefaults.standard.string(forKey: "box") else { return }
+    for request in session.pending.requests {
+        guard let decision = session.decision(for: request.id) as? FixtureDecision else { continue }
+        switch name {
+        case "away": decision.box = .isAway
+        case "faster": decision.box = .isFaster
+        case "refused": decision.box = .isRefused
+        case "slow": decision.isSlow = true
+        default: print("no such box: \(name)")
+        }
+    }
+}
