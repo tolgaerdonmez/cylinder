@@ -390,6 +390,17 @@ A decision reaches this Mac within moments, because the hub starts the sync.
 On another box it takes effect when an agent waits for it (`cy grant wait`), at the timer's next minute, or at the next `cy` command there.
 You can add a note for the agent, shorten the lifetime and, when a running job asked, pick `once` or `job` (see [Grants](#grants)); you can also end a running grant from a device.
 Whatever happens first counts: a request that was answered at the box is closed on the devices, and the other way round.
+
+**An answer from a device can be taken back for six seconds.** The box holds it for that long, whichever way it went, and only then grants or denies:
+
+- The app may be closed at once. The box needs neither it nor the hub to finish.
+- Until then the agent sees the request as `pending`, with no hint that an answer exists. So an approval from a device reaches the agent six seconds later than one with `cy approve`, which counts at once.
+- Nobody else can answer meanwhile, an orchestrator included. `cy approve` and `cy deny` at the box fail with `approval.held` and say when the answer counts.
+- After `Undo` the request waits as before, with the same deadline. The activity shows that an answer was taken back, and from which device.
+- An Undo that reaches the box too late changes nothing, and the app says so. After an approval you can still end the grant.
+
+`[grants] hold` in `cylinder.toml` sets the time: `1s` to `30s`, or `0s` to let answers count at once, without Undo. It applies to requests made from then on.
+
 When the hub is away, requests wait at the box until their deadline and you can decide there.
 
 Only grants can be decided on a device today.
@@ -414,7 +425,7 @@ cy grant wait g_…                                   # deny it with a note: exi
 cy grant list                                       # end what is left with `cy grant end g_…`, or on the device
 ```
 
-Without an app, `cy-hub dev device --dir <folder>` plays a phone: `pair '<link>'`, `requests`, `approve`, `deny`, `grants`, `end <box> <grant>`.
+Without an app, `cy-hub dev device --dir <folder>` plays a phone: `pair '<link>'`, `requests`, `approve`, `deny`, `undo`, `grants`, `end <box> <grant>`.
 **Its keys lie in clear in that folder, and any program of yours can approve with them.** Remove the device (`cy device remove "dev phone"`) and the folder when you are done, and before you turn on a remote box.
 
 Then try a remote box: [turn it on there](#approve-a-remote-box-from-your-devices), ask for a grant on it and approve it from the device.
@@ -505,7 +516,8 @@ cy approvals sync                                   # sync now (orchestrators)
 ```
 
 The timer runs as `cylinder-sync`, a user that may only hand over what `cy-priv` signed and bring the answer back; `cy-priv` never calls the hub itself.
-So an approval or an ended grant takes effect within about a minute, and at once when an agent waits for it.
+So an ended grant takes effect within about a minute, and at once when an agent waits there; an approval or a denial six seconds after the box took it.
+The six seconds count from there, not from your tap. An answer that still lies at the hub can be taken back until the box fetches it: the box then gets both together, and the request goes on waiting.
 A job that waits carries only its own requests, and the hub tells it nothing about anyone else's.
 
 When the hub is away, for example because your Mac sleeps, the box goes on: grants that need nobody are issued, requests stay pending on the box until their deadline, and everything is handed over at the next sync.

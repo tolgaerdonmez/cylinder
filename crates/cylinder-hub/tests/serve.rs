@@ -74,3 +74,29 @@ async fn refuses_other_addresses_and_cylinders_own_folder() {
     let refused = start(Options::new(dir.path())).await.unwrap_err();
     assert!(refused.contains("cylinder's state"));
 }
+
+/// The database a hub made before decisions were held, with a request and a command in it.
+#[tokio::test]
+async fn an_older_database_gets_the_new_columns() {
+    let world = World::new().await;
+    let request = world.asked("devbox", "strong").await;
+    let World { dir, hub, .. } = world;
+    drop(hub);
+    let file = dir.path().join("hub/hub.db");
+    let old = rusqlite::Connection::open(&file).unwrap();
+    old.execute_batch(
+        "ALTER TABLE requests DROP COLUMN held_decision;
+         ALTER TABLE requests DROP COLUMN held_until;
+         ALTER TABLE commands DROP COLUMN request;
+         DROP TABLE undone;",
+    )
+    .unwrap();
+    drop(old);
+    for _ in 0..2 {
+        let hub = start(Options::new(&dir.path().join("hub"))).await.unwrap();
+        drop(hub);
+    }
+    let world = World::bare(dir, |_| {}).await;
+    let row = world.get(&format!("/v1/requests/{}", request.id)).await;
+    assert_eq!(row["state"], "pending");
+}

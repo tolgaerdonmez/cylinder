@@ -176,6 +176,7 @@ fn request() -> Request {
         expires_at: EXPIRES,
         nonce: "5f1c0a9e2b7d4c61a8f03e5d7b9c1a2f".into(),
         roster_version: 7,
+        hold_ms: None,
     }
 }
 
@@ -401,10 +402,67 @@ fn command() -> Command {
         id: "cm_8d4b6n5h2k9q0v7c3m1x".into(),
         command: CommandKind::GrantEnd,
         box_name: "devbox".into(),
-        grant: "g_91ab".into(),
+        grant: Some("g_91ab".into()),
+        request: None,
+        decision: None,
+        hold_ms: None,
         device: id("phone"),
         issued_at: DECIDED,
         expires_at: 1_797_176_000_000,
+    }
+}
+
+/// The request of contract 1.14: its box holds a decision for six seconds.
+fn hold_request() -> Request {
+    let mut r = request();
+    r.id = "ar_3n8b1v5z7m2k4j6h9g0f".into();
+    r.hold_ms = Some(6000);
+    r
+}
+
+fn sealed_hold_request() -> Verified<Request> {
+    Signed::seal(&hold_request(), &ed25519("box_devbox")).unwrap()
+}
+
+/// A decision about [`hold_request`].
+fn held(verb: Verb) -> Decision {
+    let r = sealed_hold_request();
+    Decision {
+        request: r.id.clone(),
+        request_digest: r.digest(),
+        ..decision(&id("phone"), verb)
+    }
+}
+
+/// The key that signs an answer without a prompt where it may.
+fn answers_with(verb: Verb) -> &'static str {
+    match verb {
+        Verb::Approve => "phone_decide",
+        Verb::Deny => "phone_auth",
+    }
+}
+
+fn sealed_held(verb: Verb) -> Verified<Decision> {
+    Signed::seal(&held(verb), &p256(answers_with(verb))).unwrap()
+}
+
+/// A command about the decision `verb` of [`held`], two seconds after it.
+fn about(kind: CommandKind, verb: Verb) -> Command {
+    let at = DECIDED + 2000;
+    let (id_, hold_ms, expires_at) = match kind {
+        CommandKind::DecisionHold => ("cm_0v7c3m1x8d4b6n5h2k9q", Some(120_000), at + 600_000),
+        _ => ("cm_3m1x8d4b6n5h2k9q0v7c", None, at + 86_400_000),
+    };
+    Command {
+        id: id_.into(),
+        command: kind,
+        grant: None,
+        request: Some(hold_request().id),
+        decision: Some(sealed_held(verb).digest()),
+        hold_ms,
+        issued_at: at,
+        expires_at,
+        ..command()
     }
 }
 
@@ -675,6 +733,112 @@ fn command_file() -> Value {
         "cases": [
             body_case("auth_key", "Contract 4.3.", "phone_auth", &command()),
             body_case("decide_key", "The decide key counts too.", "phone_decide", &command()),
+        ],
+    })
+}
+
+/// The file's context with [`hold_request`] and the decision a command is about.
+fn hold_context(verb: Option<Verb>) -> Value {
+    let mut context = context();
+    context["request"] = json!(sealed_hold_request().signed());
+    if let Some(verb) = verb {
+        context["now"] = (DECIDED + 3000).into();
+        context["decision"] = json!(sealed_held(verb).signed());
+    }
+    context
+}
+
+fn hold_request_file() -> Value {
+    let mut noted = held(Verb::Deny);
+    noted.decided_at += 30_000;
+    noted.note = Some("use the reader profile".into());
+    let mut second = body_case(
+        "deny_with_a_note",
+        "The same device again, thirty seconds later: takes the place of the held denial.",
+        "phone_auth",
+        &noted,
+    );
+    second["object"] = "decision".into();
+    let mut answers = [Verb::Approve, Verb::Deny].map(|verb| {
+        let (name, note) = match verb {
+            Verb::Approve => ("approve", "Held for six seconds before it counts."),
+            Verb::Deny => ("deny", "Held as well. The auth key is enough."),
+        };
+        let mut case = body_case(name, note, answers_with(verb), &held(verb));
+        case["object"] = "decision".into();
+        case
+    });
+    let mut asked = body_case(
+        "request",
+        "`hold_ms` says that the box holds a decision.",
+        "box_devbox",
+        &hold_request(),
+    );
+    asked["object"] = "request".into();
+    let mut longest = hold_request();
+    longest.hold_ms = Some(30_000);
+    let mut longest = body_case(
+        "request_thirty_seconds",
+        "The longest a box holds.",
+        "box_devbox",
+        &longest,
+    );
+    longest["object"] = "request".into();
+    let [approve, deny] = &mut answers;
+    json!({
+        "description": "A request whose box holds decisions (contract 1.14), and the decisions \
+                        about it. `object` says what a case is.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": hold_context(None),
+        "cases": [asked, longest, approve, deny, second],
+    })
+}
+
+fn undo_file() -> Value {
+    let undo = CommandKind::DecisionUndo;
+    let mut of_denial = body_case(
+        "of_a_denial",
+        "The auth key takes a denial back.",
+        "phone_auth",
+        &about(undo, Verb::Deny),
+    );
+    of_denial["context"] = json!({ "decision": sealed_held(Verb::Deny).signed() });
+    json!({
+        "description": "The decision.undo command (contract 1.14). `context.decision` is the \
+                        decision it takes back; `decision` in the body is the digest of its \
+                        bytes.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": hold_context(Some(Verb::Approve)),
+        "cases": [
+            body_case(
+                "of_an_approval", "The auth key takes an approval back, without a prompt.",
+                "phone_auth", &about(undo, Verb::Approve)
+            ),
+            of_denial,
+            body_case(
+                "decide_key", "The decide key counts too.", "phone_decide",
+                &about(undo, Verb::Approve)
+            ),
+        ],
+    })
+}
+
+fn hold_file() -> Value {
+    let hold = about(CommandKind::DecisionHold, Verb::Deny);
+    let mut shortest = hold.clone();
+    shortest.hold_ms = Some(1000);
+    json!({
+        "description": "The decision.hold command (contract 1.14). `context.decision` is the \
+                        denial it keeps longer.",
+        "keys": keys(&["owner", "box_devbox", "phone_auth", "phone_decide"]),
+        "context": hold_context(Some(Verb::Deny)),
+        "cases": [
+            body_case("two_minutes", "The longest.", "phone_auth", &hold),
+            body_case(
+                "one_second", "The shortest: valid, and changes nothing for a box that holds \
+                 six seconds.",
+                "phone_auth", &shortest
+            ),
         ],
     })
 }
@@ -1305,12 +1469,31 @@ fn negative_commands(n: &mut Negative) {
             b["command"] = "grant.widen".into();
         },
     );
+    case("end_with_a_request", "malformed", "phone_auth", &|b| {
+        b["request"] = hold_request().id.into();
+    });
     case(
         "unknown_version",
         "unsupported_version",
         "phone_auth",
         &|b| b["v"] = 2.into(),
     );
+}
+
+/// Commands about decisions with a field that is missing, is another command's or is out of
+/// bounds.
+fn negative_decision_commands(n: &mut Negative) {
+    let undo = about(CommandKind::DecisionUndo, Verb::Approve);
+    let hold = about(CommandKind::DecisionHold, Verb::Deny);
+    let mut case = |name, body: &Command, field: &str, value: Value| {
+        let key = (name, "malformed", "phone_auth");
+        n.changed("command", key, body, |b| b[field] = value.clone());
+    };
+    case("undo_with_a_grant", &undo, "grant", "g_91ab".into());
+    case("undo_without_a_decision", &undo, "decision", Value::Null);
+    case("undo_with_hold_ms", &undo, "hold_ms", 6000.into());
+    case("hold_without_hold_ms", &hold, "hold_ms", Value::Null);
+    case("hold_for_five_minutes", &hold, "hold_ms", 300_000.into());
 }
 
 fn negative_requests(n: &mut Negative) {
@@ -1405,6 +1588,12 @@ fn negative_requests(n: &mut Negative) {
     });
     case("ends_before_it_starts", "malformed", devbox, &|b| {
         b["expires_at"] = CREATED.into();
+    });
+    case("hold_ms_too_short", "malformed", devbox, &|b| {
+        b["hold_ms"] = 500.into();
+    });
+    case("hold_ms_too_long", "malformed", devbox, &|b| {
+        b["hold_ms"] = 30_001.into();
     });
     case("unknown_kind", "unsupported_version", devbox, &|b| {
         b["kind"] = "config.change".into();
@@ -1655,6 +1844,7 @@ fn negative_file() -> Value {
     let mut n = Negative(Vec::new());
     negative_decisions(&mut n);
     negative_commands(&mut n);
+    negative_decision_commands(&mut n);
     negative_requests(&mut n);
     negative_job_requests(&mut n);
     negative_partial(&mut n);
@@ -1690,6 +1880,9 @@ fn the_vector_files_are_current() {
         ("request-grant-plugin.json", plugin_request_file()),
         ("decision-deny.json", deny_file()),
         ("command-grant-end.json", command_file()),
+        ("request-grant-hold.json", hold_request_file()),
+        ("command-decision-undo.json", undo_file()),
+        ("command-decision-hold.json", hold_file()),
         ("roster.json", roster_file()),
         ("pairing.json", pairing_file()),
         ("box-pairing.json", box_pairing_file()),

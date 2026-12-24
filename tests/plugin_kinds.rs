@@ -454,6 +454,7 @@ async fn words_on_the_decision_screen_are_marked() {
     w.hub
         .deliver(&request.id, &w.phone.approve(&request, approval_support::T));
     w.sync().await;
+    w.settle().await;
     assert_eq!(w.grant(&id).state, State::Approved);
     w.sync().await;
     let reported = w

@@ -118,6 +118,8 @@ in
             email = "ada@example.com";
           };
           profiles.deployer.capabilities = [ "k8s:web#deploy" ];
+          # Long enough for a take-back from the other machine, short enough for the test.
+          grants.hold = "4s";
           plugins.github-app.config = {
             mode = "app-bot";
             api_url = "http://127.0.0.1:8080";
@@ -347,6 +349,22 @@ in
         assert "devbox" in out, out
         out = box.fail(f"{worker} 'cy --json deny {g5}'")
         assert "priv.role" in out, out
+
+        # An answer that is taken back leaves the request as it was, on a box where a run of the
+        # timer is all that talks to the hub.
+        mac.succeed(f"cy-hub dev device --dir /root/device approve {request}")
+        out = mac.succeed(f"cy-hub dev device --dir /root/device undo {request}")
+        assert "applied" in out or "queued" in out, out
+        box.succeed("systemctl start cylinder-sync.service")
+        out = mac.succeed("cy-hub dev device --dir /root/device activity")
+        assert "answer taken back" in out, out
+        out = mac.succeed("cy-hub dev device --dir /root/device requests")
+        assert f"{request} pending" in out, out
+        box.succeed("sleep 5 && systemctl start cylinder-sync.service")
+        code, out = box.execute(f"su orch -c 'cy --json grant show {g5}'")
+        assert json.loads(out)["state"] == "pending", out
+
+        # One that is not taken back counts after the hold, with nobody at the box.
         mac.succeed(f"cy-hub dev device --dir /root/device approve {request}")
         by_timer("approved", g5)
         issued = json.loads(box.succeed(f"su orch -c 'cy --json grant wait {g5}'"))

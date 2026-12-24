@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use cylinder_approval::hubauth::{Call, CallAuth};
 use cylinder_approval::soft::{P256Key, ed25519_from_seed};
 use cylinder_approval::sync::{
-    Audit, AuditRecord, CommandResult, CommandState, DecidedBy, RefusalReport, Resolution,
-    ResolutionState, SyncBody, Wait,
+    Audit, AuditRecord, CommandResult, CommandState, DecidedBy, Held, RefusalReport, Resolution,
+    ResolutionState, SyncBody, Undone, Wait,
 };
 use cylinder_approval::{
     BoxKind, Command, CommandKind, Decision, Device, Hub, JsonText, Platform, Presence, Request,
@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 
 pub const HOUR: i64 = 3_600_000;
 pub const DAY: i64 = 24 * HOUR;
+/// How long a box holds a decision.
+pub const HOLD: i64 = 6000;
 
 /// The keys of a device: auth, then decide.
 pub struct Keys(pub P256Key, pub P256Key);
@@ -234,6 +236,54 @@ impl World {
         self.post(keys, &request.id, signed.signed()).await
     }
 
+    /// A signed decision, with the key an app uses.
+    pub fn signed(
+        &self,
+        keys: &Keys,
+        request: &Verified<Request>,
+        verb: Verb,
+        note: Option<&str>,
+    ) -> Verified<Decision> {
+        let body = self.decision(keys, request, verb, note);
+        let key = if verb == Verb::Approve {
+            &keys.1
+        } else {
+            &keys.0
+        };
+        Signed::seal(&body, key).unwrap()
+    }
+
+    /// Posts `decision.undo` for `decision`, or `decision.hold` with `hold_ms`. Returns its id.
+    pub async fn about(
+        &self,
+        keys: &Keys,
+        decision: &Verified<Decision>,
+        hold_ms: Option<i64>,
+    ) -> (String, Signed, Answer) {
+        let id = format!("cm_{}", number());
+        let body = Command {
+            v: 1,
+            id: id.clone(),
+            command: if hold_ms.is_some() {
+                CommandKind::DecisionHold
+            } else {
+                CommandKind::DecisionUndo
+            },
+            box_name: decision.box_name.clone(),
+            grant: None,
+            request: Some(decision.request.clone()),
+            decision: Some(decision.digest()),
+            hold_ms,
+            device: keys.id(),
+            issued_at: self.now(),
+            expires_at: self.now() + DAY,
+        };
+        let signed = Signed::seal(&body, &keys.0).unwrap().signed().clone();
+        let bytes = serde_json::to_vec(&signed).unwrap();
+        let answer = self.call(keys, "POST", "/v1/commands", bytes).await;
+        (id, signed, answer)
+    }
+
     pub async fn end(&self, name: &str, grant: &str) -> (String, Signed, Answer) {
         let id = format!("cm_{}", number());
         let body = Command {
@@ -241,7 +291,10 @@ impl World {
             id: id.clone(),
             command: CommandKind::GrantEnd,
             box_name: name.to_owned(),
-            grant: grant.to_owned(),
+            grant: Some(grant.to_owned()),
+            request: None,
+            decision: None,
+            hold_ms: None,
             device: self.phone.id(),
             issued_at: self.now(),
             expires_at: self.now() + 60_000,
@@ -311,9 +364,25 @@ impl World {
         Signed::seal(&body, &box_key(name)).unwrap()
     }
 
+    /// A request of a box that holds decisions for six seconds.
+    pub fn holding(&self, name: &str, tier: &str, lives_ms: i64) -> Verified<Request> {
+        let mut body = self.request(name, tier, lives_ms).into_body();
+        body.hold_ms = Some(HOLD);
+        Signed::seal(&body, &box_key(name)).unwrap()
+    }
+
     /// Makes a request and hands it in.
     pub async fn asked(&self, name: &str, tier: &str) -> Verified<Request> {
-        let request = self.request(name, tier, HOUR);
+        self.hand_in(self.request(name, tier, HOUR)).await
+    }
+
+    /// Makes a request of a box that holds decisions and hands it in.
+    pub async fn asked_holding(&self, name: &str, tier: &str) -> Verified<Request> {
+        self.hand_in(self.holding(name, tier, HOUR)).await
+    }
+
+    async fn hand_in(&self, request: Verified<Request>) -> Verified<Request> {
+        let name = request.box_name.as_str();
         let answer = self
             .sync(name, |b| b.requests.push(request.signed().clone()))
             .await;
@@ -332,6 +401,58 @@ pub fn resolution(id: &str, state: ResolutionState, by: DecidedBy, at: i64) -> R
         note: None,
         refusal: None,
         signed: None,
+        held: None,
+        undone: None,
+    }
+}
+
+/// A box holds `decision`, which counts `left_ms` from now.
+pub fn held(world: &World, decision: &Verified<Decision>, left_ms: i64) -> Resolution {
+    let at = world.now();
+    Resolution {
+        state: ResolutionState::Pending,
+        decided_by: None,
+        held: Some(Held {
+            decision: decision.digest(),
+            verb: decision.decision,
+            device: decision.device.clone(),
+            at,
+            until: at + left_ms,
+            note: decision.note.clone(),
+        }),
+        ..resolution(
+            &decision.request,
+            ResolutionState::Pending,
+            DecidedBy::Device,
+            at,
+        )
+    }
+}
+
+/// `decision` was taken back at its box.
+pub fn undone(world: &World, decision: &Verified<Decision>) -> Resolution {
+    let at = world.now();
+    Resolution {
+        held: None,
+        undone: Some(Undone {
+            decision: decision.digest(),
+            device: decision.device.clone(),
+            at,
+        }),
+        ..held(world, decision, 0)
+    }
+}
+
+/// `decision` counts at its box.
+pub fn counted(world: &World, decision: &Verified<Decision>) -> Resolution {
+    let state = match decision.decision {
+        Verb::Approve => ResolutionState::Approved,
+        Verb::Deny => ResolutionState::Denied,
+    };
+    Resolution {
+        device: Some(decision.device.clone()),
+        note: decision.note.clone(),
+        ..resolution(&decision.request, state, DecidedBy::Device, world.now())
     }
 }
 
@@ -350,6 +471,8 @@ pub fn refusal(id: &str, at: i64, device: &str) -> Resolution {
             device: Some(device.to_owned()),
         }),
         signed: None,
+        held: None,
+        undone: None,
     }
 }
 
@@ -366,6 +489,7 @@ pub fn wait(id: &str, seconds: u32) -> Wait {
     Wait {
         request: id.to_owned(),
         seconds,
+        holding: None,
     }
 }
 

@@ -6,9 +6,9 @@ use std::path::Path;
 use cylinder_approval::hubauth::{self, Call, CallAuth, CallRefusal, NonceRule};
 use cylinder_approval::pairing::{Claim, ClaimRefusal, Offer, Secret, words_input};
 use cylinder_approval::{
-    CommandContext, DecisionContext, PublicKey, Refusal, Request, Roster, Signed, Verified,
-    accept_roster, b64_decode, check_box_pairing, check_command, check_decision, digest,
-    verify_request,
+    CommandContext, Decision, DecisionContext, PublicKey, Refusal, Request, Roster, Signed,
+    Verified, accept_roster, b64_decode, check_box_pairing, check_command, check_decision,
+    check_decision_command, digest, verify_request,
 };
 use serde_json::Value;
 
@@ -65,12 +65,21 @@ fn check(object: &str, file: &Value, case: &Value) -> Result<(), Refusal> {
         }
         "command" => {
             let handled = context("handled").as_bool().unwrap();
-            let context = CommandContext {
+            let command_context = CommandContext {
                 box_name,
                 roster: &roster,
                 now,
             };
-            check_command(&object_signed, &context, |_| handled).map(|_| ())
+            let accepted = check_command(&object_signed, &command_context, |_| handled)?;
+            if !accepted.command.command.is_about_a_decision() {
+                return Ok(());
+            }
+            let request: Verified<Request> =
+                verify_request(&signed(context("request")), &roster).unwrap();
+            let held = signed(context("decision"));
+            let key = PublicKey::parse(&held.key).unwrap();
+            let held: Verified<Decision> = held.open(&key).unwrap();
+            check_decision_command(&accepted, &roster, &request, Some(&held))
         }
         "box_pairing" => {
             let path_id = text(context("pairing"));
@@ -106,6 +115,9 @@ fn positive_cases() {
         ("decision-approve-partial.json", "decision"),
         ("decision-deny.json", "decision"),
         ("command-grant-end.json", "command"),
+        ("request-grant-hold.json", "by_case"),
+        ("command-decision-undo.json", "command"),
+        ("command-decision-hold.json", "command"),
         ("roster.json", "roster"),
         ("box-pairing.json", "box_pairing"),
     ] {
@@ -113,6 +125,7 @@ fn positive_cases() {
         assert!(cases(&file["cases"]).len() > 1);
         for case in cases(&file["cases"]) {
             let label = format!("{name} {}", case["name"]);
+            let object = case.get("object").map_or(object, text);
             check(object, &file, case).unwrap_or_else(|e| panic!("{label}: {e}"));
             let body = signed(&case["signed"]).body_bytes().unwrap();
             assert_eq!(body, text(&case["body"]).as_bytes(), "{label}");

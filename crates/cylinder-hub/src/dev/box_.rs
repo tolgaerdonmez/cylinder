@@ -18,7 +18,9 @@ use cylinder_approval::{
 };
 use serde_json::{Value, json};
 
-use super::world::{BoxState, World, auto_grant, automatic, build, fill, key, make_request, take};
+use super::world::{
+    BoxState, HOLD_MS, World, auto_grant, automatic, build, fill, key, make_request, take,
+};
 use super::{Api, DevResult, Saved, hex, now, say, scenarios, seed, text};
 
 /// What `cy-hub dev box` does.
@@ -35,6 +37,10 @@ pub enum Command {
         /// The address devices get in the pairing link and the roster, when it is another one
         #[arg(long)]
         public_hub: Option<String>,
+        /// How long the boxes hold a device's answer before it counts, 1000 to 30000; 0 for boxes
+        /// that do not
+        #[arg(long, default_value_t = HOLD_MS, value_name = "MS")]
+        hold_ms: i64,
     },
     /// Offer a pairing, show the six words and add the device to the roster
     Pair {
@@ -155,7 +161,11 @@ impl DevBox {
         hub: &str,
         public_hub: Option<&str>,
         boxes: &[String],
+        hold_ms: i64,
     ) -> DevResult<()> {
+        if hold_ms != 0 && !(1000..=30_000).contains(&hold_ms) {
+            return Err("--hold-ms is 0 or 1000 to 30000".to_owned());
+        }
         if self.saved.exists() {
             return Err("this folder already has made-up boxes; use an empty one".to_owned());
         }
@@ -201,6 +211,7 @@ impl DevBox {
             owner: owner_seed,
             roster: signed.signed().clone(),
             boxes: states,
+            hold_ms,
         })
     }
 
@@ -309,6 +320,9 @@ impl DevBox {
                 }
             }
             let (_, name, id) = found.ok_or("no such pending request")?;
+            if state != "withdrawn" && world.boxes[&name].requests[&id].answer.is_some() {
+                return Err("a device answered it, and its answer is held".to_owned());
+            }
             let signed = if by == "owner-key" && state != "withdrawn" {
                 Some(world.owner_decision(&name, &id, state)?)
             } else {
@@ -351,7 +365,7 @@ impl DevBox {
         loop {
             let (hub, body, signed) = self
                 .saved
-                .update(|world: &mut World| build(world, name, wait.take()))?;
+                .update(|world: &mut World| build(world, name, wait.take(), &mut lines))?;
             let bytes = serde_json::to_vec(&signed).map_err(text)?;
             let answer = Api::new(&hub)?
                 .call("POST", "/v1/box/sync", &[], bytes)
@@ -657,8 +671,11 @@ pub async fn run(dir: &Path, command: Command) -> DevResult<()> {
             hub,
             boxes,
             public_hub,
+            hold_ms,
         } => {
-            world.init(&hub, public_hub.as_deref(), &boxes).await?;
+            world
+                .init(&hub, public_hub.as_deref(), &boxes, hold_ms)
+                .await?;
             say(&format!("made {} and published roster 1", boxes.join(", ")));
         }
         Command::Pair { yes, json, seconds } => {
@@ -740,7 +757,11 @@ fn status(world: &DevBox) -> DevResult<()> {
         for (id, asked) in &state.requests {
             let resolution = asked.resolution.as_ref();
             let now = resolution.map_or(json!("pending"), |r| json!(r.state));
-            say(&format!("{name}: request {id} for {}: {now}", asked.grant));
+            let held = asked.answer.as_ref().map_or("", |_| ", its answer is held");
+            say(&format!(
+                "{name}: request {id} for {}: {now}{held}",
+                asked.grant
+            ));
         }
         for (id, held) in state
             .grants

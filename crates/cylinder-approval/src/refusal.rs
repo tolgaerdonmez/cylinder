@@ -44,6 +44,9 @@ pub enum Refusal {
     /// The constraints are not a narrowing the request allows.
     #[error("the constraints do not narrow this request")]
     Constraints,
+    /// Only a denial can be held longer.
+    #[error("only a denial can be held longer")]
+    Hold,
     /// This command was handled before.
     #[error("this command was handled before")]
     Replayed,
@@ -78,6 +81,7 @@ impl Refusal {
             Self::Expired => "expired",
             Self::Time => "time",
             Self::Constraints => "constraints",
+            Self::Hold => "hold",
             Self::Replayed => "replayed",
             Self::Owner => "owner",
             Self::Stale { .. } => "stale",

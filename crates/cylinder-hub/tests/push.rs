@@ -5,8 +5,10 @@ use std::io::BufRead as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
-use common::{DAY, HOUR, Keys, World, code, listed, refusal, resolution, roster};
-use cylinder_approval::sync::{DecidedBy, ResolutionState};
+use common::{
+    DAY, HOLD, HOUR, Keys, World, code, held, listed, refusal, resolution, result, roster, undone,
+};
+use cylinder_approval::sync::{CommandState, DecidedBy, ResolutionState};
 use cylinder_approval::{Tier, Verb};
 use cylinder_hub::dev::apns::{Received, Reply, StandIn, TEAM};
 use cylinder_hub::dev::{Answer, Api};
@@ -121,6 +123,71 @@ async fn only_devices_that_may_decide_and_once() {
     register(&world, &world.phone, PHONE).await;
     quiet().await;
     assert_eq!(apple.calls(), 3);
+}
+
+#[tokio::test]
+async fn an_undone_request_does_not_alert_again() {
+    let (world, apple) = world().await;
+    let info = world.get("/v1/info").await;
+    assert_eq!(info["features"]["push"], true);
+    assert_eq!(info["features"]["undo"], true);
+    register(&world, &world.phone, PHONE).await;
+    register(&world, &world.tablet, TABLET).await;
+
+    let request = world.asked_holding("devbox", "word").await;
+    apple.wait(2).await.unwrap();
+
+    // The phone decides, the box holds it, then confirms the take-back.
+    let decision = world.signed(&world.phone, &request, Verb::Deny, None);
+    let posted = world
+        .post(&world.phone, &request.id, decision.signed())
+        .await;
+    assert_eq!(posted.ok().unwrap()["state"], "submitted");
+    let report = held(&world, &decision, HOLD);
+    world.sync("devbox", |b| b.resolutions.push(report)).await;
+
+    let (cmd_id, _, undo) = world.about(&world.phone, &decision, None).await;
+    assert_eq!(undo.ok().unwrap()["state"], "queued");
+    let done = result(&cmd_id, CommandState::Applied, world.now());
+    let back = undone(&world, &decision);
+    world
+        .sync("devbox", |b| {
+            b.resolutions.push(back);
+            b.commands.push(done);
+        })
+        .await;
+
+    let shown = world.get(&format!("/v1/requests/{}", request.id)).await;
+    assert_eq!(shown["state"], "pending");
+    quiet().await;
+    assert_eq!(apple.calls(), 2);
+
+    // Refreshing push registration (same token, new token, or re-registering after delete)
+    // must not trigger a second alert for the same pending request.
+    register(&world, &world.phone, PHONE).await;
+    quiet().await;
+    assert_eq!(apple.calls(), 2);
+
+    let refreshed = "0102aabb";
+    register(&world, &world.phone, refreshed).await;
+    quiet().await;
+    assert_eq!(apple.calls(), 2);
+
+    let deleted = world.call(&world.phone, "DELETE", PUSH, vec![]).await;
+    assert_eq!(deleted.status, 204);
+    let again = "0304ccdd";
+    register(&world, &world.phone, again).await;
+    quiet().await;
+    assert_eq!(apple.calls(), 2);
+
+    // A new request still alerts both devices using the refreshed token.
+    let next = world.asked_holding("devbox", "word").await;
+    let mut new = apple.wait(4).await.unwrap().split_off(2);
+    new.sort_by(|a, b| a.token.cmp(&b.token));
+    assert_eq!(tokens(&new), [again, TABLET]);
+    assert!(new.iter().all(|p| p.collapse_id == next.id));
+    quiet().await;
+    assert_eq!(apple.calls(), 4);
 }
 
 #[tokio::test]

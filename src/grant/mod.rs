@@ -579,12 +579,21 @@ fn audit_decision(
 const OVERDUE: &str = "((state = 'pending' AND pending_until <= ?1) OR \
                         (state = 'approved' AND COALESCE(approved_until, decided_at + ?2) <= ?1))";
 
-fn overdue(conn: &Connection, now: i64, ttl: i64) -> rusqlite::Result<Vec<(String, bool)>> {
-    conn.prepare(&format!(
-        "SELECT id, state = 'pending' FROM grants WHERE {OVERDUE} ORDER BY created_at, id"
-    ))?
-    .query_map(params![now, ttl], |r| Ok((r.get(0)?, r.get(1)?)))?
-    .collect()
+fn overdue(conn: &Connection, now: i64, ttl: i64) -> cylinder_core::Result<Vec<(String, bool)>> {
+    let found = conn
+        .prepare(&format!(
+            "SELECT id, state = 'pending' FROM grants WHERE {OVERDUE} ORDER BY created_at, id"
+        ))?
+        .query_map(params![now, ttl], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
+    let mut out = Vec::new();
+    for (id, pending) in found {
+        // It was answered in time, and the answer is held.
+        if !pending || crate::approval::held(conn, &id, now)?.is_none() {
+            out.push((id, pending));
+        }
+    }
+    Ok(out)
 }
 
 /// Marks a grant that ran out of time before it was issued as expired.
@@ -654,9 +663,10 @@ pub fn plugin_changed(
     Ok(found)
 }
 
-/// Marks every pending grant whose approval deadline passed and every approved grant that was not
-/// issued in time as expired, with one audit record each, and returns their ids. Every command
-/// that reports or decides grants runs it first; there is no timer.
+/// Applies the answers whose time to be taken back is over, then marks every pending grant whose
+/// approval deadline passed and every approved grant that was not issued in time as expired, with
+/// one audit record each, and returns their ids. A grant whose answer is held does not expire. Every
+/// command that reports or decides grants runs it first; there is no timer.
 ///
 /// # Errors
 ///
@@ -665,12 +675,14 @@ pub fn sweep(app: &App) -> CyResult<Vec<String>> {
     let Some(journal) = app.existing_journal()? else {
         return Ok(Vec::new());
     };
+    // An answer that was given in time counts before the deadline is looked at.
+    crate::approval::settle(app)?;
     let now = app.clock.now_ms();
     let ttl = app.config.approved_ttl()?;
     // The usual case takes no write lock.
     if journal
         .store()
-        .read(|conn| Ok(overdue(conn, now, ttl)?))?
+        .read(|conn| overdue(conn, now, ttl))?
         .is_empty()
     {
         return Ok(Vec::new());
@@ -684,11 +696,23 @@ pub fn sweep(app: &App) -> CyResult<Vec<String>> {
     })?)
 }
 
+/// The hold of a device's answer that has ended: the answer counts now, as of the end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hold {
+    /// The digest of the decision.
+    pub decision: String,
+    /// When it ended.
+    pub until: i64,
+}
+
 /// Runs `decide` on the pending grant `id` in one write transaction, so that a grant is decided
-/// once. A grant past its deadline is marked expired instead.
+/// once. A grant past its deadline is marked expired instead. While a device's answer is held,
+/// nobody else decides; `ended` is that answer's own hold, whose deadline was looked at when the
+/// answer was taken.
 fn decide_pending(
     app: &App,
     id: &str,
+    ended: Option<&Hold>,
     decide: impl FnOnce(&Tx<'_>, &Grant, i64) -> cylinder_core::Result<CyResult<()>>,
 ) -> CyResult<Grant> {
     let journal = app.journal()?;
@@ -711,6 +735,15 @@ fn decide_pending(
         if grant.state != State::Pending {
             return Ok(Err(not_pending(&grant)));
         }
+        match (crate::approval::held(tx.conn(), id, now)?, ended) {
+            (Some((digest, _)), Some(hold)) if digest == hold.decision => {
+                return decide(tx, &grant, hold.until);
+            }
+            // Taken back or replaced since it was read.
+            (_, Some(_)) => return Ok(Err(not_pending(&grant))),
+            (Some((_, held)), None) => return Ok(Err(held)),
+            (None, None) => {}
+        }
         if grant.pending_until.is_some_and(|u| u <= now) {
             expire(tx, id, true, now)?;
             return Ok(Err(too_late()));
@@ -724,6 +757,17 @@ fn decide_pending(
 #[allow(clippy::needless_pass_by_value)] // used as `map_err(rolled_back)`
 fn rolled_back(e: CyError) -> cylinder_core::Error {
     cylinder_core::Error::Journal(e.message)
+}
+
+/// Refuses to decide the grant `id` while a device's answer is held for it: before anybody is asked
+/// for anything.
+fn not_held(app: &App, id: &str) -> CyResult<()> {
+    let now = app.clock.now_ms();
+    let held = app
+        .journal()?
+        .store()
+        .read(|conn| crate::approval::held(conn, id, now))?;
+    held.map_or(Ok(()), |(_, e)| Err(e))
 }
 
 fn not_pending(grant: &Grant) -> CyError {
@@ -743,6 +787,8 @@ pub struct Denial {
     /// The owner's note to the requester, or the orchestrator's reason; kept as one line of at
     /// most 200 characters.
     pub note: Option<String>,
+    /// The hold that ended, for a device's decision this box held.
+    pub held: Option<Hold>,
     /// More fields for the audit record (an object), such as the signed decision.
     pub audit: Value,
 }
@@ -762,6 +808,7 @@ pub fn deny(app: &App, id: &str, by: DecidedBy, note: Option<&str>) -> CyResult<
             by,
             device: None,
             note: note.map(str::to_owned),
+            held: None,
             audit: Value::Null,
         },
     )
@@ -777,6 +824,7 @@ pub fn deny_with(app: &App, id: &str, denial: Denial) -> CyResult<Report> {
         by,
         device,
         note,
+        held,
         audit,
     } = denial;
     // A signed decision counts whoever carries it: a waiting job may be the one that fetched it.
@@ -786,7 +834,7 @@ pub fn deny_with(app: &App, id: &str, denial: Denial) -> CyResult<Report> {
     }
     let note = clean_note(note.as_deref())?;
     let orchestrator = by == DecidedBy::Orchestrator;
-    let grant = decide_pending(app, id, |tx, grant, now| {
+    let grant = decide_pending(app, id, held.as_ref(), |tx, grant, now| {
         if orchestrator && note.is_none() {
             return Ok(Err(reason_missing("deny", id)));
         }
@@ -1467,6 +1515,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
     // What a rule grants a job at once is as narrow as an approval that names no scope.
     let scope = (verdict == Verdict::Auto && parent.is_some()).then_some(Scope::Once);
     let once_ttl = app.config.once_ttl()?;
+    let hold = app.config.hold()?;
     if scope.is_some() {
         max_ttl = max_ttl.min(once_ttl);
     }
@@ -1608,6 +1657,7 @@ pub async fn request(app: &App, new: NewGrant) -> CyResult<Report> {
                         &p,
                         observed(app, new.caller.as_ref()),
                         once_ttl,
+                        hold,
                     )
                 })
                 .transpose()?

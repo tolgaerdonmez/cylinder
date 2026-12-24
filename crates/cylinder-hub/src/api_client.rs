@@ -5,8 +5,9 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use cylinder_approval::pairing::Claim;
 use cylinder_approval::{
-    CommandContext, DecisionContext, PublicKey, Refusal, Request, Roster, SKEW_MS, Signed,
-    SignedBy, Verified, check_command, check_decision,
+    AcceptedCommand, Body, CommandContext, Decision, DecisionContext, PublicKey, Refusal, Request,
+    Roster, SKEW_MS, Signed, SignedBy, Verified, check_command, check_decision,
+    check_decision_command,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use crate::apns::Apns;
 use crate::auth::{self, Call, client, refused};
 use crate::error::{ApiError, ApiResult};
 use crate::serve::{Hub, MAX_BODY, MAX_PAGE, MAX_WAIT_S, Shared, owner_key};
-use crate::store::{Tx, sweep};
+use crate::store::{Tx, decision_digest, sweep, was_undone};
 use crate::{grants, push};
 
 /// A box counts as fresh this long after its last call.
@@ -35,7 +36,7 @@ pub async fn info(State(hub): State<Shared>) -> ApiResult<Json<Value>> {
         "hub_id": hub.id, "owner_key_fingerprint": owner.map(|k| k.fingerprint()),
         "time_ms": hub.now(),
         "features": { "events": true, "push": hub.apns.as_ref().is_some_and(Apns::works),
-                      "scope": true, "partial": true },
+                      "scope": true, "partial": true, "undo": true },
         "limits": { "max_body_bytes": MAX_BODY, "max_wait_s": MAX_WAIT_S, "max_page": MAX_PAGE,
                     "max_skew_ms": SKEW_MS },
     })))
@@ -44,7 +45,7 @@ pub async fn info(State(hub): State<Shared>) -> ApiResult<Json<Value>> {
 // Requests
 
 const COLUMNS: &str = "r.id, r.seq, r.box, r.state, r.signed, r.body, r.resolution, r.last_refusal,
-    d.signed, d.device, r.digest";
+    d.signed, d.device, r.held_decision, r.held_until";
 const TABLES: &str = "requests r LEFT JOIN decisions d ON d.request = r.id";
 
 struct Stored {
@@ -58,6 +59,41 @@ struct Stored {
     last_refusal: Option<String>,
     decision: Option<String>,
     decision_device: Option<String>,
+    held_decision: Option<String>,
+    held_until: Option<i64>,
+}
+
+impl Stored {
+    /// The digest of the decision that waits for the box or is held by it. A hub that lost its
+    /// database knows a held one only from the box's report.
+    fn answer(&self) -> ApiResult<Option<String>> {
+        if self.state != "submitted" {
+            return Ok(None);
+        }
+        match &self.decision {
+            Some(signed) => decision_digest(signed).map(Some),
+            None => Ok(self.held_decision.clone()),
+        }
+    }
+
+    /// When the decision that is shown counts, while the box holds it. `None` while a second
+    /// denial is on its way to a box that still holds the first.
+    fn held_until(&self) -> ApiResult<Option<i64>> {
+        let held = self.held_decision.is_some() && self.held_decision == self.answer()?;
+        Ok(self.held_until.filter(|_| held))
+    }
+
+    /// Whether `posted` may take the place of the denial that waits for the box or is held by it.
+    fn is_followed_by(&self, posted: &Signed) -> ApiResult<bool> {
+        let (Some(stored), true) = (&self.decision, self.state == "submitted") else {
+            return Ok(false);
+        };
+        let stored: Signed = serde_json::from_str(stored)?;
+        let read = |signed: &Signed| Decision::parse(&signed.body_bytes().ok()?).ok();
+        Ok(read(posted)
+            .zip(read(&stored))
+            .is_some_and(|(new, old)| new.follows(&old)))
+    }
 }
 
 fn stored(r: &Row<'_>) -> rusqlite::Result<Stored> {
@@ -72,6 +108,8 @@ fn stored(r: &Row<'_>) -> rusqlite::Result<Stored> {
         last_refusal: r.get(7)?,
         decision: r.get(8)?,
         decision_device: r.get(9)?,
+        held_decision: r.get(10)?,
+        held_until: r.get(11)?,
     })
 }
 
@@ -92,13 +130,15 @@ fn device_name(conn: &Connection, id: &str) -> ApiResult<Option<String>> {
         .optional()?)
 }
 
-/// A request as `device` sees it. `signed` adds the signed bytes of the request and its decision.
+/// A request as `device` sees it at `now`. `signed` adds the signed bytes of the request and its
+/// decision.
 fn view(
     conn: &Connection,
     roster: &Roster,
     device: &str,
     row: &Stored,
     signed: bool,
+    now: i64,
 ) -> ApiResult<Value> {
     let body: Value = serde_json::from_str(&row.body)?;
     let of = |key: &str| body.get(key).cloned().unwrap_or(Value::Null);
@@ -117,6 +157,10 @@ fn view(
                 .map(|d| device_name(conn, d))
                 .transpose()?
                 .flatten()
+        );
+        r["held"] = json!(
+            row.held_until()?
+                .map(|until| json!({ "left_ms": (until - now).max(0) }))
         );
         if signed {
             let whose = by.as_deref().unwrap_or("owner");
@@ -191,7 +235,7 @@ pub async fn requests(State(hub): State<Shared>, call: Call) -> ApiResult<Json<V
         let next = rows.last().filter(|_| more).map(|r| r.seq);
         let list = rows
             .iter()
-            .map(|r| view(conn, &roster, &device.id, r, signed))
+            .map(|r| view(conn, &roster, &device.id, r, signed, hub.now()))
             .collect::<ApiResult<Vec<_>>>()?;
         Ok(json!({ "requests": list, "next_before": next }))
     })?;
@@ -200,7 +244,7 @@ pub async fn requests(State(hub): State<Shared>, call: Call) -> ApiResult<Json<V
 
 fn detail(hub: &Hub, roster: &Roster, device: &str, id: &str) -> ApiResult<Value> {
     hub.store
-        .read(|conn| view(conn, roster, device, &find(conn, id)?, true))
+        .read(|conn| view(conn, roster, device, &find(conn, id)?, true, hub.now()))
 }
 
 /// `GET /v1/requests/{id}`.
@@ -246,7 +290,8 @@ fn decided(hub: &Hub, roster: &Roster, device: &str, id: &str) -> ApiError {
 }
 
 /// `POST /v1/requests/{id}/decision`: checks a decision the way the box will and keeps it for the
-/// box. The hub applies nothing.
+/// box. The hub applies nothing. A denial of the same device may take the place of its earlier one
+/// that is not final yet: that is how a note follows a denial.
 ///
 /// # Errors
 ///
@@ -266,7 +311,13 @@ pub async fn decide(
     {
         return Ok(Json(detail(&hub, &roster, &device.id, &id)?));
     }
+    let digest = posted.body_bytes().map(|b| cylinder_approval::digest(&b));
+    let digest = digest.map_err(|r| refused(&r))?;
+    if hub.store.read(|conn| was_undone(conn, &id, &digest))? {
+        return Ok(Json(detail(&hub, &roster, &device.id, &id)?));
+    }
     let request = stored_request(&row.signed)?;
+    let follows = row.is_followed_by(&posted)?;
     let now = hub.now();
     let checked = check_decision(
         &posted,
@@ -274,8 +325,13 @@ pub async fn decide(
             box_name: &row.name,
             roster: &roster,
             request: &request,
-            pending: matches!(row.state.as_str(), "pending" | "expired"),
-            now,
+            pending: follows || matches!(row.state.as_str(), "pending" | "expired"),
+            // The request was answered in time: its deadline does not cut the note off.
+            now: if follows {
+                now.min(request.expires_at - 1)
+            } else {
+                now
+            },
         },
     );
     let accepted = match checked {
@@ -294,10 +350,12 @@ pub async fn decide(
         return Err(refused(&Refusal::Expired));
     }
     let taken = hub.write(|tx| {
+        // What the box holds stays noted until it says that it holds the new one.
         let changed = tx.conn.execute(
             "UPDATE requests SET state = 'submitted'
-             WHERE id = ?1 AND state = 'pending'",
-            [&id],
+             WHERE id = ?1 AND (state = 'pending' OR (?2 AND state = 'submitted'
+                 AND ?3 = (SELECT signed FROM decisions WHERE request = ?1)))",
+            params![id, follows, row.decision],
         )?;
         if changed == 0 {
             return Ok(false);
@@ -328,15 +386,27 @@ pub async fn decide(
     }
     hub.wake_box(&row.name);
     hub.wait_for(hub.options.confirm_wait, || {
-        let state = hub.store.read(|conn| Ok(find(conn, &id)?.state))?;
-        Ok((state != "submitted").then_some(()))
+        let row = hub.store.read(|conn| find(conn, &id))?;
+        let taken = row.state != "submitted" || row.held_until()?.is_some();
+        Ok(taken.then_some(()))
     })
     .await?;
+    let row = hub.store.read(|conn| find(conn, &id))?;
+    let open = matches!(row.state.as_str(), "pending" | "submitted");
+    if follows && !open && row.decision != Some(serde_json::to_string(&posted)?) {
+        // The first denial was final before the box got this one.
+        return Err(decided(&hub, &roster, &device.id, &id));
+    }
     Ok(Json(detail(&hub, &roster, &device.id, &id)?))
 }
 
-/// A request the hub took earlier, read back under the box key it was checked with then.
+/// A request the hub took earlier.
 fn stored_request(signed: &str) -> ApiResult<Verified<Request>> {
+    opened(signed)
+}
+
+/// A body the hub took earlier, read back under the key it was checked with then.
+fn opened<T: Body>(signed: &str) -> ApiResult<Verified<T>> {
     let signed: Signed = serde_json::from_str(signed)?;
     PublicKey::parse(&signed.key)
         .and_then(|key| signed.open(&key))
@@ -364,7 +434,8 @@ fn command_view(conn: &Connection, id: &str) -> ApiResult<Value> {
 ///
 /// # Errors
 ///
-/// An authentication error, a command that does not check, or `not_found` for an unknown grant.
+/// An authentication error, a command that does not check, `not_found` for an unknown grant or
+/// request, or `not_held` for a decision that is not on its way or held any more.
 pub async fn command(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Value>> {
     let device = client(&hub, &call)?;
     let posted: Signed = call.json()?;
@@ -404,34 +475,45 @@ pub async fn command(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Va
         return Err(ApiError::invalid("a device posts its own commands"));
     }
     let body = &accepted.command;
+    hub.write(sweep)?;
     hub.write(|tx| {
-        let known: bool = tx.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM grants WHERE box = ?1 AND id = ?2)",
-            [&name, &body.grant],
-            |r| r.get(0),
-        )?;
-        if !known {
-            return Err(ApiError::not_found("no such grant"));
-        }
+        let grant = match &body.grant {
+            Some(grant) => {
+                let known: bool = tx.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM grants WHERE box = ?1 AND id = ?2)",
+                    [&name, grant],
+                    |r| r.get(0),
+                )?;
+                if !known {
+                    return Err(ApiError::not_found("no such grant"));
+                }
+                grant.clone()
+            }
+            None => about_a_decision(tx, &roster, &accepted)?,
+        };
         let new = tx.conn.execute(
             "INSERT OR IGNORE INTO commands (id, box, grant_id, device, signed, state, at,
-                                             expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7)",
+                                             expires_at, request)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'queued', ?6, ?7, ?8)",
             params![
                 body.id,
                 name,
-                body.grant,
+                grant,
                 device.id,
                 serde_json::to_string(&posted)?,
                 now,
-                body.expires_at
+                body.expires_at,
+                body.request,
             ],
         )?;
         if new == 0 {
             return Err(refused(&Refusal::Replayed));
         }
         tx.event("command", Some(&name), &body.id, "queued")?;
-        grants::touch(tx, &name, &body.grant)
+        if body.grant.is_some() {
+            grants::touch(tx, &name, &grant)?;
+        }
+        Ok(())
     })?;
     hub.wake_box(&name);
     let state = hub
@@ -444,6 +526,43 @@ pub async fn command(State(hub): State<Shared>, call: Call) -> ApiResult<Json<Va
         Some(view) => Ok(Json(view)),
         None => Ok(Json(hub.store.read(|conn| command_view(conn, &body.id))?)),
     }
+}
+
+/// Checks a `decision.undo` or `decision.hold` against the request and the decision the hub has.
+/// It changes neither: the request waits again only when its box says so. Returns the grant that
+/// was asked for.
+fn about_a_decision(tx: &Tx<'_>, roster: &Roster, accepted: &AcceptedCommand) -> ApiResult<String> {
+    let unknown = || ApiError::not_found("no such request");
+    let command = &accepted.command;
+    let (about, digest) = command.about_decision().ok_or_else(unknown)?;
+    let row = find(tx.conn, about)?;
+    if row.name != command.box_name {
+        return Err(unknown());
+    }
+    let request = stored_request(&row.signed)?;
+    if request.hold_ms.is_none() {
+        return Err(ApiError::invalid(
+            "the box of this request does not hold decisions: they count at once",
+        ));
+    }
+    // Who may, before what is there. A decision known only from the box's report is not here to
+    // look at; the box checks the command against it.
+    check_decision_command(accepted, roster, &request, None).map_err(|r| refused(&r))?;
+    if row.answer()?.as_deref() != Some(digest) {
+        let mut error = ApiError::new(
+            409,
+            "not_held",
+            "no such answer waits for the box or is held by it",
+        );
+        error.request = Some(view(tx.conn, roster, &accepted.device, &row, true, tx.now)?);
+        return Err(error);
+    }
+    if let Some(decision) = &row.decision {
+        let decision: Verified<Decision> = opened(decision)?;
+        check_decision_command(accepted, roster, &request, Some(&decision))
+            .map_err(|r| refused(&r))?;
+    }
+    Ok(request.subject.grant.clone())
 }
 
 /// `GET /v1/commands/{id}`.
@@ -546,7 +665,8 @@ pub async fn leave(State(hub): State<Shared>, call: Call) -> ApiResult<StatusCod
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Stops passing on what a device that is gone had handed in.
+/// Stops passing on what a device that is gone had handed in. A decision its box holds is the
+/// box's to end, and a take-back still goes out: it can only stop something.
 ///
 /// # Errors
 ///
@@ -556,7 +676,7 @@ pub fn withdraw_work(tx: &Tx<'_>, device: &str) -> ApiResult<()> {
         .conn
         .prepare(
             "SELECT r.id, r.box FROM requests r JOIN decisions d ON d.request = r.id
-             WHERE d.device = ?1 AND r.state = 'submitted'",
+             WHERE d.device = ?1 AND r.state = 'submitted' AND r.held_until IS NULL",
         )?
         .query_map([device], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
@@ -571,7 +691,10 @@ pub fn withdraw_work(tx: &Tx<'_>, device: &str) -> ApiResult<()> {
     }
     let queued: Vec<(String, String, String)> = tx
         .conn
-        .prepare("SELECT id, box, grant_id FROM commands WHERE device = ?1 AND state = 'queued'")?
+        .prepare(
+            "SELECT id, box, grant_id FROM commands
+             WHERE device = ?1 AND state = 'queued' AND request IS NULL",
+        )?
         .query_map([device], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
     for (id, name, grant) in queued {
