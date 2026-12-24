@@ -246,7 +246,9 @@ extension CoreTests {
         @Test func takenBackOnTheHub() async throws {
             for dx in [-200.0, 200] {
                 let rig = try await Rig.live(.quiet)
-                _ = try await rig.hub.addRequest(rig.request(.docsTypo, holdMs: 6000))
+                // Use the maximum contract hold window so slow CI scheduling cannot expire the real wall-clock
+                // hold between the swipe and invoking undo.
+                _ = try await rig.hub.addRequest(rig.request(.docsTypo, holdMs: ApprovalRequest.holdRange.upperBound))
                 let deck = await deck(rig)
                 await until("it is there") { deck.count == 1 }
                 let card = try #require(deck.top)
@@ -254,13 +256,17 @@ extension CoreTests {
                 swipe(deck, dx)
                 await until("it is held") { if case .held = card.phase { deck.outcome != nil } else { false } }
                 await until("it left the list") { rig.session.pending.requests.isEmpty }
-                deck.undo(try #require(deck.outcome))
+                let outcome = try #require(deck.outcome)
+                try #require(
+                    outcome.stage == .undo && !outcome.isQuiet,
+                    "dx=\(dx) stage=\(outcome.stage) quiet=\(outcome.isQuiet) phase=\(card.phase) undoEnds=\(String(describing: card.decision?.undoEnds))")
+                deck.undo(outcome)
                 #expect(!deck.cards.contains { $0 === card })
                 await until("it is back") { deck.top === card && card.isListed }
                 #expect(deck.outcomes.isEmpty && card.stand == .open)
                 #expect(rig.prompts.reasons.count == (dx > 0 ? 1 : 0))
                 #expect(await rig.hub.receivedCommands.count == 1)
-                await rig.advance(by: .seconds(10))
+                await rig.advance(by: .seconds(35))
                 try await Task.sleep(for: .milliseconds(60))
                 #expect(card.stand == .open && deck.count == 1, "it stays there, and nothing was given")
             }
