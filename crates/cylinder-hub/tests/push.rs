@@ -508,9 +508,9 @@ async fn the_log_names_neither_a_request_nor_a_device_token() {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    std::io::BufReader::new(hub.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    // Keep the pipe open: the hub prints a second line in dev mode and panics on a broken pipe.
+    let mut stdout = std::io::BufReader::new(hub.stdout.take().unwrap());
+    stdout.read_line(&mut line).unwrap();
     world.api = Api::new(line.trim().strip_prefix("cy-hub serves ").unwrap()).unwrap();
     let first = world.first_roster(1);
     world.publish(&first).await.ok().unwrap();
