@@ -116,8 +116,24 @@ pub enum TrustError {
     NeverCalled {
         /// The plugin.
         name: String,
-        /// Its providers and listeners that are never called.
+        /// Its kinds and listeners that are never called.
         what: Vec<String>,
+    },
+    /// Another installed plugin has the kind.
+    #[error("plugin `{name}` cannot be installed: {why}")]
+    KindTaken {
+        /// The plugin.
+        name: String,
+        /// Which kind, and whose it is.
+        why: String,
+    },
+    /// The new version lost a kind that still has something to take back.
+    #[error("the new version of plugin `{name}` could not take back what {kinds} handed out")]
+    KindDropped {
+        /// The plugin.
+        name: String,
+        /// The take-back steps it lost, with how much is open.
+        kinds: String,
     },
     /// The plugin uses a name that is cylinder's own.
     #[error("plugin `{name}` cannot be installed: {why}")]
@@ -168,6 +184,8 @@ impl TrustError {
             Self::OpenEffects { .. } => "plugin-open-effects",
             Self::NeverCalled { .. } => "plugin-never-called",
             Self::ReservedName { .. } => "plugin-reserved-name",
+            Self::KindTaken { .. } => "plugin-kind-taken",
+            Self::KindDropped { .. } => "plugin-kind-dropped",
         }
     }
 
@@ -186,13 +204,20 @@ impl TrustError {
                 Some(format!("use `cy plugin upgrade {name} [<source>]`"))
             }
             Self::NeverCalled { .. } => Some(
-                "a plugin that judges requests declares a `[guard]`; plugins cannot issue \
-                 capabilities yet"
+                "a plugin that judges requests declares a `[guard]`; one that gives access hands it \
+                 out per run or per grant and needs no secret of its own"
                     .to_owned(),
             ),
             Self::ReservedName { .. } => Some(
                 "a plugin cannot replace a part of cylinder or look like one; its author has to \
                  rename it"
+                    .to_owned(),
+            ),
+            Self::KindTaken { .. } => {
+                Some("remove that plugin first, if this one is to replace it".to_owned())
+            }
+            Self::KindDropped { .. } => Some(
+                "end the grants that hold them (`cy grant list`), or run `cy gc`, then upgrade"
                     .to_owned(),
             ),
             Self::OpenEffects { .. } => Some(

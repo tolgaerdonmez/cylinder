@@ -43,8 +43,9 @@ pub(super) enum Offer {
 
 /// Works out the [`Offer`] of a request for `request`. A partial approval that leaves out GitHub
 /// access is issued with the App's own tokens, so it is offered only when the App can mint them.
-pub(super) async fn offer(host: &Host, request: &Request) -> Offer {
-    let Some(partial) = partial::offer(&request.capabilities) else {
+/// `along` are the capabilities a plugin marks as coming along with others.
+pub(super) async fn offer(host: &Host, request: &Request, along: &[String]) -> Offer {
+    let Some(partial) = partial::offer(&request.capabilities, along) else {
         return Offer::Whole(None);
     };
     let capabilities = request.parsed();
@@ -104,7 +105,8 @@ pub(super) fn chosen(grant: &Grant, named: Option<&[String]>) -> CyResult<Option
 ///
 /// As [`chosen`].
 pub fn picked(grant: &Grant, only: Option<&[String]>) -> CyResult<Option<Vec<String>>> {
-    let completed = only.map(|only| partial::complete(&grant.request.capabilities, only));
+    let required = grant.partial.as_deref().unwrap_or_default();
+    let completed = only.map(|only| partial::complete(required, only));
     chosen(grant, completed.as_deref())
 }
 

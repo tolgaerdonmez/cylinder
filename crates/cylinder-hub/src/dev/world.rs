@@ -490,6 +490,7 @@ pub(super) fn subject(scenario: &Scenario, grant: &str) -> Subject {
                 .into_iter()
                 .map(|c| c.capability)
                 .collect::<Vec<_>>(),
+            &[],
         ),
     }
 }

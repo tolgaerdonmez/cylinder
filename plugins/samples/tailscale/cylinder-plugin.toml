@@ -1,0 +1,29 @@
+# NOT USABLE YET: it needs the secret of an OAuth client for itself, and `cy` cannot keep a secret for
+# a plugin yet, so `cy plugin add` refuses it. That follows; until then it is an example to read.
+#
+# A kind for a real system: `tailscale:<tag>#join` hands every `cy run` an auth key of its own for
+# your tailnet. The key works once, makes an ephemeral device with that one tag and is deleted when
+# the run exits. What the device may reach is up to the access rules of your tailnet: write them so
+# that the tag reaches little, because that limit holds whatever happens on the box.
+# It needs `python3` on PATH and an OAuth client of Tailscale with the scope `auth_keys` for
+# the tag. See "The Tailscale example" in docs/guide.md.
+name = "tailscale"
+version = "1.0.0"
+description = "Devices on your tailnet, one auth key per run"
+author = "cylinder"
+command = ["python3", "-I", "-B", "-u", "plugin.py"]
+intents = ["creates and deletes auth keys at api.tailscale.com"]
+
+[providers.tailscale]
+description = "tailscale:<tag>#join"
+secrets = ["oauth_client_secret"]
+
+[providers.tailscale.access.join]
+words = "Join your tailnet as a device with the tag {resource}"
+reach = "write"
+variables = ["TS_AUTHKEY"]
+
+[config]
+client_id = "string" # the OAuth client's id; its secret is no setting
+tailnet = "string?"  # "-", the tailnet of the OAuth client, without it
+api = "string?"      # for tests: another address of the API

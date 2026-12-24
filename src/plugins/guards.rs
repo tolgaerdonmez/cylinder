@@ -36,7 +36,8 @@ pub const DEFAULT_LIMIT: Duration = Duration::from_secs(5);
 pub const LIMITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
 /// The shortest lifetime a guard may set.
 pub const MIN_TTL_MS: i64 = 5 * MINUTE;
-/// Set in a guard's environment, so that a `cy` it calls does not ask the guards again.
+/// Set in the environment of a plugin that judges requests or hands out access, so that a `cy` it
+/// calls does not ask the guards again.
 const INSIDE: &str = cylinder_plugin_host::INSIDE_VAR;
 
 /// The code of a request a guard denied.
@@ -274,7 +275,7 @@ impl Guards {
         if !app.is_privileged() && std::env::var_os(INSIDE).is_some() {
             return Err(CyError::new(
                 "grant.asked_by_guard",
-                "a guard cannot ask for a decision: it would be asked about its own question",
+                "a plugin that is asked about a request, or for access, cannot ask for a decision",
             ));
         }
         let runtime = Runtime::new();
@@ -335,7 +336,7 @@ impl Guards {
 }
 
 /// Why there is no answer, in cylinder's words. What the plugin wrote stands in quotes.
-fn why(e: &HostError, limit: Duration) -> String {
+pub(super) fn why(e: &HostError, limit: Duration) -> String {
     match e {
         HostError::Timeout { .. } => format!("did not answer within {} s", limit.as_secs()),
         HostError::Crashed { status, .. } => format!("stopped before it answered ({status})"),

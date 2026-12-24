@@ -4,7 +4,9 @@
 //! it - an event, not a poll. When the grant carries `secret:` keys, they are read through the
 //! `secrets` service first and handed to the command as `0400` files under
 //! `$CYLINDER_SECRETS_DIR` or as the variables the grant's profile names (see
-//! [`crate::delivery`]); the directory is removed as soon as the command exits. With
+//! [`crate::delivery`]); the directory is removed as soon as the command exits. When a plugin stands
+//! behind a capability, it is asked for what this run receives, and asked to take it back when the
+//! command exits (see [`crate::plugins::kinds`]). With
 //! `--end-on-exit` the wrapper holds the grant's run lock while the command runs and ends the
 //! grant as soon as the command exits, however it exits. If the wrapper itself is killed, the
 //! kernel drops the lock with it and the next non-hot `cy` call (or the boot-time `cy gc`) ends
@@ -26,10 +28,12 @@ use crate::grant::{self, Grant, KERNEL, Scope, scope};
 use crate::host::Host;
 use crate::kernel::Capability;
 use crate::output::{self, CyError, CyResult};
+use crate::plugins::kinds::{self, RunAccess};
 use crate::privileged::client::Client;
 use crate::privileged::request::Op;
 use crate::privileged::worker::{self, Launch};
 use crate::project::ProjectId;
+use crate::redact::Secret;
 use crate::secrets::SecretSet;
 use crate::workspace;
 
@@ -107,22 +111,68 @@ async fn start_local(
         return Err(busy(grant_id));
     };
     // Before anything changes the grant: a secret that cannot be delivered starts nothing.
-    let delivered = deliver(app, &journal, &grant).await?;
-    // Starting a worker is a privileged call: it slides the grant.
-    grant::slide(&journal, &grant, app.clock.now_ms())?;
-    if end_on_exit {
-        grant::mark_end_on_exit(&journal, &grant.id)?;
-    }
+    let mut delivered = deliver(app, &journal, &grant).await?;
     let env = child_env(app, &grant)?;
-    // Last, when nothing of ours can fail any more: this uses the run of a `once` grant.
-    scope::start_run(&journal, &grant, &command, app.clock.now_ms())?;
+    // The same for the files of plugins, so that none hands out what this box cannot deliver.
+    if delivered.dir.is_none() && grant.offered().iter().any(|o| !o.files.is_empty()) {
+        delivered.dir = Some(delivery::Dir::create(&app.workspace_dir(&grant.id))?);
+    }
+    let access = match kinds::for_run(app, &journal, &grant).await? {
+        Some((access, given)) => {
+            delivered.given = given.variables;
+            Some((access, given.files))
+        }
+        None => None,
+    };
+    let ready = (|| {
+        for (name, value) in access.iter().flat_map(|(_, files)| files) {
+            let dir = delivered.dir.as_ref();
+            let dir = dir.ok_or_else(|| CyError::internal("no directory for a plugin's file"))?;
+            dir.write_plain(name, value.expose().as_bytes())?;
+        }
+        // Starting a worker is a privileged call: it slides the grant.
+        grant::slide(&journal, &grant, app.clock.now_ms())?;
+        if end_on_exit {
+            grant::mark_end_on_exit(&journal, &grant.id)?;
+        }
+        // Last, when nothing of ours can fail any more: this uses the run of a `once` grant.
+        scope::start_run(&journal, &grant, &command, app.clock.now_ms())
+    })();
+    let access = access.map(|(access, _)| access);
+    if let Err(e) = ready {
+        if let Some(access) = &access {
+            take_back(app, access).await;
+        }
+        return Err(e);
+    }
     Ok(Started {
         command,
         env,
         lock,
         delivered,
+        access,
         ends: end_on_exit || grant.scope == Some(Scope::Once),
     })
+}
+
+/// Asks the plugins to take back what a run received. What they cannot is printed: the next `cy`
+/// command tries again, and so does the end of the grant.
+async fn take_back(app: &App, access: &RunAccess) {
+    let left = match app.journal() {
+        Ok(journal) => access.take_back(app, &journal).await,
+        Err(e) => Err(e),
+    };
+    match left {
+        Ok(left) => {
+            for l in left {
+                output::errln(&format!("cy: {l}. It may still work; `cy gc` tries again"));
+            }
+        }
+        Err(e) => output::errln(&format!(
+            "cy: taking back what the run received failed: {}; `cy gc` tries again",
+            e.message
+        )),
+    }
 }
 
 /// A run that may start its command.
@@ -135,6 +185,8 @@ struct Started {
     lock: std::fs::File,
     /// Its secrets.
     delivered: Delivered,
+    /// What plugins handed to it, to be taken back.
+    access: Option<RunAccess>,
     /// Whether the grant ends when the command exits.
     ends: bool,
 }
@@ -211,6 +263,7 @@ fn start_privileged(
         env,
         lock,
         delivered: Delivered::default(),
+        access: None,
         ends: end_on_exit || once,
     })
 }
@@ -223,6 +276,8 @@ struct Delivered {
     sets: Vec<SecretSet>,
     /// `(variable, index into sets, file, key)`.
     vars: Vec<(String, usize, String, String)>,
+    /// Variables from plugins.
+    given: Vec<(String, Secret)>,
 }
 
 impl Delivered {
@@ -234,6 +289,9 @@ impl Delivered {
             if let Some(value) = self.sets[*set].get(file, key) {
                 cmd.env(name, value.expose());
             }
+        }
+        for (name, value) in &self.given {
+            cmd.env(name, value.expose());
         }
     }
 }
@@ -353,8 +411,8 @@ fn short(commit: &str) -> &str {
 ///
 /// # Errors
 ///
-/// An inactive or used grant, a busy run lock, a granted secret that cannot be read or written, or a
-/// command that cannot start.
+/// An inactive or used grant, a busy run lock, a granted secret that cannot be read or written, a
+/// plugin that does not hand out its access, or a command that cannot start.
 pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) -> CyResult<u8> {
     // On a box with a worker user, who may start the job and as whom is settled before the
     // grant is touched.
@@ -367,6 +425,7 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
         env,
         lock,
         mut delivered,
+        access,
         ends,
     } = match app.client() {
         Some(client) => start_privileged(client, grant_id, end_on_exit, argv, &launch)?,
@@ -380,15 +439,14 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
-            if ends {
-                end(app, grant_id, lock).await?;
-            }
+            finish(app, grant_id, access.as_ref(), ends, lock).await?;
             return Err(CyError::new("run.spawn", format!("{program}: {e}")));
         }
     };
     // The child has its copy; cylinder's values are wiped now (the files stay until it exits).
     drop(cmd);
     delivered.sets.clear();
+    delivered.given.clear();
     let pid = child.id();
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .map_err(CyError::internal)?;
@@ -419,10 +477,26 @@ pub async fn run(app: &App, grant_id: &str, end_on_exit: bool, argv: &[String]) 
         .map(|c| u8::try_from(c).unwrap_or(1))
         .or_else(|| status.signal().map(|s| u8::try_from(128 + s).unwrap_or(1)))
         .unwrap_or(1);
-    if ends {
-        end(app, grant_id, lock).await?;
-    }
+    finish(app, grant_id, access.as_ref(), ends, lock).await?;
     Ok(code)
+}
+
+/// What follows a run, while its run lock is still held: the end of the grant, which takes back what
+/// the run received with everything else, or only that.
+async fn finish(
+    app: &App,
+    grant_id: &str,
+    access: Option<&RunAccess>,
+    ends: bool,
+    lock: std::fs::File,
+) -> CyResult<()> {
+    if ends {
+        return end(app, grant_id, lock).await;
+    }
+    if let Some(access) = access {
+        take_back(app, access).await;
+    }
+    Ok(())
 }
 
 /// Ends the grant after its run and then lets go of its run lock. A failure is printed: the next

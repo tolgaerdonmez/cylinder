@@ -39,6 +39,11 @@ description = "Refuses what is named forbidden"
 [providers.sample-ts]
 description = "Issues fake tokens"
 
+[providers.sample-ts.access.read]
+words = "Read the sample {resource}"
+reach = "read"
+variables = ["SAMPLE_TOKEN"]
+
 [compensators."conformance-ts.cleanup"]
 version = 1
 payload = { item = "string" }

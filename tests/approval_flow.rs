@@ -32,7 +32,7 @@ impl Flow {
     /// A box with approvals on, and its hub. With `local`, the hub starts the box's sync.
     async fn new(local: bool) -> Self {
         let env = Env::with(&Setup {
-            extra_config: "[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]\n".to_owned(),
+            extra_config: "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n".to_owned(),
             ..Setup::default()
         });
         let secret = cylinder::secrets::Value::new(PASSPHRASE.to_owned());

@@ -130,6 +130,14 @@ export interface Verdicts {
   reason?: string;
 }
 
+/** What a kind hands out: the variables and files its manifest declares for the access. */
+export interface HandedOut {
+  variables?: Record<string, string>;
+  files?: Record<string, string>;
+  /** What the take-back step needs: an id at the other system, never a credential. */
+  handle?: Json;
+}
+
 type Mode = "emit" | "parallel" | "serial" | "waterfall";
 
 /** A plugin under construction: register handlers, then `serve()`. */
@@ -137,7 +145,7 @@ export class Plugin {
   private services = new Map<string, Handler<[Context, Json], Json>>();
   private listeners = new Map<string, { mode: Mode; fn: (...a: any[]) => any }>();
   private commands = new Map<string, Handler<[Context, string[]], Json>>();
-  private providers = new Map<string, Handler<[Context, Json], Json>>();
+  private providers = new Map<string, Handler<[Context, Json], HandedOut>>();
   private compensators = new Map<string, Handler<[Context, Json], void>>();
   private review?: Handler<[Context, Json], Verdicts | null | undefined | void>;
   protocolVersion: string = PROTOCOL_VERSION;
@@ -159,7 +167,12 @@ export class Plugin {
     return this;
   }
 
-  provider(name: string, fn: Handler<[Context, Json], Json>): this {
+  /**
+   * Hands out access for one capability of a kind. `params` has `capability`, `run`, `expires_at`,
+   * `fiber.record` (the grant, the job, the box) and `secrets`. It is taken back by the compensator
+   * of `<plugin>.<name>.revoke`, which gets the handle.
+   */
+  provider(name: string, fn: Handler<[Context, Json], HandedOut>): this {
     this.providers.set(name, fn);
     return this;
   }

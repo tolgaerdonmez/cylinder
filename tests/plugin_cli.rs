@@ -411,16 +411,18 @@ fn removing_a_plugin_with_open_effects_is_refused() {
     let b = Box::new();
     b.install(&b.sample());
     plant(&b, None);
-    for command in ["remove", "disable"] {
-        let out = b.run(&["plugin", command, "conformance-py"]);
-        assert_eq!(out.status.code(), Some(1), "{command}");
-        let stderr = text(&out.stderr);
-        assert!(
-            stderr.contains("still has 1 open durable effect(s) (conformance-py.cleanup)"),
-            "{stderr}"
-        );
-        assert!(stderr.contains("--abandon"), "{stderr}");
-    }
+    let out = b.run(&["plugin", "remove", "conformance-py"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("still has 1 open durable effect(s) (conformance-py.cleanup)"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--abandon"), "{stderr}");
+    // Disabling is always possible: what undoes the effects stays.
+    let out = b.run(&["plugin", "disable", "conformance-py"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("still has open effects"));
     assert!(b.owner().contains("[plugins.conformance-py]"));
     let out = b.run(&["plugin", "remove", "conformance-py", "--abandon"]);
     assert_eq!(out.status.code(), Some(3), "abandon is strong by default");
@@ -533,8 +535,112 @@ fn gc_and_doctor_use_plugin_compensators() {
     b.run(&["doctor", "--json"]);
 }
 
-/// A plugin that listens for requests or issues capabilities is never called for either in this
-/// version, so it is not installed, not upgraded to and not switched on.
+/// The tables of a kind `NAME`, whose access is the grant itself.
+const KIND: &str = "[providers.NAME]\nper = \"grant\"\n[providers.NAME.access.use]\n\
+                    words = \"Use {resource}\"\nreach = \"write\"\n";
+
+/// Everything a plugin can do in a grant is shown before the owner says yes, also when he does not.
+#[test]
+fn shows_guard_and_kinds() {
+    let b = Box::new();
+    let kind = "[guard]\ndescription = \"No joins at night\"\n\
+                [providers.tailnet]\n\
+                [providers.tailnet.access.join]\n\
+                words = \"Join your tailnet with the tag {resource}\"\nreach = \"write\"\n\
+                lowest = \"word\"\nvariables = [\"TS_AUTHKEY\"]\n";
+    let dir = python_fixture(&b.path().join("src"), "tailnet", kind, "");
+    let add = ["plugin", "add", dir.to_str().unwrap(), "--unsigned"];
+    let out = b.run(&add);
+    assert_eq!(out.status.code(), Some(3), "strong by default");
+    let shown = text(&out.stdout) + &text(&out.stderr);
+    for part in [
+        "guard: asked about every new request",
+        "the request is refused: No joins at night",
+        "kind tailnet: hands out access for each run and takes it back",
+        "kind tailnet#join: \"Join your tailnet with the tag {resource}\"; write access; at least \
+         word; a run receives TS_AUTHKEY",
+    ] {
+        assert!(shown.contains(part), "{part}\n{shown}");
+    }
+    assert_eq!(b.owner(), "");
+
+    // The rules it suggests are text for the owner; none of them is written.
+    b.policy(ALLOW_INSTALL);
+    let out = b.run(&add);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("[[rule]]\ncapability = \"tailnet:*#join\"\nverdict = \"word\""),
+        "{}",
+        text(&out.stdout)
+    );
+    let policy = std::fs::read_to_string(b.config().join("policy.toml")).unwrap();
+    assert_eq!(policy, ALLOW_INSTALL);
+}
+
+#[test]
+fn upgrade_shows_added_access() {
+    let b = Box::new();
+    let src = b.path().join("src");
+    let kind = KIND.replace("NAME", "web");
+    b.install(&python_fixture(&src.join("v1"), "web", &kind, ""));
+    let more = format!(
+        "{kind}[providers.web.access.wipe]\nwords = \"Delete everything on {{resource}}\"\n\
+         reach = \"admin\"\n"
+    );
+    let v2 = python_fixture(&src.join("v2"), "web", &more, "");
+    let up = [
+        "plugin",
+        "upgrade",
+        "web",
+        v2.to_str().unwrap(),
+        "--unsigned",
+    ];
+    let before = b.owner();
+    b.policy("");
+    let out = b.run(&up);
+    assert_eq!(out.status.code(), Some(3));
+    let shown = text(&out.stdout) + &text(&out.stderr);
+    assert!(
+        shown.contains(
+            "added kinds: kind web#wipe: \"Delete everything on {resource}\"; admin access"
+        ),
+        "{shown}"
+    );
+    assert_eq!(
+        b.owner(),
+        before,
+        "the pin moves only when the owner says so"
+    );
+    b.policy(ALLOW_INSTALL);
+    assert_eq!(b.run(&up).status.code(), Some(0));
+    assert_ne!(b.owner(), before);
+}
+
+/// `web` and `web-app` may both be called what they are, but one kind belongs to one plugin.
+#[test]
+fn a_kind_of_another_plugin_is_refused() {
+    let b = Box::new();
+    let src = b.path().join("src");
+    b.install(&python_fixture(
+        &src,
+        "web",
+        &KIND.replace("NAME", "web-app"),
+        "",
+    ));
+    let before = b.owner();
+    let second = python_fixture(&src, "web-app", &KIND.replace("NAME", "web-app"), "");
+    let out = b.run(&["plugin", "add", second.to_str().unwrap(), "--unsigned"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("the kind `web-app` belongs to the installed plugin `web`"),
+        "{said}"
+    );
+    assert_eq!(b.owner(), before);
+}
+
+/// A plugin that listens for requests, or whose access is used only inside its own command, is never
+/// called for either in this version, so it is not installed, not upgraded to and not switched on.
 #[test]
 fn a_plugin_nothing_would_call_is_refused() {
     let b = Box::new();
@@ -550,8 +656,8 @@ fn a_plugin_nothing_would_call_is_refused() {
         ("p2", listens("lease/minted"), "listener on `lease/minted`"),
         (
             "p3",
-            "[providers.p3]\ndescription = \"x\"".to_owned(),
-            "provider `p3`",
+            KIND.replace("NAME", "p3").replace("grant", "command"),
+            "kind `p3` with `per = \"command\"`",
         ),
     ] {
         let dir = python_fixture(&src, name, &manifest, "");
@@ -594,7 +700,7 @@ fn reserved_names() {
         ("githab", "", "`githab` looks like the built-in `github`"),
         (
             "mirror",
-            "[providers.github]\ndescription = \"x\"",
+            &KIND.replace("NAME", "github"),
             "the kind `github` is the name of a built-in part",
         ),
         (

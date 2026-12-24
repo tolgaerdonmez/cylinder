@@ -67,7 +67,7 @@ fn every_command_prints_one_json_document() {
 #[test]
 fn strong_request_never_waits_for_input() {
     let env = Env::with(&support::Setup {
-        extra_config: "[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]\n".to_owned(),
+        extra_config: "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n".to_owned(),
         ..support::Setup::default()
     });
     let started = std::time::Instant::now();

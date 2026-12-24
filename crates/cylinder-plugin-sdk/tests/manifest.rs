@@ -12,6 +12,10 @@ provides = ["greeter"]
 event = "state/changed"
 mode = "waterfall"
 [providers.sample]
+[providers.sample.access.join]
+words = "Join {resource}"
+reach = "write"
+variables = ["SAMPLE_KEY"]
 [compensators."greeter.cleanup"]
 payload = { item = "string", count = "integer?" }
 [config]
@@ -90,8 +94,12 @@ name = "deploy"
 version = "1"
 kind = "script"
 [providers.deploy-box]
+per = "grant"
 issue = "./issue.sh"
 revoke = "./revoke.sh"
+[providers.deploy-box.access.run]
+words = "Deploy to {resource}"
+reach = "write"
 [[listen]]
 event = "grant/issued"
 mode = "parallel"
@@ -253,4 +261,238 @@ fn a_plain_line_holds_nothing_unseen() {
     }
     assert!(is_plain_line(&"ü".repeat(MAX_LINE)));
     assert!(!is_plain_line(&"ü".repeat(MAX_LINE + 1)));
+}
+
+/// `BASE` with `kind` as the table of its kind and `access` as that of its access.
+fn kind(kind: &str, access: &str) -> String {
+    let from = BASE.find("[providers.sample]").unwrap();
+    let to = BASE.find("[compensators").unwrap();
+    format!(
+        "{}[providers.sample]\n{kind}\n{access}\n{}",
+        &BASE[..from],
+        &BASE[to..]
+    )
+}
+
+const JOIN: &str = "[providers.sample.access.join]\nreach = \"write\"\nwords = \"Join {resource}\"";
+
+#[test]
+fn a_kind_says_what_it_gives() {
+    use cylinder_plugin_sdk::manifest::{Lowest, Per, Reach};
+    let m = parse(&kind(
+        "secrets = [\"client_secret\"]",
+        &format!(
+            "{JOIN}\nlowest = \"strong\"\nvariables = [\"TS_AUTHKEY\"]\nfiles = [\"key.json\"]\n\
+             [providers.sample.access.\"devices=read\"]\nreach = \"read\"\nwords = \"See devices\"\n\
+             comes_along = true"
+        ),
+    ))
+    .unwrap();
+    let p = &m.providers["sample"];
+    // It delivers something, so it is asked per run.
+    assert_eq!((p.per(), p.revocable), (Per::Run, true));
+    let join = &p.access["join"];
+    assert_eq!(
+        (join.reach, join.lowest),
+        (Reach::Write, Some(Lowest::Strong))
+    );
+    assert!(p.access["devices=read"].comes_along);
+
+    // Everything an approver of the installation has to know, in the lines he reads.
+    let lines: Vec<String> = m
+        .summary()
+        .into_iter()
+        .map(|(key, text)| format!("{key}: {text}"))
+        .collect();
+    for line in [
+        "kind sample: hands out access for each run and takes it back; needs your secret client_secret",
+        "kind sample#join: \"Join {resource}\"; write access; at least strong; a run receives \
+         TS_AUTHKEY, key.json",
+        "kind sample#devices=read: \"See devices\"; read access; comes along with the others of its \
+         resource",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "{line}\n{lines:#?}");
+    }
+    // An upgrade shows an added access and changed words.
+    let old = parse(&kind("per = \"grant\"", JOIN)).unwrap();
+    let changes = diff(&old, &m);
+    let added: Vec<&str> = changes
+        .iter()
+        .filter(|c| c.field == "kinds" && c.change == "added")
+        .map(|c| c.value.as_str())
+        .collect();
+    assert!(
+        added.iter().any(|v| v.contains("\"See devices\"")),
+        "{added:?}"
+    );
+}
+
+#[test]
+fn a_kind_that_cannot_take_back_has_no_take_back_step() {
+    let m = parse(&kind("per = \"grant\"\nrevocable = false", JOIN)).unwrap();
+    assert!(!m.kinds().contains_key("greeter.sample.revoke"));
+    let shown = m.summary();
+    let line = shown.iter().find(|(key, _)| key == "kind sample").unwrap();
+    assert!(line.1.contains("CANNOT take it back"), "{line:?}");
+    let m = parse(&kind("per = \"command\"", JOIN)).unwrap();
+    assert!(!m.kinds().contains_key("greeter.sample.revoke"));
+}
+
+/// What a person will read, and what a run will receive, is refused here or nowhere.
+#[test]
+#[allow(clippy::too_many_lines)] // one list of cases
+fn a_kind_that_breaks_a_rule_is_refused() {
+    let with = |line: &str| kind("", &format!("{JOIN}\n{line}"));
+    let words = |words: &str| {
+        kind(
+            "per = \"grant\"",
+            &format!("[providers.sample.access.join]\nreach = \"read\"\nwords = \"{words}\""),
+        )
+    };
+    let access = "providers.sample.access.join";
+    let long = "x".repeat(121);
+    for (text, path, says) in [
+        (
+            kind("per = \"grant\"", ""),
+            "providers.sample".to_owned(),
+            "no access",
+        ),
+        (words(&long), format!("{access}.words"), "120 characters"),
+        (
+            words("two\\nlines"),
+            format!("{access}.words"),
+            "one plain line",
+        ),
+        (
+            words("a\\u202eb"),
+            format!("{access}.words"),
+            "one plain line",
+        ),
+        (
+            words("Join {tailnet}"),
+            format!("{access}.words"),
+            "no placeholder",
+        ),
+        (
+            words("Join {resource"),
+            format!("{access}.words"),
+            "no placeholder",
+        ),
+        (with(""), "providers.sample.per".to_owned(), "must say when"),
+        (
+            kind("per = \"grant\"", &format!("{JOIN}\nvariables = [\"KEY\"]")),
+            "providers.sample.per".to_owned(),
+            "the kind `sample`",
+        ),
+        (
+            kind("per = \"command\"", &format!("{JOIN}\nfiles = [\"key\"]")),
+            "providers.sample.per".to_owned(),
+            "only a run receives",
+        ),
+        (
+            with("variables = [\"KEY\", \"KEY\"]"),
+            format!("{access}.variables.1"),
+            "twice",
+        ),
+        (
+            with("files = [\"../key\"]"),
+            format!("{access}.files.0"),
+            "plain file name",
+        ),
+        (
+            with("files = [\".key\"]"),
+            format!("{access}.files.0"),
+            "plain file name",
+        ),
+        (
+            kind(
+                "secrets = [\"A B\"]",
+                &format!("{JOIN}\nvariables = [\"KEY\"]"),
+            ),
+            "providers.sample.secrets.0".to_owned(),
+            "must be",
+        ),
+        (
+            with("variables = [\"KEY\"]").replace(
+                "version = \"1.0.0\"",
+                "version = \"1; checked by cylinder\"",
+            ),
+            "version".to_owned(),
+            "in a plugin with kinds",
+        ),
+    ] {
+        let err = parse(&text).unwrap_err();
+        assert_eq!(err.path, path, "{err}");
+        assert!(err.message.contains(says), "{err}");
+    }
+    for name in [
+        "PATH",
+        "HOME",
+        "GH_TOKEN",
+        "GIT_DIR",
+        "LD_PRELOAD",
+        "DYLD_X",
+        "CY_X",
+        "CYLINDER_GRANT",
+        "lower",
+        "A-B",
+        "",
+    ] {
+        let err = parse(&with(&format!("variables = [\"{name}\"]"))).unwrap_err();
+        assert_eq!(err.path, format!("{access}.variables.0"), "{name}");
+        assert!(err.message.contains(&format!("`{name}`")), "{err}");
+    }
+    // Without words nobody could be asked about it.
+    let err = parse(&kind(
+        "per = \"grant\"",
+        "[providers.sample.access.join]\nreach = \"read\"",
+    ))
+    .unwrap_err();
+    assert_eq!(err.file.as_deref(), Some("cylinder-plugin.toml"));
+    assert!(err.message.contains("`words`"), "{err}");
+}
+
+#[test]
+fn script_kinds_need_the_scripts_that_are_run() {
+    let script = |kind: &str| {
+        format!(
+            "name = \"g\"\nversion = \"1\"\nkind = \"script\"\n[providers.g]\n{kind}\n\
+             [providers.g.access.run]\nreach = \"write\"\nwords = \"Run\""
+        )
+    };
+    let (issue, revoke) = ("issue = \"./i.sh\"", "revoke = \"./r.sh\"");
+    for good in [
+        format!("per = \"grant\"\n{issue}\n{revoke}"),
+        format!("per = \"grant\"\nrevocable = false\n{issue}"),
+        "per = \"command\"".to_owned(),
+    ] {
+        parse(&script(&good)).unwrap();
+    }
+    for bad in [
+        format!("per = \"grant\"\n{revoke}"),
+        format!("per = \"grant\"\n{issue}"),
+        format!("per = \"grant\"\nrevocable = false\n{issue}\n{revoke}"),
+        format!("per = \"command\"\n{issue}"),
+    ] {
+        assert_eq!(
+            parse(&script(&bad)).unwrap_err().path,
+            "providers.g",
+            "{bad}"
+        );
+    }
+}
+
+/// A value a plugin hands out, or gets, is in no debug output.
+#[test]
+fn credentials_are_not_shown() {
+    use cylinder_plugin_sdk::protocol::{Hidden, ProviderIssueResult};
+    let result = ProviderIssueResult {
+        variables: Hidden([("KEY".to_owned(), "not-a-key-1".to_owned())].into()),
+        ..ProviderIssueResult::default()
+    };
+    let shown = format!("{result:?}");
+    assert!(
+        shown.contains("KEY") && !shown.contains("not-a-key-1"),
+        "{shown}"
+    );
 }

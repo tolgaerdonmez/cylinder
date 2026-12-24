@@ -140,8 +140,9 @@ A box and the hub cannot see any of this: the signature is the same.
   - `capabilities[].access`: `read`, `write` or `admin`.
   - `capabilities[].severity` and `prompt.severity`: `normal`, `elevated` or `high`. `high` = admin access, or the owner's policy marks this capability `strong`. `elevated` = write access, or `word`. `prompt.severity` is the highest of the capabilities.
   - `risk[].level`: `info`, `warn` or `danger`. `labels` are the owner's own words (free text): show them, do not interpret them.
-  - `capabilities[].text`: the capability in plain words, written by cylinder ("Change code in acme/lib"). For a capability cylinder has no words for, it is the capability string itself. Show `text` first and the exact `capability` with it or one tap away.
-- `title`, `text`, `risk` and `severity` are written by cylinder. `requester.job`, `requester.harness` and `prompt.explanation` come from the agent.
+  - `capabilities[].text`: the capability in plain words, written by cylinder ("Change code in acme/lib"). For a capability cylinder has no words for, it is the capability string itself. Show `text` first and the exact `capability` with it or one tap away. For a capability of an installed plugin the words are the plugin's, and cylinder puts `Plugin <name>: ` before them.
+  - `capabilities[].plugin` (since 1.13): `{ "name": "tailscale", "version": "1.0.0" }`, the installed plugin that stands behind this capability and wrote its words. Left out for cylinder's own. `text` then starts with `Plugin <name>: `; a request where it does not is `malformed`. The words come from the version the owner installed, never from a running plugin. Show them as the plugin's and not as cylinder's, with the exact `capability` and cylinder's risk line about the plugin on the same screen. `access`, `severity`, `verdict` and every line of `risk` are cylinder's.
+- `title`, `risk`, `severity` and, without `plugin`, `text` are written by cylinder. `requester.job`, `requester.harness` and `prompt.explanation` come from the agent.
 - **`prompt.explanation` is always present.** `what` (at most 160 characters) says what the agent wants to do; `why` (at most 400) says why it needs this access. Each is one line of plain text: line breaks and control characters become spaces. A grant that needs the owner is refused without both (`grant.explanation_missing`), so a request never reaches a device unexplained.
 - **Always on the decision screen:** box and requester; tier; the explanation, marked as the agent's; each capability with text, verdict, access and labels; risk lines; lifetime and mode; time left. The order is the app's choice within rule 6. One tap further: raw JSON, digest, box key fingerprint. A terminal prompt keeps the explanation last.
 
@@ -513,6 +514,7 @@ Counts of grants decided that day (hub's local date), per box.
 - `state`: `pending`, `approved`, `active`, `ended`, `expired`, `denied`, `failed`.
 - `tier` is `auto`, `word` or `strong`; a grant that policy denied has `deny`.
 - `refused`: what a partial approval left out, in the shape of `capabilities`, which then holds only what was allowed; `repos` and `mode` are what the grant has now. `[]` when nothing was left out, also for a grant that waits or was denied as a whole; `null` from a box older than 1.11.
+- `capabilities` and `refused` carry `plugin` as in 4.1 for a capability of an installed plugin (since 1.13).
 - `plugin`: the installed plugin whose guard refused it; `decided_by` is then `plugin`. `null` otherwise, and from a hub or a box older than 1.12.
 - `decided_at`: when it was approved or denied, by a person or by policy; `null` before that, and from a box older than 1.11.
 - `scope`: `once`, `job` or `null`, and `command`: the array or `null` (4.1). `children` lists a grant's extensions and its grants for one run.
@@ -611,7 +613,7 @@ A hub without a push key answers `501 push_unavailable`, and `features.push` is 
 
 ## 7. Test vectors, software keys, reference server
 
-- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `request-grant-job.json` (a job's request with `command`, `scopes` and `once_ttl_ms`), `decision-approve.json`, `decision-approve-scope.json` (one decision per scope for that request), `request-grant-partial.json` (requests that can be approved in part), `decision-approve-partial.json` (partial approvals), `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`, a scope that was not offered, an unknown scope, lists of capabilities that break 4.2). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
+- Vectors: `crates/cylinder-approval/vectors/v1/*.json` in the cylinder repository, readable without Rust: `request-grant.json`, `request-grant-job.json` (a job's request with `command`, `scopes` and `once_ttl_ms`), `decision-approve.json`, `decision-approve-scope.json` (one decision per scope for that request), `request-grant-partial.json` (requests that can be approved in part), `decision-approve-partial.json` (partial approvals), `request-grant-plugin.json` (requests with capabilities of installed plugins), `decision-deny.json`, `command-grant-end.json`, `roster.json`, `pairing.json` (claim bytes, MAC, signatures, the six words), `box-pairing.json` (the box's pairing call; not used by apps), `api-auth.json` (the signed bytes of example calls), `negative.json` (bad signature, wrong digest, expired, replayed, wrong box, unknown field, auth key used for `approve`, a scope that was not offered, an unknown scope, lists of capabilities that break 4.2, a plugin's words that are not marked). Each file carries the test private keys it uses. There is no sealed-envelope vector: milestone 1 has no envelope.
 - Software keys: every operation works with a plain P-256 key. `presence` is what the device declares; the hub cannot check it.
 - Reference server: `cy-hub serve --dev --dir <empty folder>` runs the real hub with no cylinder state. `cy-hub dev box …` plays a box (creates signed requests, reports grants and activity, applies decisions) and `cy-hub dev device …` plays a device with software keys. Use it instead of a fake once it exists; until then build the fake from this file.
 
@@ -754,6 +756,12 @@ The full description is in the OpenSpec change `remote-approval` (`design.md`, s
   - `decided_by: "plugin"` on grants and events, `plugin` on grants (5.3); a box says it so that an older hub takes it (appendix).
   - A kubeconfig that a guard refused is an event of its own (`k8s.view.refused`, `k8s.role.refused`), `notable`; an older hub lists it as `routine`.
   - What a guard raised or shortened stands in `prompt.risk` as one line per plugin, so an older app shows it.
+- 2026-12-23, 1.13: an installed plugin can stand behind a capability. Additions only.
+  - `prompt.capabilities[].plugin` with the plugin's name and version (4.1), also on grants (5.3). `text` starts with `Plugin <name>: `, so an older app shows whose words they are.
+  - A request with such a capability has a line in `prompt.risk` that names the plugin and its version, and one of level `danger` when what it hands out cannot be taken back.
+  - Such capabilities can be in `subject.partial` like any other. `required` may name some of them: a plugin can say that an access comes along with the others of its resource.
+  - Event `grant.access.issued` (`routine`): a plugin handed out access; `detail` names the plugin and the capability.
+  - Vector `request-grant-plugin.json` and negative cases (section 7).
 - 2026-12-23, 1.15: the hub pushes. No new field, path or code; the text of 5.3 "Push target" says what is true now.
   - `features.push` is `true` while the hub holds a key that Apple takes. `501 push_unavailable` also names a missing key for the environment and a registration that Apple refused (5.2, 5.3).
   - The unit of `apns-expiration`; the background push also for expired and withdrawn requests, and not kept for a phone that is away (5.3).

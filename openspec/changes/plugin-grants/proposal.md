@@ -16,7 +16,7 @@ The owner wants them in, with four rules: a plugin can never widen what anyone g
 - **BREAKING: built-in names are reserved.** A plugin can no longer provide `github`, `secret`, `k8s`, `ssh-keys`, `policy` or `cylinder` capabilities, nor a service the host provides. The promise that a plugin can replace the GitHub plugin goes away, with `[kernel] allow_policy_replacement`, `policy_provider` and `approvals_provider`.
 - **BREAKING: a capability nobody stands behind is refused.** A profile that names `deploy:web#run` with no installed kind `deploy` no longer becomes an active grant that gives nothing.
 - **BREAKING: turning off or removing a plugin that has a guard needs the owner** (`cylinder:plugins/<name>#disable`, `strong` by default).
-- **Contract 1.12**, additions only: `prompt.capabilities[].plugin`, `requester.via_plugin`, `decided_by: "plugin"` with `plugin`, and (last piece) `requester.role: "plugin"`.
+- **Contract 1.12** (piece 1, built), additions only: `decided_by: "plugin"` with `plugin`. **Contract 1.13 and later**, additions only: `prompt.capabilities[].plugin`, `requester.via_plugin`, and (last piece) `requester.role: "plugin"`.
 - **On a box with `cy-priv`** plugins run under a user of their own, started by `cy-priv`. Until that piece exists, such a box refuses plugins with a guard or kinds, and requests that name a plugin kind.
 - Not in this change: a sandbox for plugins on a Mac, plugins written by a project (repositories still only request them), a marketplace of kinds, plugin kinds in project policy files.
 
@@ -41,6 +41,6 @@ None. `openspec/specs/` is empty. The rules this change replaces are in the unar
 
 - `src/plugins/` (session in the grant path, guards, kinds, secrets, limits), `src/grant/` (request, issue, end), `src/scope.rs` (`Decider`), `src/kernel/` (prompt words, the removed replacement guard), `src/delivery.rs`, `src/commands/` (`cy run`, `cy policy check`), `src/privileged/` (the plugin user), `src/approval/request.rs`.
 - `crates/cylinder-plugin-sdk` (manifest, protocol), `crates/cylinder-plugin-host`, `crates/cylinder-plugin-conformance`, `sdk/ts`, `sdk/python`, `plugins/samples`, a new sample `plugins/samples/tailscale`.
-- `crates/cylinder-approval` and `crates/cylinder-hub` (contract 1.12), `apps/` (the plugin's words and name on the decision screen), `plugins/axi`.
+- `crates/cylinder-approval` and `crates/cylinder-hub` (contract 1.12 and 1.13), `apps/` (the plugin's words and name on the decision screen), `plugins/axi`.
 - `SECURITY.md`, `README.md`, `docs/guide.md`, the NixOS module (one more user).
 - Latency: every `cy grant` starts each enabled guard once (a process start each).

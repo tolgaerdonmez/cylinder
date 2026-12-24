@@ -13,7 +13,7 @@ pub const BUILTIN_PROVIDERS: [&str; 6] =
     ["cylinder", "github", "k8s", "policy", "secret", "ssh-keys"];
 
 /// Services the host itself provides, beside those of the built-in plugins.
-const HOST_SERVICES: [&str; 10] = [
+const HOST_SERVICES: [&str; 9] = [
     "approvals",
     "box",
     "clock",
@@ -21,7 +21,6 @@ const HOST_SERVICES: [&str; 10] = [
     "policy",
     "project",
     "project-source",
-    "providers",
     "rootstore",
     "state",
 ];
@@ -92,6 +91,14 @@ mod tests {
         Manifest::parse(&text, "cylinder-plugin.toml").unwrap()
     }
 
+    /// The tables of a kind that can be read.
+    fn kind(name: &str) -> String {
+        format!(
+            "[providers.{name}]\nper = \"grant\"\n[providers.{name}.access.use]\n\
+             words = \"Use it\"\nreach = \"read\"\n"
+        )
+    }
+
     #[test]
     fn one_character_away() {
         for near in ["githab", "githu", "githubb", "ithub", "git-hub", "gihtub"] {
@@ -119,19 +126,19 @@ mod tests {
 
     #[test]
     fn a_kind_carries_the_plugins_name() {
-        for (name, kind, says) in [
+        for (name, claims, says) in [
             ("mirror", "github", "built-in part"),
             ("ssh", "ssh-keys", "built-in part"),
             ("mirror", "deploy", "start with `mirror-`"),
             ("mirror", "mirrors", "start with `mirror-`"),
         ] {
-            let why = problem(&manifest(name, &format!("[providers.{kind}]"))).unwrap();
-            assert!(why.contains(&format!("`{kind}`")), "{why}");
+            let why = problem(&manifest(name, &kind(claims))).unwrap();
+            assert!(why.contains(&format!("`{claims}`")), "{why}");
             assert!(why.contains(says), "{why}");
         }
-        for kind in ["mirror", "mirror-read"] {
-            let m = manifest("mirror", &format!("[providers.{kind}]"));
-            assert_eq!(problem(&m), None, "{kind}");
+        for own in ["mirror", "mirror-read"] {
+            let m = manifest("mirror", &kind(own));
+            assert_eq!(problem(&m), None, "{own}");
         }
     }
 

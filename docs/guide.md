@@ -548,10 +548,10 @@ A plugin directory holds a `cylinder-plugin.toml` manifest; `cy plugin schema` p
 - `crates/cylinder-plugin-host`: runs protocol and script plugins on the runtime, started only when used.
 - `crates/cylinder-plugin-conformance`: the conformance suite and a prebuilt Rust sample.
 - `sdk/ts`, `sdk/python`: the TypeScript and Python SDKs; a plugin vendors the SDK file next to itself.
-- `plugins/samples`: conformance samples in TypeScript and Python, the `deploy-box-ssh` script plugin, and `office-hours`, a guard you can install.
+- `plugins/samples`: conformance samples in TypeScript and Python, and two you can install: `office-hours`, a guard, and `deploy-box-ssh`, which offers a new permission. `tailscale` is a third, which [does not work yet](#the-tailscale-example-not-usable-yet).
 
-Installed plugins add commands, services, filters for what plugin commands print (`render/output`) and guards (below). This version never asks one to approve or issue anything.
-So `cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a `[providers.…]` entry or a listener on another event (`plugin-never-called`), and `cy plugin doctor` reports one that was installed before. The conformance samples and `deploy-box-ssh` have such parts for the protocol's tests, so they cannot be installed as they are.
+Installed plugins add commands, services, filters for what plugin commands print (`render/output`), guards and new kinds of permissions (both below). None is ever asked to approve anything.
+`cy plugin add`, `upgrade`, `enable` and `sync` refuse a plugin with a part that nothing calls (`plugin-never-called`): a listener on another event, or a `[providers.…]` entry with `per = "command"` or `secrets`. `cy plugin doctor` reports one that was installed before. The conformance samples have such parts for the protocol's tests, so they cannot be installed as they are.
 They also refuse a name that is cylinder's own or one character away from it, such as `github` or `githab`, and a service of the host (`plugin-reserved-name`).
 
 `cy plugin add <source>` shows the manifest and installs only with the approval the kernel asks for (`strong` by default; the owner may lower `cylinder:plugins/<name>#install` in `policy.toml`).
@@ -618,6 +618,81 @@ Guards are not asked where access goes out that you confirmed yourself:
 - `cy ssh-keys register` always needs you in person, whatever the rules say, and a registered key has no lifetime to shorten.
 - `cy exec` gives a program only the secrets you bound to exactly that program, and you confirmed the binding. It is no request, and schedulers call it often.
 - Active grants go on: running a command, minting a token or resuming an approved grant asks no guard again. End a grant with `cy grant end`.
+
+### Kinds: plugins that offer new permissions
+
+A plugin can stand behind capabilities of its own, so that a job reaches another system through the same request, approval, lifetime, clean-up and audit log as GitHub. The manifest of the sample `plugins/samples/tailscale` says:
+
+```toml
+[providers.tailscale]            # the kind: capabilities `tailscale:<resource>#<access>`
+secrets = ["oauth_client_secret"]  # a secret it needs for itself: not possible yet
+
+[providers.tailscale.access.join]  # one entry per access
+words = "Join your tailnet as a device with the tag {resource}"
+reach = "write"                  # read, write or admin
+variables = ["TS_AUTHKEY"]       # what a run gets; `files` works the same way
+```
+
+**Deciding.** Such a capability goes into a profile like any other and is decided by your rules. Without a rule for it, it is always yours (`strong`). The manifest can raise a level (`lowest = "strong"`) and never lower one, and guards are asked about it too. Whatever shows it, such as `cy policy check` here, shows the exact capability and the plugin's words behind `Plugin <name>:`; a request also has cylinder's own line that it cannot check what the plugin does.
+
+```
+strong  tailscale:agent-ci#join
+        Plugin tailscale: Join your tailnet as a device with the tag agent-ci
+```
+
+A capability nobody on the box gives is refused with `grant.no_provider`, an access the plugin does not have with `grant.unknown_access`. You can leave a plugin's capability out of an approval, and allow it for one run only or until the job ends.
+
+**Handing out.** The plugin is asked at every `cy run`, and what it gives reaches that run and nothing else: as variables, or as files in `$CYLINDER_SECRETS_DIR`. Exactly what the manifest declares gets through; an answer with something else in it starts no command (`grant.plugin_answer`). When the command exits, the plugin takes it back. A kind with `per = "grant"` is asked once, when the grant becomes active, and takes it back when the grant ends; `plugins/samples/deploy-box-ssh` opens a deploy session on a host that way.
+
+**When taking back fails**, `cy` says so, with what the plugin calls it at the other system. The end of the grant and `cy gc` try again, also after a crash or `kill -9`. Until it worked, `cy grant end` fails with `grant.end_incomplete` and the grant does not count as ended. If you cannot wait, remove it at the other system yourself.
+
+**Another version is another decision.** A grant belongs to the version of the plugin you saw. `cy plugin upgrade`, `disable` and `remove` expire the requests that wait, and an active grant hands out nothing more (`grant.plugin_changed`); what is out already is still taken back. `remove` refuses while something is out.
+
+**What holds.** On a Mac, and on Linux without `cy-priv`, a plugin runs as your user, like your agents, so cylinder's limits on it are advisory there; `cy doctor` and every such grant say so. The limit that holds is the one at the other system: give the plugin a credential that is narrow in itself. A box with `cy-priv` refuses these plugins.
+
+**Not possible yet: a kind that needs a secret of its own.** Many systems hand out short-lived access only to someone who holds a long-lived key, and `cy` cannot keep such a key for a plugin yet. `cy plugin add` refuses a plugin whose kind names `secrets`, before anyone is asked (`plugin-never-called`). This follows. Until then a kind works when it needs no such key from `cy`, like `deploy-box-ssh`, which uses your SSH configuration.
+
+#### The Tailscale example (not usable yet)
+
+This is how it will work. `cy plugin add` still refuses the sample, because it needs the secret of an OAuth client, and the step that says where you keep that secret is missing below.
+
+A job needs a database that can only be reached on your tailnet, for one test run.
+
+1. **At Tailscale, once.** Give a tag to such jobs and let it reach little; this is the limit that holds. In the access rules of your tailnet:
+
+   ```json
+   "tagOwners": { "tag:agent-ci": ["autogroup:admin"] },
+   "grants": [{ "src": ["tag:agent-ci"], "dst": ["tag:staging-db"], "ip": ["tcp:5432"] }]
+   ```
+
+   Rules that let everything through (`"src": ["*"]`) also let this tag through. Then create an OAuth client on the [Trust credentials](https://login.tailscale.com/admin/settings/trust-credentials) page of the admin console, with the scope `auth_keys` and only the tag `tag:agent-ci`.
+
+2. **At cylinder, once.** Install the plugin and write its settings and a profile into `cylinder.toml`:
+
+   ```sh
+   cy plugin add plugins/samples/tailscale --unsigned
+   ```
+
+   ```toml
+   [plugins.tailscale.config]
+   client_id = "k123…"            # of the OAuth client; not a secret
+
+   [profiles.tailnet-ci]
+   capabilities = ["tailscale:agent-ci#join"]
+   ```
+
+3. **The job asks**, and you decide on your phone or at the box:
+
+   ```sh
+   cy axi request --profile tailnet-ci --what "run the integration tests against the staging database" \
+     --why "it can only be reached on the tailnet" -- ./integration.sh
+   ```
+
+4. **The run** gets `TS_AUTHKEY`: a key that works once, for a device with that one tag, and that ends with the grant at the latest. `./integration.sh` joins with it, for example with `tailscaled --tun=userspace-networking` and `tailscale up`.
+
+5. **After the run** the plugin deletes the key. That stops new devices, not one that joined: it is ephemeral, and Tailscale removes it 30 to 60 minutes after it was last seen. A script that ends with `tailscale logout` removes it at once.
+
+`cy audit` has the request, the decision, the key's hand-over and its end, without the key.
 
 ## Agent interface: `cy axi`
 
