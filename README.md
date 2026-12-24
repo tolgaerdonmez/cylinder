@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cylinder-dark.png">
+    <img src="docs/assets/cylinder-light.png" width="600" alt="cylinder">
+  </picture>
+</p>
+
 <h1 align="center">cylinder</h1>
 
 <h3 align="center">Give your agents access, not your keys.</h3>
