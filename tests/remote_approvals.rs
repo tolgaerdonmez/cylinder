@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use support::{EXPLAINED, Env, Setup, show};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 
-const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"deploy:web#run\"]\n";
+const DEPLOYER: &str = "[profiles.deployer]\ncapabilities = [\"k8s:web#deploy\"]\n";
 
 /// The owner's machine (`mac`), a remote box (`devbox`), the hub and a paired device.
 struct World {

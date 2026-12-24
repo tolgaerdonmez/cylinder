@@ -139,6 +139,33 @@ impl HostError {
         }
     }
 
+    /// The same error with `f` applied to every text a plugin or its program wrote.
+    #[must_use]
+    pub fn map_text(self, f: &dyn Fn(&str) -> String) -> Self {
+        match self {
+            Self::Rpc { plugin, mut error } => {
+                error.message = f(&error.message);
+                error.data = error.data.map(|data| {
+                    let text = f(&data.to_string());
+                    serde_json::from_str(&text).unwrap_or(serde_json::Value::Null)
+                });
+                Self::Rpc { plugin, error }
+            }
+            Self::Script {
+                plugin,
+                script,
+                status,
+                stderr,
+            } => Self::Script {
+                plugin,
+                script,
+                status,
+                stderr: f(&stderr),
+            },
+            other => other,
+        }
+    }
+
     /// The error as a JSON-RPC error to relay to another plugin.
     #[must_use]
     pub fn to_rpc(&self) -> RpcError {

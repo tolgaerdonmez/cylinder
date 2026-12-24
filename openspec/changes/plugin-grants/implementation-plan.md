@@ -5,7 +5,7 @@ Built on the branch `core-faults-2` (one `Decider`, plugins with uncalled parts 
 | Piece | What works afterwards | Agent time | Needs the owner / waits |
 |---|---|---|---|
 | 1. Base and guards | A plugin can deny or tighten every request; names are reserved; a broken guard refuses and can be turned off | 75-100 min | none |
-| 2. Kinds | The Tailscale example end to end on a Mac and on Linux without `cy-priv`; the app shows the plugin's words | 2.5-3 h, plus 45-60 min in `apps/` | he creates the OAuth client at Tailscale and installs the new app build; a real tailnet for the last check |
+| 2. Kinds | The Tailscale example end to end on a Mac and on Linux without `cy-priv`; the app shows the plugin's words | 2.5-3 h, plus 45-60 min in `apps/` | he picks the look of the plugin's words from pictures before the app part is built, creates the OAuth client at Tailscale and installs the new app build; a real tailnet for the last check |
 | 3. Brokers and asking for a job | A kind that keeps its credential (Hetzner); a plugin files a request for the job that called it | 75-90 min | a Hetzner token, if he wants that plugin |
 | 4. Boxes with `cy-priv` | Guards and kinds on a NixOS box, under the plugin user | 2.5-3 h | each VM test run in CI takes about 20-30 min |
 | 5. A plugin asks for itself | Requests with the role `plugin`, always the owner's | 90 min, plus 45 min in `apps/` | a new app build on his devices before it is useful |
@@ -138,7 +138,7 @@ src/kernel/prompt.rs                            (modified) plain with the kinds 
 src/delivery.rs                                 (modified) variables and files of plugin kinds, clash check
 src/commands/run.rs, policy.rs                  (modified) issue and take back per run; guards in the check
 src/approval/request.rs                         (modified) plugin, via_plugin, role
-crates/cylinder-approval/                       (modified) contract 1.12 objects and vectors
+crates/cylinder-approval/                       (modified) contract 1.12 (piece 1) and 1.13 (piece 2) objects and vectors
 crates/cylinder-hub/                            (modified) decided_by plugin, the new fields
 src/privileged/                                 (modified, piece 4) guards and kinds in cy-priv; the plugin user's role
 src/bin/cy-plugin-run.rs, nix/module.nix        (new / modified, piece 4)
@@ -146,7 +146,7 @@ apps/                                           (modified, pieces 2 and 5) the p
 plugins/axi/                                    (modified) refusals by a plugin, plugin capabilities in results
 SECURITY.md, README.md, docs/guide.md           (modified) each piece its part
 openspec/changes/plugin-protocol/specs/…        (modified) the replaced requirements (see proposal)
-openspec/changes/remote-approval/contract.md    (modified) 1.12
+openspec/changes/remote-approval/contract.md    (modified) 1.12 (piece 1), 1.13 (piece 2)
 tests/plugin_guards.rs, plugin_kinds.rs, plugin_asks.rs (new)
 tests/plugin_replace.rs                         (removed, piece 1)
 ```
@@ -157,7 +157,7 @@ tests/plugin_replace.rs                         (removed, piece 1)
 - Table `plugin_asks` (piece 3): `CREATE TABLE IF NOT EXISTS`, rows older than a day are deleted by `cy gc`. Rollback: the table is ignored.
 - Journal: a new fiber kind `run`, no schema change. Rollback: an older `cy gc` disposes such fibers through the registered kinds, which exist only while the plugin is installed; so remove the plugin last.
 - Owner config: `[plugins.<name>] guard_timeout`, `[plugins.<name>.secrets]`. Removed keys `[kernel] allow_policy_replacement`, `policy_provider`, `approvals_provider`: a config that still sets them is refused with a message that names the key and says it is gone (piece 1), so nobody believes a replacement is in force.
-- Contract: 1.12 in `contract.md` and the copy the apps read, vectors `request-grant-plugin.json` and negative cases. Order of updates: hub, then boxes, then apps.
+- Contract: 1.12 came with piece 1. Piece 2 adds 1.13 in `contract.md` and the copy the apps read, vectors `request-grant-plugin.json` and negative cases. Order of updates: hub, then boxes, then apps.
 - Profiles that name a provider nobody stands behind: `cy doctor` lists them from piece 1 on; piece 2 refuses them.
 
 ## Build Steps
@@ -182,9 +182,9 @@ tests/plugin_replace.rs                         (removed, piece 1)
 5. **Per run** - `commands/run.rs`, `delivery.rs`, `grant/mod.rs`: the `run` fiber, issue, the checks on what comes back, take-back at exit and at the grant's end, `end_incomplete`. Done: cases named `run`, including the killed run.
 6. **Version binding** - check at issue and at each run; `upgrade`, `disable`, `remove` expire waiting requests. Done: both scenarios of "A request is bound to the plugin version".
 7. **Partial and scopes** - `partial.rs`: plugin capabilities in an offer, `comes_along`. Done: cases named `partial`.
-8. **Contract 1.12, hub, axi** - `plugin` on capabilities, vectors, grants and activity. Done: `positive_cases`, `negative_cases`, hub tests.
+8. **Contract 1.13, hub, axi** - `plugin` on capabilities, vectors, grants and activity. Done: `positive_cases`, `negative_cases`, hub tests.
 9. **The Tailscale sample** - `plugins/samples/tailscale` with a fake API in its test. Done: `cargo test --test plugin_kinds tailscale`.
-10. **Apps** - the plugin tag and the style of its words. Done: the apps' own tests against the new vector.
+10. **Apps** - first the owner picks the look of the plugin's words from two or three pictures of the real screens (design D9: he refused the first sketch), then that look is built. Done: his answer is recorded, and the apps' own tests pass against the new vector.
 11. **Words** - guide (the example as a walk-through), `SECURITY.md`. Done: as above.
 
 ### Piece 3: brokers and asking for a job

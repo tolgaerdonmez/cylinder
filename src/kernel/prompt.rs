@@ -9,11 +9,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
+use cylinder_approval::WordsOf;
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::project::ProjectState;
 use super::{Capability, Decision, Verdict};
 use crate::plugins::guards::Note;
+use crate::plugins::kinds::Offered;
 
 /// The longest requester reason shown, in characters.
 pub const MAX_REASON: usize = 200;
@@ -121,6 +123,57 @@ pub struct PromptItem {
     pub severity: Severity,
     /// The capability in plain words (see [`plain`]).
     pub text: String,
+    /// The plugin whose words `text` holds, behind `Plugin <name>:`. Absent for cylinder's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<WordsOf>,
+}
+
+impl PromptItem {
+    /// `capability` as `d` has it, still without its labels and its severity.
+    fn of(capability: &str, d: &Decision) -> Self {
+        let offered = d.plugin.as_ref();
+        Self {
+            capability: capability.to_owned(),
+            verdict: d.verdict,
+            labels: Vec::new(),
+            access: offered.map_or_else(|| Access::of(capability), |o| o.reach),
+            severity: Severity::Normal,
+            text: offered.map_or_else(|| plain(capability), |o| o.words.clone()),
+            plugin: offered.map(Offered::words_of),
+        }
+    }
+}
+
+/// What cylinder says about the capabilities of plugins in `items`: whose they are, that it cannot
+/// check them, and which of them the job keeps.
+fn plugin_risk(items: &[PromptItem], kept: &BTreeSet<String>) -> Vec<Risk> {
+    let mut by_plugin: BTreeMap<&WordsOf, Vec<&str>> = BTreeMap::new();
+    for item in items {
+        if let Some(plugin) = &item.plugin {
+            by_plugin.entry(plugin).or_default().push(&item.capability);
+        }
+    }
+    let mut risk = Vec::new();
+    for (WordsOf { name, version }, all) in by_plugin {
+        risk.push(Risk::new(
+            Level::Warn,
+            format!(
+                "from the plugin {name} {version}; cylinder cannot check what it does: {}",
+                all.join(", ")
+            ),
+        ));
+        let kept: Vec<&str> = all.into_iter().filter(|c| kept.contains(*c)).collect();
+        if !kept.is_empty() {
+            risk.push(Risk::new(
+                Level::Danger,
+                format!(
+                    "cannot be taken back: the job keeps what the plugin {name} hands it: {}",
+                    kept.join(", ")
+                ),
+            ));
+        }
+    }
+    risk
 }
 
 /// Why a requester asks, in its own words: agent text, one line each.
@@ -314,18 +367,15 @@ impl Prompt {
         reason: Option<&str>,
     ) -> Self {
         let mut items: BTreeMap<String, PromptItem> = BTreeMap::new();
+        let mut kept = BTreeSet::new();
         for d in decisions {
+            if let Some(o) = d.plugin.as_ref().filter(|o| !o.revocable) {
+                kept.insert(o.capability.clone());
+            }
             if let Some(capability) = &d.capability {
                 let item = items
                     .entry(capability.clone())
-                    .or_insert_with(|| PromptItem {
-                        capability: capability.clone(),
-                        verdict: d.verdict,
-                        labels: Vec::new(),
-                        access: Access::of(capability),
-                        severity: Severity::Normal,
-                        text: plain(capability),
-                    });
+                    .or_insert_with(|| PromptItem::of(capability, d));
                 item.verdict = item.verdict.stricter(d.verdict);
                 item.severity = Severity::of(item.access, item.verdict);
                 let labels: BTreeSet<String> =
@@ -368,6 +418,7 @@ impl Prompt {
                 ));
             }
         }
+        risk.extend(plugin_risk(&capabilities, &kept));
         let denied: Vec<&str> = capabilities
             .iter()
             .filter(|i| i.verdict == Verdict::Deny)
@@ -457,6 +508,10 @@ impl Prompt {
                 let _ = write!(out, "  [{}]", item.labels.join(", "));
             }
             out.push('\n');
+            // cylinder's own capabilities say what they are; a plugin's need its words.
+            if item.plugin.is_some() {
+                let _ = writeln!(out, "    {}", item.text);
+            }
         }
         out.push_str("risk:\n");
         for line in &self.risk {

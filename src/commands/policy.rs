@@ -14,8 +14,8 @@ use crate::host::Host;
 use crate::kernel::prompt::Prompt;
 use crate::kernel::{Approval, Capability, Decision, ProjectState, Requester, Verdict};
 use crate::output::{CyError, CyResult, Outcome, Report};
-use crate::plugins::guards::{self, Note};
-use crate::plugins::names::BUILTIN_PROVIDERS;
+use crate::plugins::guards::{self, Guards, Note};
+use crate::plugins::kinds::Kinds;
 use crate::plugins::native::catalog;
 use crate::policy::{Owner, ProjectView};
 use crate::project::acceptance;
@@ -87,6 +87,8 @@ pub struct Extra {
     broken_guards: BTreeMap<String, String>,
     /// What owner profiles ask for that nothing on this box gives.
     unprovided: Vec<Unprovided>,
+    /// Whether an installed plugin takes part in grants.
+    pub plugins_in_grants: bool,
 }
 
 /// A capability provider nobody stands behind.
@@ -96,23 +98,30 @@ struct Unprovided {
     provider: String,
 }
 
-/// The providers in the owner's profiles that are not cylinder's own. No installed plugin can issue
-/// capabilities yet, so such a grant would give nothing.
-fn unprovided(app: &App) -> Vec<Unprovided> {
+/// The providers in the owner's profiles that are neither cylinder's own nor a kind of an enabled
+/// plugin with that access: a request with such a profile is refused.
+fn unprovided(app: &App) -> CyResult<Vec<Unprovided>> {
+    let all: Vec<String> = app
+        .config
+        .profiles
+        .values()
+        .flat_map(|p| p.capabilities.clone())
+        .collect();
+    let kinds = Kinds::behind(app, &all)?;
     let mut out = Vec::new();
     for (name, profile) in &app.config.profiles {
         let providers: BTreeSet<&str> = profile
             .capabilities
             .iter()
+            .filter(|c| !kinds.provided(c))
             .filter_map(|c| Some(c.split_once(':')?.0))
-            .filter(|p| !BUILTIN_PROVIDERS.contains(p))
             .collect();
         out.extend(providers.into_iter().map(|provider| Unprovided {
             profile: name.clone(),
             provider: provider.to_owned(),
         }));
     }
-    out
+    Ok(out)
 }
 
 impl Extra {
@@ -182,8 +191,8 @@ impl Extra {
         for u in &self.unprovided {
             let _ = writeln!(
                 text,
-                "profile {}: nothing on this box gives `{}:` capabilities, so a grant for them gives \
-                 nothing",
+                "profile {}: nothing on this box gives the `{}:` capabilities it names, so a request \
+                 with it is refused",
                 u.profile, u.provider
             );
         }
@@ -269,12 +278,19 @@ pub async fn doctor_extra(app: &App, host: &Host, journal: Option<&Journal>) -> 
         config_error.get_or_insert(e.message);
         BTreeMap::new()
     });
+    let plugins_in_grants =
+        Guards::of(app).is_ok_and(|g| !g.is_empty()) || Kinds::of(app).is_ok_and(|k| !k.is_empty());
+    let unprovided = unprovided(app).unwrap_or_else(|e| {
+        config_error.get_or_insert(e.message);
+        Vec::new()
+    });
     Extra {
         config_error,
         plugins,
         projects,
         broken_guards,
-        unprovided: unprovided(app),
+        plugins_in_grants,
+        unprovided,
         secrets: secret_cli::doctor(&app.state_dir, Some(&app.config.owner)),
     }
 }
@@ -363,6 +379,8 @@ struct DecisionOut {
     reason: Option<String>,
     /// The plugin whose guard denied it.
     plugin: Option<String>,
+    /// The words of the plugin that stands behind it, marked as its words.
+    text: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -449,6 +467,7 @@ pub async fn check(
                                 .is_some_and(|c| n.capabilities.contains(c))
                     })
                     .map(|n| n.plugin.clone()),
+                text: d.plugin.as_ref().map(|o| o.words.clone()),
             })
             .collect(),
         guards: notes,
@@ -469,6 +488,9 @@ pub async fn check(
             let _ = write!(text, ": {r}");
         }
         text.push('\n');
+        if let Some(words) = &d.text {
+            let _ = writeln!(text, "        {words}");
+        }
     }
     if let Some(prompt) = &out.prompt {
         text.push('\n');

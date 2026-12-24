@@ -1,7 +1,9 @@
 //! The conformance sample as a prebuilt Rust binary (built with the Rust SDK). Same behaviour as
 //! `plugins/samples/conformance-py` and `conformance-ts`, with the suffix `rs`.
 
-use cylinder_plugin_sdk::protocol::{CommandRunResult, GuardReviewResult, ProviderIssueResult};
+use cylinder_plugin_sdk::protocol::{
+    CommandRunResult, GuardReviewResult, Hidden, ProviderIssueResult,
+};
 use cylinder_plugin_sdk::rpc::RpcError;
 use cylinder_plugin_sdk::serve::{Context, HandlerResult, Plugin};
 use serde_json::{Value, json};
@@ -177,9 +179,11 @@ fn main() {
             if params.capability.contains("crash") {
                 std::process::exit(3);
             }
+            let token = format!("tok-{}", params.capability);
             Ok(ProviderIssueResult {
-                lease: json!({ "token": format!("tok-{}", params.capability) }),
-                handle: json!({ "token_ref": params.capability }),
+                variables: Hidden([("SAMPLE_TOKEN".to_owned(), token)].into()),
+                handle: json!({ "token_ref": params.capability, "run": params.run }),
+                ..ProviderIssueResult::default()
             })
         })
         .compensator(&format!("{NAME}.sample-{S}.revoke"), |ctx, params| {

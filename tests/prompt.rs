@@ -12,6 +12,7 @@ fn decision(capability: &str, verdict: Verdict, labels: &[&str]) -> Decision {
         floor: Some(verdict),
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         reason: None,
+        plugin: None,
     }
 }
 

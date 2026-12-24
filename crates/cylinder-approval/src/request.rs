@@ -218,8 +218,45 @@ pub struct Capability {
     pub access: Access,
     /// How much attention it needs.
     pub severity: Severity,
-    /// The capability in plain words, written by cylinder.
+    /// The capability in plain words, written by cylinder; with `plugin`, the plugin's words behind
+    /// [`WordsOf::prefix`], which cylinder writes.
     pub text: String,
+    /// The installed plugin that stands behind the capability and wrote its words, since 1.13.
+    /// Absent for cylinder's own capabilities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<WordsOf>,
+}
+
+/// The plugin whose words a capability's text holds.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct WordsOf {
+    /// Its name.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+}
+
+impl WordsOf {
+    /// What the text of its capabilities starts with, so that also an app that does not know
+    /// `plugin` shows whose words they are.
+    #[must_use]
+    pub fn prefix(&self) -> String {
+        format!("Plugin {}: ", self.name)
+    }
+}
+
+impl Capability {
+    /// Whether the words are marked as those of the plugin that wrote them, if one did.
+    fn is_marked(&self) -> bool {
+        self.plugin.as_ref().is_none_or(|p| {
+            !is_blank(&p.name)
+                && !is_blank(&p.version)
+                && self
+                    .text
+                    .strip_prefix(&p.prefix())
+                    .is_some_and(|words| !is_blank(words))
+        })
+    }
 }
 
 /// One risk line, written by cylinder.
@@ -361,6 +398,10 @@ impl Body for Request {
         {
             Err(Refusal::malformed(
                 "`title` or a capability's `text` is blank",
+            ))
+        } else if !self.prompt.capabilities.iter().all(Capability::is_marked) {
+            Err(Refusal::malformed(
+                "a capability's `text` does not say that it is its `plugin`'s",
             ))
         } else if !is_hex(&self.nonce, 32) {
             Err(Refusal::malformed("`nonce` is not 32 hex characters"))

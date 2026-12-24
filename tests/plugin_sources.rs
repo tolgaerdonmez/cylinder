@@ -250,7 +250,7 @@ fn a_github_repository_tree_installs_with_its_commit() {
     let commit = remote.github("acme", "deploy-box-ssh", &tree, "v1.0.0");
     let b = Box::new(&remote);
     let out = b.add("github:acme/deploy-box-ssh@v1.0.0");
-    assert!(out.contains("installed deploy-box-ssh 1.0.0"), "{out}");
+    assert!(out.contains("installed deploy-box 1.0.0"), "{out}");
     let owner = b.owner();
     assert!(
         owner.contains("source = \"github:acme/deploy-box-ssh@v1.0.0\""),
@@ -489,7 +489,7 @@ fn a_pin_added_by_hand_neither_loads_nor_syncs_without_approval() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stdout).contains("not approved on this machine"));
 
-    let unstored = pin_by_hand(&b, &sample(&src, "deploy-box-ssh"), "deploy-box-ssh", false);
+    let unstored = pin_by_hand(&b, &sample(&src, "deploy-box-ssh"), "deploy-box", false);
     std::fs::remove_file(b.config().join("policy.toml")).unwrap();
     let out = b.run(&["plugin", "sync"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
@@ -498,10 +498,7 @@ fn a_pin_added_by_hand_neither_loads_nor_syncs_without_approval() {
         stdout.contains("conformance-py: needs approval"),
         "{stdout}"
     );
-    assert!(
-        stdout.contains("deploy-box-ssh: needs approval"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("deploy-box: needs approval"), "{stdout}");
     assert!(
         stdout.contains("hello-script: present (approved earlier)"),
         "{stdout}"
@@ -663,7 +660,7 @@ fn a_fresh_machine_reproduces_the_plugin_set_with_sync() {
     for name in [
         "conformance-py",
         "conformance-ts",
-        "deploy-box-ssh",
+        "deploy-box",
         "from-path",
         "hello-script",
     ] {
@@ -711,7 +708,7 @@ fn sync_fetches_the_pinned_commit_after_an_untagged_repository_moved_on() {
     b.policy(ALLOW_INSTALL);
     let stdout = b.ok(&["plugin", "sync"]);
     assert!(
-        stdout.contains("deploy-box-ssh: installed (approved as auto)"),
+        stdout.contains("deploy-box: installed (approved as auto)"),
         "{stdout}"
     );
     b.ok(&["plugin", "doctor"]);

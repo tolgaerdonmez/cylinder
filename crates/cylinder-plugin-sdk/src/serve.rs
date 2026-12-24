@@ -303,7 +303,9 @@ impl Plugin {
         self
     }
 
-    /// Issues leases for a capability provider.
+    /// Hands out access for the capabilities of a kind: the variables and files its manifest
+    /// declares, and a handle for the take-back step, which is the compensator of
+    /// `<plugin>.<kind>.revoke`.
     #[must_use]
     pub fn provider(
         mut self,

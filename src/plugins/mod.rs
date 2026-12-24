@@ -4,9 +4,9 @@
 //! - [`native`]: the first-party plugins `cy` loads from configuration.
 //! - [`names`]: the names that are cylinder's own.
 //! - [`guards`]: the plugins that are asked about every new request.
+//! - [`kinds`]: the capabilities plugins stand behind, handed out and taken back.
+//! - [`secrets`]: what a kind needs of the other system, for one call.
 //! - [`bridge`]: the cylinder events and services that cross the process boundary.
-//! - [`providers`]: the `providers` registry, through which grants issue capabilities, and the
-//!   host extension that registers protocol and script providers in it.
 //! - [`trust`]: installation, the content-addressed store, pins, signatures and removal.
 //! - [`cli`]: `cy plugin …` and the commands plugins add.
 
@@ -15,9 +15,10 @@ pub mod archive;
 pub mod cli;
 pub mod guards;
 pub mod index;
+pub mod kinds;
 pub mod names;
 pub mod native;
-pub mod providers;
+pub mod secrets;
 pub mod sources;
 pub mod trust;
 
@@ -25,10 +26,9 @@ use std::sync::Arc;
 
 use cylinder_core::shared_state::StateChanged;
 use cylinder_core::{Event, Journal, Runtime, Service, SharedState, mode};
-use cylinder_plugin_host::{Bridge, Host, HostError, HostOptions, Installed, LogFn};
+use cylinder_plugin_host::{Bridge, Host, HostError, HostOptions, Installed, LogFn, SecretsFn};
+use cylinder_plugin_sdk::manifest::Per;
 use serde::{Deserialize, Serialize};
-
-use providers::{ProviderExtension, Providers};
 
 /// Which output stream text goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,18 +72,31 @@ pub fn bridge() -> Bridge {
 /// The events this version calls the listeners of installed plugins for.
 const CALLED: [&str; 2] = [RenderOutput::NAME, StateChanged::NAME];
 
-/// What `manifest` counts on and no command of this version ever calls: capability providers, and
-/// listeners on any event but those in [`CALLED`]. A plugin guards requests with a `[guard]`; one
-/// that listens to some event for it would only seem to.
+/// What `manifest` counts on and no command of this version ever calls: kinds that give access only
+/// inside the plugin's own command, kinds that need a secret of their own, which `cy` cannot keep for
+/// a plugin yet (see [`secrets`]), and listeners on any event but those in [`CALLED`]. A plugin guards
+/// requests with a `[guard]`; one that listens to some event for it would only seem to.
 #[must_use]
 pub fn never_called(manifest: &cylinder_plugin_sdk::manifest::Manifest) -> Vec<String> {
-    let providers = manifest.providers.keys().map(|p| format!("provider `{p}`"));
+    let kinds = manifest.providers.iter().filter_map(|(name, p)| {
+        if p.per() == Per::Command {
+            Some(format!("kind `{name}` with `per = \"command\"`"))
+        } else if !p.secrets.is_empty() {
+            Some(format!(
+                "kind `{name}`, which needs a secret of its own ({}) that cy cannot keep for a \
+                 plugin yet",
+                p.secrets.join(", ")
+            ))
+        } else {
+            None
+        }
+    });
     let listeners = manifest
         .listen
         .iter()
         .filter(|l| !CALLED.contains(&l.event.as_str()))
         .map(|l| format!("listener on `{}`", l.event));
-    providers.chain(listeners).collect()
+    kinds.chain(listeners).collect()
 }
 
 /// Why output was withheld.
@@ -91,8 +104,7 @@ pub fn never_called(manifest: &cylinder_plugin_sdk::manifest::Manifest) -> Vec<S
 #[error("output withheld: a `render/output` listener failed ({0}); nothing was printed")]
 pub struct Withheld(pub String);
 
-/// A runtime with the journal, the `state` and `providers` services and the installed plugins
-/// loaded.
+/// A runtime with the journal, the `state` service and the installed plugins loaded.
 pub struct Session {
     /// The runtime.
     pub runtime: Runtime,
@@ -100,14 +112,13 @@ pub struct Session {
     pub journal: Arc<Journal>,
     /// The `state` service.
     pub state: SharedState,
-    /// The `providers` service.
-    pub providers: Arc<Providers>,
     /// The plugin host.
     pub host: Host,
 }
 
 impl Session {
-    /// Opens a session with the cylinder [`bridge`].
+    /// Opens a session with the cylinder [`bridge`]. `secrets` reads what the kinds of its plugins
+    /// need to take access back.
     ///
     /// # Errors
     ///
@@ -117,23 +128,24 @@ impl Session {
         plugins: Vec<Installed>,
         options: HostOptions,
         log: Option<LogFn>,
+        secrets: Option<SecretsFn>,
     ) -> Result<Self, String> {
         let runtime = Runtime::new();
         let ctx = runtime.ctx();
         let state = SharedState::open(journal.store().clone()).map_err(|e| e.to_string())?;
-        let providers = Arc::new(Providers::default());
         ctx.provide(&SharedState::key(), Arc::new(state.clone()))
             .map_err(|e| e.to_string())?;
         ctx.provide(&Journal::key(), journal.clone())
             .map_err(|e| e.to_string())?;
-        ctx.provide(&Providers::key(), providers.clone())
-            .map_err(|e| e.to_string())?;
         let mut builder = Host::builder(bridge())
             .journal(journal.clone())
             .options(options)
-            .extension(Arc::new(ProviderExtension::new(journal.clone())));
+            .scrub(Arc::new(crate::redact::scrub));
         if let Some(log) = log {
             builder = builder.log(log);
+        }
+        if let Some(secrets) = secrets {
+            builder = builder.secrets(secrets);
         }
         let host = builder.build();
         for plugin in plugins {
@@ -144,7 +156,6 @@ impl Session {
             runtime,
             journal,
             state,
-            providers,
             host,
         })
     }

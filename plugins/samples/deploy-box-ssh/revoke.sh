@@ -1,5 +1,5 @@
 #!/bin/sh
-# Closes a deploy session issue.sh opened (this provider's compensator).
+# Closes a deploy session issue.sh opened (the take-back step of this kind).
 # In: {"kind", "effect_id", "fiber", "roots", "version", "payload", "handle"} as JSON on stdin.
 # Without a handle (the issue crashed before committing one), every session of the grant on the
 # capability's host is closed.

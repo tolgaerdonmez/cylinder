@@ -38,6 +38,20 @@ private func readable(_ text: String, _ name: String) throws(Refusal) -> String 
     return text
 }
 
+/// The words of a capability that an installed plugin stands behind are the plugin's, and the text says so
+/// itself (contract 1.13), so that every screen that shows the text shows whose words they are.
+private func checkWords(_ capability: JSONFields) throws(Refusal) {
+    guard capability.optional("plugin") != nil else { return }
+    let plugin = try capability.fields("plugin")
+    let name = try plugin.string("name")
+    let version = try plugin.string("version")
+    let text = try capability.string("text").utf8
+    let mark = "Plugin \(name): ".utf8
+    guard !name.isBlank, !version.isBlank, text.starts(with: mark),
+        !String(decoding: text.dropFirst(mark.count), as: UTF8.self).isBlank
+    else { throw .malformed("a capability's `text` does not say that it is its `plugin`'s") }
+}
+
 extension ApprovalRequest: SignedBody {
     static var domain: SigningDomain { .request }
 
@@ -108,6 +122,7 @@ extension ApprovalRequest: SignedBody {
         let shown = try fields.fields("prompt")
         var capabilities: [RequestedCapability] = []
         for one in try shown.objects("capabilities") {
+            if isKnown { try checkWords(one) }
             capabilities.append(
                 RequestedCapability(
                     capability: try one.string("capability"), text: try readable(try one.string("text"), "text"),

@@ -295,15 +295,33 @@ pub(super) fn help(grant: &Grant) -> Option<String> {
             "for one run: `{}`; it has tokens only while it runs and ends with it",
             run_line(grant)
         )),
-        Scope::Job => Some(format!(
-            "until the job ends: git and gh in the job's own workspace now reach {}; nothing else \
-             to do",
-            if grant.request.repos.is_empty() {
-                "it".to_owned()
-            } else {
-                grant.request.repos.join(", ")
+        Scope::Job => {
+            let repos = &grant.request.repos;
+            let runs = format!(
+                "`{}`, as often as you need",
+                run_line(grant).replace(" -- <command>", "") + " -- <command>"
+            );
+            if grant.offered().is_empty() {
+                let reach = if repos.is_empty() {
+                    "it".to_owned()
+                } else {
+                    repos.join(", ")
+                };
+                return Some(format!(
+                    "until the job ends: git and gh in the job's own workspace now reach {reach}; \
+                     nothing else to do"
+                ));
             }
-        )),
+            Some(if repos.is_empty() {
+                format!("until the job ends: {runs}")
+            } else {
+                format!(
+                    "until the job ends: git and gh in the job's own workspace now reach {}; for \
+                     the rest: {runs}",
+                    repos.join(", ")
+                )
+            })
+        }
     }
 }
 

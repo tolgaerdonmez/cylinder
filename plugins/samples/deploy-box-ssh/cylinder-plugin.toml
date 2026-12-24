@@ -1,6 +1,7 @@
 # A script plugin: grants `deploy-box:<host>#run` by opening a deploy session on the host over
-# ssh, and closes it when the grant ends. No protocol code - the host runs the scripts.
-name = "deploy-box-ssh"
+# ssh, and closes it when the grant ends. It gets no variable of whoever asks, so ssh finds its key by
+# ~/.ssh/config and not by an agent. No protocol code - the host runs the scripts.
+name = "deploy-box"
 version = "1.0.0"
 kind = "script"
 description = "Deploy sessions on boxes over ssh"
@@ -9,8 +10,13 @@ intents = ["runs ssh against the granted host"]
 
 [providers.deploy-box]
 description = "deploy-box:<host>#run"
+per = "grant"
 issue = "./issue.sh"
 revoke = "./revoke.sh"
+
+[providers.deploy-box.access.run]
+words = "Open a deploy session on {resource} over ssh"
+reach = "write"
 
 [config]
 ssh = "string?"

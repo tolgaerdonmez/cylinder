@@ -206,6 +206,7 @@ pub(super) fn capabilities(grant: &Grant, names: &[String]) -> Value {
                     floor: None,
                     labels: Vec::new(),
                     reason: None,
+                    plugin: grant.plugins.iter().find(|o| o.capability == *c).cloned(),
                 })
                 .collect();
             crate::kernel::prompt::Prompt::new(&decisions, None, None).capabilities

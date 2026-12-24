@@ -100,6 +100,7 @@ fn positive_cases() {
         ("request-grant.json", "request"),
         ("request-grant-job.json", "request"),
         ("request-grant-partial.json", "request"),
+        ("request-grant-plugin.json", "request"),
         ("decision-approve.json", "decision"),
         ("decision-approve-scope.json", "decision"),
         ("decision-approve-partial.json", "decision"),

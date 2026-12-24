@@ -383,3 +383,79 @@ async fn unused_columns_stay_for_older_versions() {
         .unwrap();
     assert_eq!(tags, 2);
 }
+
+/// One `cy run` gives back what it got, and the grant around it goes on.
+#[tokio::test]
+async fn some_effects_of_a_fiber_are_undone_alone() {
+    let (dir, journal, calls, handles) = setup();
+    let roots = common::roots(dir.path());
+    let fiber = grant(&journal, "g");
+    let files: Vec<_> = ["a", "b", "c"]
+        .iter()
+        .map(|item| issue_file(&journal, &fiber, &roots, item))
+        .collect();
+    let live = journal.live_effects(&fiber).unwrap();
+    assert_eq!(live.len(), 3);
+    assert_eq!(live[1].payload, serde_json::json!({ "item": "b" }));
+    let ids = [live[0].id, live[1].id];
+    let report = journal
+        .dispose_effects(&cause(), &fiber, &ids, None)
+        .await
+        .unwrap();
+    assert!(report.complete && report.disposed == 2, "{report:?}");
+    assert_eq!(
+        *handles.lock().unwrap(),
+        [Some("tok-b".to_owned()), Some("tok-a".to_owned())]
+    );
+    assert!(!files[0].exists() && !files[1].exists() && files[2].exists());
+    assert_eq!(
+        journal.fiber_state(&fiber).unwrap().as_deref(),
+        Some("active")
+    );
+    // Again, or for an effect of another fiber, it does nothing.
+    let other = grant(&journal, "h");
+    for (fiber, ids) in [(&fiber, ids.to_vec()), (&other, vec![live[2].id])] {
+        let again = journal
+            .dispose_effects(&cause(), fiber, &ids, None)
+            .await
+            .unwrap();
+        assert!(again.complete && again.disposed == 0, "{again:?}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(files[2].exists());
+}
+
+/// An intent of a process that is known to be gone does not have to run out first.
+#[tokio::test]
+async fn the_intent_of_a_dead_writer_is_undone_at_once() {
+    let (dir, journal, _, handles) = setup();
+    let fiber = grant(&journal, "g");
+    let _ = journal
+        .intent::<FileKind>(
+            &cause(),
+            &fiber,
+            "f",
+            &FilePayload {
+                item: Name::new("a").unwrap(),
+            },
+        )
+        .unwrap();
+    let later = common::open(dir.path());
+    register(&later, Arc::default(), handles.clone());
+    let live = later.live_effects(&fiber).unwrap();
+    assert_eq!((live[0].state.as_str(), &live[0].handle), ("intent", &None));
+    let ids = [live[0].id];
+    let by = cause();
+    for (gone, complete) in [
+        (None, false),
+        (Some(now_ms() - 60_000), false),
+        (Some(now_ms() + 1), true),
+    ] {
+        let report = later
+            .dispose_effects(&by, &fiber, &ids, gone)
+            .await
+            .unwrap();
+        assert_eq!(report.complete, complete, "{gone:?} {report:?}");
+    }
+    assert_eq!(*handles.lock().unwrap(), [None]);
+}

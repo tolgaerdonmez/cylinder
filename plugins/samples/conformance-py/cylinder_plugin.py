@@ -180,6 +180,12 @@ class Plugin:
         return wrap
 
     def provider(self, name):
+        """Hands out access for one capability of a kind. ``params`` has ``capability``, ``run``,
+        ``expires_at``, ``fiber["record"]`` (the grant, the job, the box) and ``secrets``. Returns a
+        dict with the ``variables`` and ``files`` the manifest declares for the access and a
+        ``handle`` for the take-back step: an id at the other system, never a credential. That step
+        is the compensator of ``<plugin>.<name>.revoke``."""
+
         def wrap(fn):
             self._providers[name] = fn
             return fn

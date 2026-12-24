@@ -92,12 +92,14 @@ A kind names the secrets it needs. The owner config maps each to a secret key in
 
 Until that piece exists, a box with `cy-priv` refuses plugins with a guard or a kind and refuses requests that name a plugin kind.
 
-### What the apps show (contract 1.12, additions only)
+### What the apps show (contract, additions only)
 
-- `prompt.capabilities[].plugin = { "name", "version" }` for a plugin capability. `text` already starts with `Plugin <name>:`, so an app that does not know the field still shows where the words come from. An app that knows it styles the words like agent text and shows the plugin's name as a tag.
+Contract 1.12 came with piece 1: `decided_by: "plugin"`, `plugin` on grants and events, and the refusals of a kubeconfig. What follows for kinds is the next version, 1.13, again additions only.
+
+- `prompt.capabilities[].plugin = { "name", "version" }` for a plugin capability. `text` already starts with `Plugin <name>:`, so an app that does not know the field still shows where the words come from. An app that knows it shows the words as the plugin's and not as cylinder's; how that looks is the owner's choice (D9).
 - Risk lines by cylinder: "from the plugin tailscale 1.0.0; cylinder cannot check what it does", "raised to strong by plugin <name>" with the reason, "cannot be taken back".
 - `requester.via_plugin` when a plugin filed the request for a job.
-- Activity and grants: `decided_by: "plugin"` with `plugin` for a refusal by a guard. The hub must be updated before the boxes, as for 1.9.
+- Activity and grants: `decided_by: "plugin"` with `plugin` for a refusal by a guard (in 1.12, built).
 - Last piece only: `requester.role: "plugin"`. An app that does not know a role offers deny only; this needs a new app version before it is useful.
 
 ### One example: Tailscale
@@ -170,19 +172,19 @@ The owner wants a job to reach a database that is only on the tailnet, for one t
 - **Why**: no new store, signed and rollback-protected like every secret, works on boxes without a person. A store of its own is simpler to fill but a second place for secrets; 1Password asks the owner at each session and does not work on a box.
 - **If the owner picks another**: only the requirement "The other system's secret is a cylinder secret" and build step 2.4 change.
 
-### D8: Plugin kinds work on a Mac, as advisory *(waits for card `cylinder-plugin-mac`)*
+### D8: Plugin kinds work on a Mac, as advisory *(the owner's choice, 2026-12-23, card `cylinder-plugin-mac`)*
 
 - **Alternatives**: allow plugin kinds only on boxes with `cy-priv` until the Mac has separation.
-- **Choice (recommended, assumed in the specs)**: allowed, with the warning on every such grant and in `cy doctor`.
+- **Choice**: allowed, with the warning on every such grant and in `cy doctor`.
 - **Why**: it is the same standing as GitHub tokens and secrets on a Mac today, and the Mac is where the owner works. The real limit then sits at the other system (the narrow OAuth client).
-- **If the owner picks the other**: piece 4 (`cy-priv`) moves before piece 2, and a Mac refuses requests for plugin kinds.
+- **So**: the order of the pieces stays: kinds (piece 2) before boxes with `cy-priv` (piece 4).
 
-### D9: The plugin's words are shown, marked as the plugin's *(waits for card `cylinder-plugin-words`)*
+### D9: The plugin's words are shown, marked as the plugin's *(the owner's choice, 2026-12-23, card `cylinder-plugin-words`)*
 
 - **Alternatives**: never show plugin text on a decision screen; show only a sentence by cylinder ("Access through the plugin tailscale") and the capability string.
-- **Choice (recommended, assumed in the specs)**: show them, from the pinned manifest, behind `Plugin <name>:`.
+- **Choice**: show them, from the pinned manifest, behind `Plugin <name>:`.
 - **Why**: `tailscale:agent-ci#join` alone does not tell a person what he allows. The words were approved by him at installation and cannot change without a new approval.
-- **If the owner picks the other**: `words` stays in the manifest for the installation screen only, and the requirement "The plugin's words are shown as the plugin's" loses its first sentence.
+- **The look is not decided.** The owner said yes to showing the words and no to the sketch on the card (a coloured tag and coloured, slanted words): "evet ama tasarım böyle olmasın". What is fixed is what the screen must make clear: whose words they are, the exact capability, and cylinder's own risk line. How it looks is chosen by the owner from pictures of the real screens, in the apps' own style, before the app part of piece 2 is built (task 2.10).
 
 ### D10: A plugin's own request is always the owner's
 

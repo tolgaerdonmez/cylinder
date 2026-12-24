@@ -25,17 +25,21 @@ Installing SHALL be decided as the capability `cylinder:plugins/<name>#install` 
 - **THEN** the plugin is installed, pinned and an audit record names it
 
 ### Requirement: Only plugins that are called
-`cy plugin add`, `upgrade`, `enable` and `sync` SHALL refuse a plugin (`plugin-never-called`, nothing changes) whose manifest declares a capability provider, or a listener on an event that no command of this version dispatches to installed plugins; the events that are dispatched are `render/output` and `state/changed`.
+`cy plugin add`, `upgrade`, `enable` and `sync` SHALL refuse a plugin (`plugin-never-called`, nothing changes) whose manifest declares a capability provider that hands out access per command, a capability provider that needs a secret of its own (until task 2.4 of the change `plugin-grants`), or a listener on an event that no command of this version dispatches to installed plugins; the events that are dispatched are `render/output` and `state/changed`.
 
 #### Scenario: Listener refused
 - **WHEN** `cy plugin add` is given a plugin that listens to an event nothing fires, to take part in a decision
 - **THEN** it exits 1, names the listener, and nothing is installed or pinned
 
+#### Scenario: Provider with a secret refused
+- **WHEN** `cy plugin add` is given a plugin whose capability provider names a secret it needs
+- **THEN** it exits 1, names the provider and the secret, and nothing is installed or pinned
+
 ### Requirement: Plugins and grants
-Installed plugins take part in grants only as `plugin-boundary` and `plugin-guards` (change `plugin-grants`) say: `cy grant` and `cy policy check` ask the guards, and `cy approve` SHALL NOT depend on any plugin. `cy plugin doctor` SHALL report an installed plugin with a part that is never called.
+Installed plugins take part in grants only as `plugin-boundary`, `plugin-guards` and `plugin-kinds` (change `plugin-grants`) say: `cy grant` and `cy policy check` ask the guards, `cy run` and an issued grant ask the plugins whose capabilities the grant holds, and `cy approve` SHALL NOT depend on any plugin. `cy plugin doctor` SHALL report an installed plugin with a part that is never called.
 
 #### Scenario: Installed before
-- **WHEN** a plugin with a capability provider was installed by an older version and `cy plugin doctor` runs
+- **WHEN** a plugin with a capability provider that is never called was installed by an older version and `cy plugin doctor` runs
 - **THEN** it reports the plugin and names the provider
 
 ### Requirement: Content-addressed store and pins

@@ -44,7 +44,7 @@ pub use refusal::Refusal;
 pub use request::{
     Access, Capability, Explanation, Kind, MAX_COMMAND_ARGS, MAX_COMMAND_CHARS, MAX_WHAT_CHARS,
     MAX_WHY_CHARS, Observed, ObservedVia, Prompt, Request, Requester, Risk, RiskLevel, Role,
-    Severity, Subject, Tier, Verdict, validate_command,
+    Severity, Subject, Tier, Verdict, WordsOf, validate_command,
 };
 pub use roster::{BoxKind, Device, Hub, KeyRole, Platform, Presence, Roster, RosterBox};
 pub use signed::{Body, Domain, Signed, Verified, digest};

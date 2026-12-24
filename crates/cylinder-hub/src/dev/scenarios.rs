@@ -318,6 +318,7 @@ impl Scenario {
                     access,
                     severity,
                     text: (*text).to_owned(),
+                    plugin: None,
                 }
             })
             .collect()

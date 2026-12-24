@@ -117,7 +117,7 @@ in
             name = "Ada Dev";
             email = "ada@example.com";
           };
-          profiles.deployer.capabilities = [ "deploy:web#run" ];
+          profiles.deployer.capabilities = [ "k8s:web#deploy" ];
           plugins.github-app.config = {
             mode = "app-bot";
             api_url = "http://127.0.0.1:8080";
