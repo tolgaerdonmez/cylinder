@@ -15,7 +15,7 @@ A protected `vX.Y.Z` tag SHALL produce only when its version equals the CLI pack
 
 #### Scenario: Preflight failure
 - **WHEN** a required test, package check, audit, or secret scan fails
-- **THEN** no GitHub Release, Homebrew update, crate publication, TestFlight upload, or App Store submission is triggered
+- **THEN** no GitHub Release, Homebrew update, TestFlight upload, or App Store submission is triggered
 
 ### Requirement: CLI archives cover the documented platforms
 The release SHALL contain `cylinder-cli-X.Y.Z-<rust-target>.tar.gz` for `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu`. Each SHALL contain mode-0755 `cy`, `cy-bolt`, `cy-hub`, licences and installation notes. GNU Linux artifacts SHALL document and test a glibc 2.35 minimum.

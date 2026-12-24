@@ -24,19 +24,19 @@
 - **Choice**: add `apps/scripts/xcodegen.sh`. It downloads `https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip` with `curl --fail --location` and verifies `a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73` using `shasum -a 256`. It unpacks the complete `xcodegen/` directory (including resources and licence) into a temporary sibling of `apps/build/tools/xcodegen-2.44.1`, checks its `bin/xcodegen --version`, and only then atomically promotes the valid directory. `gen.sh` resolves `$XCODEGEN`, then the cache, then the downloader. Overrides must report exactly `2.44.1`.
 - **Rationale**: meets contributor-app-builds without committing generated projects. The archive's binary was inspected and is unsigned, so no `codesign`/`spctl` claim is made; the pinned digest protects both executable and resources. A corrupt/incomplete cache is removed or rejected before execution.
 
-### D4: Publish ten crates with registry-resolvable manifests
+### D4: Rename without preparing registry publication
 
 - **Options considered**:
-  - Publish only `cylinder-cli`; publish all runtime/development dependencies; remove all development path dependencies to reduce the package set.
-- **Choice**: publish all ten canonical crates. Set `publish = true` per package (remove inherited `publish = false` from workspace package), add `version = "0.1.0"` to all internal 0.1.0 path dependencies including root dev-dependencies and the approval self-dev-dependency; `cylinder-axi` stays 1.0.0 while depending on SDK 0.1.0. Add common repository/homepage/documentation/readme/keywords/categories and per-crate `include` lists. Copy both root licence notices into each publishable package directory.
-- **Rationale**: `cylinder-cli` has runtime and development dependencies on the other nine; retaining its tested manifest makes the ten-crate sequence the simplest reliable initial publication. Include only compile resources, package tests/vectors where useful, Cargo manifests/lock, README and licences; never `apps/`, `openspec/`, `.github/`, local signing files or credentials.
+  - Keep the old root package name; rename and prepare registry packages; rename only what public naming requires.
+- **Choice**: rename the root package to `cylinder-cli` and update its build invocations. Leave `publish = false`, path-only dependencies, registry metadata, include lists, and crates.io publication untouched for a later change.
+- **Rationale**: `cylinder-cli` is locked public naming, but GitHub Releases and the Homebrew tap need no registry package preparation or credentials. `cargo install` from a registry is not documented as a current channel; contributor cargo builds from a checkout remain supported.
 
 ### D5: Fix target, artifact and version contracts
 
 - **Options considered**:
   - Host-only artifacts and independent app/plugin versions; a four-target matrix with one CLI/app version and independent axi version.
 - **Choice**: build locked Release packages `cylinder-cli`, `cylinder-hub`, and `cylinder-axi` for the four targets in release-artifacts. GNU builds use Ubuntu 22.04 (glibc 2.35). macOS builds use `macos-26`; run the x86_64 smoke test on Intel or under Rosetta, failing if neither is available. Assert architecture with `file`/`lipo`. Package `cy`, `cy-bolt`, `cy-hub`, README/install notes and licences in each CLI tar. Build axi with `cy-axi bundle`; package its independent `axi-1.0.0-…` names. Add the source-only `cylinder-sdk-X.Y.Z.tar.gz` and `cylinder-macos-X.Y.Z-universal.dmg`.
-- **Rationale**: names are deterministic, directly downloadable and satisfy `src/plugins/sources.rs::asset_matches`; direct axi URLs avoid the generic GitHub source's first-matching-asset ambiguity. `v` belongs only to the Git tag; crate/app marketing versions are `X.Y.Z`. Each manual iOS dispatch supplies a unique positive build number that overrides `CURRENT_PROJECT_VERSION` for that archive/upload and is recorded in its provenance.
+- **Rationale**: names are deterministic, directly downloadable and satisfy `src/plugins/sources.rs::asset_matches`; direct axi URLs avoid the generic GitHub source's first-matching-asset ambiguity. `v` belongs only to the Git tag; package/app marketing versions are `X.Y.Z`. Each manual iOS dispatch supplies a unique positive build number that overrides `CURRENT_PROJECT_VERSION` for that archive/upload and is recorded in its provenance.
 
 ### D6: Use separate local and public macOS signing paths
 
@@ -49,8 +49,8 @@
 
 - **Options considered**:
   - Repository secrets available to every job; protected environments scoped by external action.
-- **Choice**: protected `release`, `homebrew`, `ios-testflight`, and `crates-io` environments. Secret names only: `MACOS_DEVELOPER_ID_P12`, `MACOS_DEVELOPER_ID_PASSWORD`, `APPLE_DISTRIBUTION_P12`, `APPLE_DISTRIBUTION_PASSWORD`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY`, `HOMEBREW_TAP_TOKEN`, and `CRATES_IO_TOKEN`. `APPLE_TEAM_ID` is a non-secret protected variable; APNs keys remain owner-only 0600 files on the hub, not GitHub release secrets. Import `.p12` values into a random temporary keychain, lock/remove it on exit, write `.p8` material to a mode-0600 temporary file, and scan logs/artifacts for accidental material.
-- **Rationale**: least privilege and clean separation of notarization/upload, Apple distribution, tap updates, and crates publication. No credential value, team-specific export plist, personal review response, or local signing file enters the public repository.
+- **Choice**: protected `release`, `homebrew`, and `ios-testflight` environments. Secret names only: `MACOS_DEVELOPER_ID_P12`, `MACOS_DEVELOPER_ID_PASSWORD`, `APPLE_DISTRIBUTION_P12`, `APPLE_DISTRIBUTION_PASSWORD`, `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY`, and `HOMEBREW_TAP_TOKEN`. `APPLE_TEAM_ID` is a non-secret protected variable; APNs keys remain owner-only 0600 files on the hub, not GitHub release secrets. Import `.p12` values into a random temporary keychain, lock/remove it on exit, write `.p8` material to a mode-0600 temporary file, and scan logs/artifacts for accidental material.
+- **Rationale**: least privilege and clean separation of notarization/upload, Apple distribution, and tap updates. No credential value, team-specific export plist, personal review response, or local signing file enters the public repository.
 
 ### D8: Sign checksums keylessly and attest provenance
 
@@ -59,15 +59,14 @@
 - **Choice**: after all artifacts are final, generate sorted relative-path `SHA256SUMS`, sign it with `cosign sign-blob` using GitHub OIDC (`id-token: write`) and upload `SHA256SUMS.sigstore.json`; use `actions/attest-build-provenance` for release artifacts. Document `cosign verify-blob` with expected certificate OIDC issuer and repository/workflow identity plus `gh attestation verify`.
 - **Rationale**: provides publisher authentication/provenance without another persistent secret. Apple platform signatures remain independent and mandatory.
 
-### D9: Orchestrate three workflows around rehearsing scripts
+### D9: Orchestrate two workflows around rehearsing scripts
 
 - **Options considered**:
-  - Inline all release logic in one workflow; reusable scripts with separate tag/iOS/crates workflows.
+  - Inline all release logic in one workflow; reusable scripts with separate tag/iOS workflows.
 - **Choice**:
   - `.github/workflows/release.yml`: protected tag → `preflight` → `rust-build` → `mac-sign` → `notarize-macos` → `plugin-and-source-artifacts` → `release` → `homebrew`.
   - `.github/workflows/ios-testflight.yml`: `workflow_dispatch` with exact tag and unique positive build number, protected approval, preflight, App Store archive/export/upload, internal TestFlight checks.
-  - `.github/workflows/crates-publish.yml`: `workflow_dispatch` with exact version, protected approval, serial dry-run/publish stages and clean install checks.
-- **Rationale**: separates desktop release from irreversible/external actions while allowing local rehearsal of signing/package/check scripts. The release workflow never submits App Store review or publishes crates. Homebrew runs only after all GitHub assets are available.
+- **Rationale**: separates desktop release from the manually approved iOS upload while allowing local rehearsal of signing/package/check scripts. The release workflow never submits App Store review. Homebrew runs only after all GitHub assets are available.
 
 ### D10: Distinguish tap formula and cask tokens
 
@@ -101,7 +100,7 @@
 
 ### Naming, apps and contributor builds
 
-- `Cargo.toml`, `Cargo.lock` (modified) - root `cylinder-cli`, `cy-bolt`, publish metadata/versioned dependencies/include.
+- `Cargo.toml`, `Cargo.lock` (modified) - root `cylinder-cli` and `cy-bolt` names/build invocations only; registry metadata remains unchanged.
 - `src/bin/cy-priv.rs` → `src/bin/cy-bolt.rs` (renamed) - privileged helper entrypoint; `src/**` (modified) - public command/help/error invocations only.
 - `tests/priv.rs`, `tests/priv_support/` (renamed to `bolt.rs`, `bolt_support/`) and other affected integration fixtures (modified) - canonical helper and compatibility coverage.
 - `nix/package.nix`, `nix/module.nix`, `nix/tests/*.nix`, `flake.nix` comments (modified) - build `cylinder-cli`, install `cy-bolt`, preserve `services.cylinder` and narrow sudo.
@@ -115,10 +114,9 @@
 
 ### Packaging and release
 
-- `crates/*/Cargo.toml`, `plugins/axi/Cargo.toml`, per-package `LICENSE-APACHE`, `LICENSE-MIT`, README/include resources (modified/new) - ten publishable standalone packages.
-- `scripts/release/package-rust.sh`, `sign-macos.sh`, `notarize-macos.sh`, `package-app.sh`, `package-sources.sh`, `check-artifacts.sh`, `check-packages.sh`, `publish-crates.sh` (new) - locally rehearsable release stages.
+- `scripts/release/package-rust.sh`, `sign-macos.sh`, `notarize-macos.sh`, `package-app.sh`, `package-sources.sh`, `check-artifacts.sh` (new) - locally rehearsable release stages.
 - `scripts/release/test-release.sh` (new) - artifact/name/checksum/manifest negative tests.
-- `.github/workflows/release.yml`, `ios-testflight.yml`, `crates-publish.yml` (new) - protected orchestration.
+- `.github/workflows/release.yml`, `ios-testflight.yml` (new) - protected orchestration.
 - `README.md`, `docs/guide.md`, `docs/distribution.md`, `docs/release.md`, `docs/privacy.md`, `apps/README.md`, `apps/docs/signing.md`, `apps/docs/manual-checks.md`, `apps/docs/app-store.md`, `crates/cylinder-hub/README.md` (modified/new) - install/update/verify, migration, credentials by name, App Review and privacy guidance.
 - `docs/assets/brand/` (new) - finalized logo renders/marks/favicon/touch icon and provenance README; existing app catalogs unchanged.
 - `openspec/changes/approval-apps/proposal.md` (modified) - replace the stale Nix/XcodeGen and release-out-of-scope assumptions with pointers to this change once implementation lands.
@@ -129,9 +127,8 @@
 2. **Rust/Nix helper**: install `cy-bolt` and invoke it together in one release. NixOS upgrades are atomic; plain-Linux/SSH upgrade instructions install `cy-bolt` before switching the matching `cy`. No old privileged alias or setuid bit. Roll back the matching CLI/helper pair together.
 3. **Apps**: changing team/prefix/service/app group intentionally starts unpaired. Tell users to remove/close the development app, install Cylinder, and pair again. Do not read/copy/delete the old pairing Keychain item automatically. Public same-identity upgrades retain pairing.
 4. **Hub**: with the service stopped, the first renamed default-path start performs the guarded rename described in D2. Update launchd label/plist/log examples and APNs key paths. Both directories present is a manual conflict; explicit `--dir` is untouched. Roll back only while stopped and only if the legacy destination is absent.
-5. **Crates**: manifests gain registry versions without changing workspace source resolution. crates.io versions cannot be deleted; recovery is a corrective new release or owner-approved yank, never force replacement.
-6. **GitHub/Homebrew**: create a new tag/release for corrections; never overwrite signed assets or silently rewrite a tap formula to different bytes. Homebrew downgrade/upgrade behavior is recorded in release notes.
-7. **iOS**: supply a larger `CURRENT_PROJECT_VERSION` override at every upload even when marketing version is unchanged; record the input in workflow/ASC evidence rather than moving the desktop `vX.Y.Z` tag. TestFlight/App Store upgrades keep public identity; downgrades/other-team installs pair again. App Store submission/review remains manually reversible until release, but uploaded build numbers are not reused.
+5. **GitHub/Homebrew**: create a new tag/release for corrections; never overwrite signed assets or silently rewrite a tap formula to different bytes. Homebrew downgrade/upgrade behavior is recorded in release notes.
+6. **iOS**: supply a larger `CURRENT_PROJECT_VERSION` override at every upload even when marketing version is unchanged; record the input in workflow/ASC evidence rather than moving the desktop `vX.Y.Z` tag. TestFlight/App Store upgrades keep public identity; downgrades/other-team installs pair again. App Store submission/review remains manually reversible until release, but uploaded build numbers are not reused.
 
 ## Build Steps
 
@@ -140,13 +137,11 @@
 3. **Rename apps and migrate services**: rename Xcode targets/products/identifiers/plists/entitlements, add guarded hub state move and launchd migration, update migration docs. Done with app/check/hub tests and explicit old-development/public-upgrade checks.
 4. **Integrate public brand**: move the complete logo set, add README picture/provenance, verify light/dark paths and confirm existing app catalogs still match the brand source.
 5. **Remove Nix from app builds**: add verified XcodeGen cache/override and no-Nix `apps.yml`; document Apple/Rust tool requirements and retain local ad-hoc CLI signing. Done by a no-Nix fresh-clone app test and app CI run.
-6. **Prepare crate packages**: update all ten manifests/licences/includes; add package checker. Done when package lists/normalized manifests are clean, workspace tests pass, and independent crates dry-run; dependent dry-runs are rehearsed serially in the publication workflow.
-7. **Assemble unsigned artifacts**: implement four-target locked builds, smoke/conformance checks, CLI/axi/SDK archives, version/tag assertions and checksum-manifest logic. Done when every unsigned artifact passes content/name/architecture tests before any credential is used.
-8. **Rehearse Apple signing**: **OWNER** creates CSR-backed Developer ID and team ASC API key plus protected secrets; implement release signing/notarization/DMG scripts. **OWNER-ASSISTED** run a local signed rehearsal and SIP/quarantine/Keychain matrix. Done only with Accepted notary results and recorded trust behavior.
-9. **Publish desktop channels**: add `release.yml`, Sigstore signature/attestation and tap update; **OWNER** creates tap/token and approves release. Done with a real tagged GitHub Release, independent verification, and Homebrew install/upgrade/uninstall checks.
-10. **Publish iOS through TestFlight/App Store**: **OWNER** creates Apple Distribution identity, IDs/group/profiles/app record/production APNs key; implement `appstore` and manual workflow; validate internal/external TestFlight and production push; prepare review demo/metadata; **OWNER** submits to App Review and releases after approval.
-11. **Publish crates manually**: **OWNER** creates least-scope crates token and approves the manual run; execute the five serial stages with dry-runs/index waits and clean-CARGO_HOME installs. Done when all ten packages and documented binaries resolve from crates.io without the checkout.
-12. **Run integrated verification**: execute every command/manual gate below on the final tagged commit, update tasks only with evidence, and run strict OpenSpec validation. No additional feature/docs work belongs here.
+6. **Assemble unsigned artifacts**: implement four-target locked builds, smoke/conformance checks, CLI/axi/SDK archives, version/tag assertions and checksum-manifest logic. Done when every unsigned artifact passes content/name/architecture tests before any credential is used.
+7. **Rehearse Apple signing**: **OWNER** creates CSR-backed Developer ID and team ASC API key plus protected secrets; implement release signing/notarization/DMG scripts. **OWNER-ASSISTED** run a local signed rehearsal and SIP/quarantine/Keychain matrix. Done only with Accepted notary results and recorded trust behavior.
+8. **Publish desktop channels**: add `release.yml`, Sigstore signature/attestation and tap update; **OWNER** creates tap/token and approves release. Done with a real tagged GitHub Release, independent verification, and Homebrew install/upgrade/uninstall checks.
+9. **Publish iOS through TestFlight/App Store**: **OWNER** creates Apple Distribution identity, IDs/group/profiles/app record/production APNs key; implement `appstore` and manual workflow; validate internal/external TestFlight and production push; prepare review demo/metadata; **OWNER** submits to App Review and releases after approval.
+10. **Run integrated verification**: execute every command/manual gate below on the final tagged commit, update tasks only with evidence, and run strict OpenSpec validation. No additional feature/docs work belongs here.
 
 ## Test Plan
 
@@ -175,10 +170,6 @@ Each row covers every scenario of its named requirement. Automated tests run on 
 | release-artifacts: Homebrew / Install and update from tap | Formula/cask audit and container/runner smoke tests where available | macOS arm64/Intel and Linux x86_64/aarch64 install/upgrade/uninstall on available systems |
 | release-artifacts: Real macOS trust / Fresh quarantined install and upgrade | Existing codehash tests | SIP-enabled fresh-download, Gatekeeper, first/upgrade/downgrade/trust matrix |
 | release-artifacts: Updates / Read update instructions | Documentation link/channel checker in `test-release.sh` | Follow one update per declared channel; verify no self-update/undeclared fallback |
-| crate-publishing: Complete packages / Inspect every package | `scripts/release/check-packages.sh`, `cargo package --list`, normalized manifest review, workspace tests | Inspect package web metadata after publication |
-| crate-publishing: Serial order / Publish a release | Workflow graph test plus dry-run/index wait failure injection with no publish credentials | Live serial publish stops on first real failure; stage logs prove order |
-| crate-publishing: Owner approval / A release tag is created | Workflow trigger/permissions assertions | Confirm tag-only run has no crates publication; manually approve protected run |
-| crate-publishing: Cargo install / Clean Cargo home; macOS unsigned then signed | Post-publish `cargo +1.99.1 install --locked` with empty `CARGO_HOME`/root; local hardening tests | Run documented macOS post-install signing commands |
 | apple-app-distribution: Universal DMG / Inspect and mount; Fresh download | `lipo`, `codesign`, `stapler`, `spctl`, DMG mount/content checks in `package-app.sh` | Finder and cask quarantined installs on SIP-enabled Mac |
 | apple-app-distribution: App Store mode / Two exports; appstore for macOS | `check-release.sh` export-options/profile entitlement fixtures and Mac rejection test | Inspect actual Ad Hoc and App Store signed exports |
 | apple-app-distribution: TestFlight / Release pipeline; Approved upload | Workflow trigger tests assert tag-only has no iOS job; build-number/preflight failure tests | Protected manual dispatch, ASC processing, internal then external TestFlight |
@@ -196,10 +187,7 @@ Each row covers every scenario of its named requirement. Automated tests run on 
 - `apps/scripts/test.sh`; `apps/scripts/check-release.sh --self-test`; `apps/scripts/xcodegen.sh --self-test` - pass without Nix.
 - `nix build .#default`; `nix build .#checks.x86_64-linux.linux-priv`; `nix build .#checks.x86_64-linux.worker-not-orchestrator` on their supported systems - pass; `stat`/`tar` show `cy-bolt` mode 0755 and sudo accepts no arguments only.
 
-### Packages and artifacts
-
-- `for p in cylinder-approval cylinder-core-macros cylinder-plugin-sdk cylinder-sys cylinder-core cylinder-hub cylinder-axi cylinder-plugin-host cylinder-plugin-conformance cylinder-cli; do cargo package -p "$p" --list; done` - every required file present, no excluded/private files.
-- `scripts/release/check-packages.sh` - normalized internal dependencies all have versions, publication is enabled, both licences and metadata exist.
+### Release artifacts
 - `scripts/release/test-release.sh` - artifact names/content/version mismatch/tamper/wrong-identity tests pass.
 - For each target: `cy --version`, `cy-bolt` help/invocation smoke as appropriate without privilege, `cy-hub --help`, `cy doctor --offline` with temporary state/config, `file`/`lipo` architecture, and axi install/conformance - expected success and exact target.
 - GNU Linux: `ldd --version` on the Ubuntu 22.04 builder is 2.35 and binaries do not require a newer glibc symbol version.
@@ -216,5 +204,4 @@ Each row covers every scenario of its named requirement. Automated tests run on 
 
 - `shasum -a 256 -c SHA256SUMS`; `cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity <expected protected workflow identity> SHA256SUMS`; `gh attestation verify <asset> --repo tolgaerdonmez/cylinder` - all pass; modified bytes/wrong identity fail.
 - `brew audit --strict Formula/cylinder-cli.rb`; `brew audit --strict --cask Casks/cylinder.rb`; fresh install/upgrade/uninstall on supported available systems - all pass with release checksums.
-- `CRATES_IO_TOKEN` is present only in the protected manual job; each `cargo publish --dry-run -p <crate>` precedes its real publish in D4 order. Empty-Cargo-home installs of `cylinder-cli`, `cylinder-hub`, `cylinder-axi`, and `cylinder-plugin-conformance` succeed from the registry.
 - App Review notes are rehearsed from a clean device against the synthetic demo hub; no real user data or authority is reachable. TestFlight internal/external and App Store approval evidence is recorded before public release.
