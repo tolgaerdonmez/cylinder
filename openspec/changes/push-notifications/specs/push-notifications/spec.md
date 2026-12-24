@@ -84,6 +84,17 @@ The extension SHALL replace the generic text only after it fetched the request a
 - **WHEN** an alert arrives for a request that was answered meanwhile
 - **THEN** it says that a request is over, without a sound
 
+### Requirement: Only new verified strong requests may be Time Sensitive
+The iPhone notification extension SHALL mark only newly seen, verified, pending strong requests Time Sensitive, subject to iOS and Focus preferences. The APNs payload SHALL NOT disclose the tier.
+
+#### Scenario: An alert arrives for a new verified strong request
+- **WHEN** the iPhone verifies a strong request that is still pending and has not already been shown
+- **THEN** the extension marks the alert Time Sensitive on-device
+
+#### Scenario: The alert does not qualify
+- **WHEN** the request cannot be verified, is not strong, is no longer pending, or has already been shown
+- **THEN** the extension does not elevate it
+
 ### Requirement: A tap opens the request and decides nothing
 A tap on a push SHALL open the app with the card of that request on top, also when the text is still the generic one.
 

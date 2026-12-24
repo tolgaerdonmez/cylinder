@@ -220,7 +220,8 @@ extension CoreTests {
             _ = try await rig.hub.addRequest(request)
             try await rig.hub.resolve(request.id, as: .approved)
             let text = try #require(await PushText.rewrite(try message(request.id), rig.configuration))
-            #expect(text == PushArrival(title: "A request is over", body: "On devbox", badge: 0, isQuiet: true))
+            #expect(text == PushArrival(
+                title: "A request is over", body: "On devbox", badge: 0, isQuiet: true, isTimeSensitive: false))
             // The next look takes it away.
             _ = await rig.session.refreshInBackground()
             #expect(rig.notifier.removed.contains(request.id))
@@ -273,12 +274,25 @@ extension CoreTests {
             try #require(shown.all.count == 1)
             let content = shown.all[0]
             #expect(content.title == "A strong request is waiting" && content.body == "On devbox")
-            #expect(content.sound != nil && content.badge == 1 && content.interruptionLevel == .active)
+            #expect(content.sound != nil && content.badge == 1)
+            #expect(content.interruptionLevel == .timeSensitive)
             #expect(PushMessage(content.userInfo)?.requestID == request.id)
             // The hub tried again, because Apple's first answer got lost.
             let (second, again) = self.answer(request.id)
             await second.work(rig.configuration)
             #expect(again.all.first?.sound == nil && again.all.first?.interruptionLevel == .passive)
+        }
+
+        @Test func aWordPushDoesNotBreakThroughFocus() async throws {
+            let rig = try await Rig.live(.quiet)
+            rig.session.setForeground(false)
+            let request = rig.request(.docsTypo)
+            _ = try await rig.hub.addRequest(request)
+            let (answer, shown) = answer(request.id)
+            await answer.work(rig.configuration)
+            let notification = try #require(shown.all.first)
+            #expect(notification.title == "A request is waiting" && notification.body == "On mac")
+            #expect(notification.interruptionLevel == .active)
         }
 
         @Test func theGenericTextStays() async throws {
@@ -289,6 +303,7 @@ extension CoreTests {
                 await answer.work(configuration)
                 #expect(shown.all.map(\.title) == ["cylinder"], why)
                 #expect(shown.all.map(\.body) == ["A request is waiting"] && shown.all[0].sound != nil, why)
+                #expect(shown.all.first?.interruptionLevel == .active, why)
             }
             await expectGeneric(nil, "a build without its settings")
             rig.wire.cut(.timedOut)
