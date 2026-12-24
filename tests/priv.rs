@@ -1251,7 +1251,10 @@ fn a_job_request_records_what_the_box_observed() {
 /// Nothing `cy` or `cy-priv` says tells a job that an answer exists. What it carries does what
 /// the owner said last.
 #[test]
-#[allow(clippy::too_many_lines)] // one story: held, told, taken back, brought again
+#[expect(
+    clippy::too_many_lines,
+    reason = "one story: held, told, taken back, brought again"
+)]
 fn a_job_sees_a_held_request_as_waiting() {
     if !enabled() {
         return;

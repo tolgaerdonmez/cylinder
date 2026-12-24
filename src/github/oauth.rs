@@ -630,7 +630,10 @@ fn query_param(target: &str, key: &str) -> Option<String> {
 /// # Errors
 ///
 /// No owner login, a local bind error, a wrong state or a failed conversion.
-#[allow(clippy::too_many_lines)] // one linear flow: page, redirect, conversion, storage
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear flow: page, redirect, conversion, storage"
+)]
 pub async fn setup(
     app: &App,
     box_name: &str,

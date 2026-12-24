@@ -1,0 +1,147 @@
+# How often old code breaks each rule of `cargo xtask check` (quality/rules.toml, AGENTS.md).
+# Written by `cargo xtask lower`. The numbers only go down: never raise one to make a check pass.
+
+[child-env]
+"src/boxes.rs" = 1
+"src/cli.rs" = 1
+"src/commands/gh.rs" = 4
+"src/config.rs" = 1
+"src/github/oauth.rs" = 1
+"src/plugins/sources.rs" = 1
+"src/privileged/client.rs" = 1
+"src/secrets/identity.rs" = 1
+"src/sshkeys.rs" = 1
+
+[clock]
+"src/k8s.rs" = 1
+"src/plugins/approvals.rs" = 1
+"src/plugins/kinds.rs" = 1
+"src/project/acceptance.rs" = 1
+"src/sshkeys.rs" = 1
+
+[crate-root]
+
+[dropped-result]
+"crates/cylinder-hub/src/dev/apns.rs" = 2
+"crates/cylinder-hub/src/local.rs" = 1
+"crates/cylinder-hub/src/serve.rs" = 2
+"crates/cylinder-plugin-host/src/confine.rs" = 1
+"crates/cylinder-plugin-host/src/conn.rs" = 7
+"crates/cylinder-plugin-host/src/host.rs" = 1
+"crates/cylinder-plugin-host/src/script.rs" = 2
+"crates/cylinder-plugin-sdk/src/serve.rs" = 3
+"crates/cylinder-sys/src/presence.rs" = 2
+"crates/cylinder-sys/src/spawn.rs" = 4
+"plugins/axi/src/cy.rs" = 3
+"plugins/axi/src/setup.rs" = 2
+"src/approval/owner.rs" = 1
+"src/bind_cli.rs" = 1
+"src/boxes.rs" = 3
+"src/cli.rs" = 2
+"src/commands/run.rs" = 1
+"src/device_cli.rs" = 2
+"src/fsutil.rs" = 2
+"src/github/mod.rs" = 2
+"src/github/oauth.rs" = 4
+"src/grant/approve.rs" = 1
+"src/k8s.rs" = 4
+"src/output.rs" = 6
+"src/plugins/trust.rs" = 6
+"src/privileged/client.rs" = 2
+"src/privileged/mod.rs" = 1
+"src/project/git.rs" = 5
+"src/redact.rs" = 1
+"src/secrets/identity.rs" = 1
+"src/secrets/owner.rs" = 2
+
+[duplicate-body]
+"crates/cylinder-core/src/audit.rs" = 1
+"crates/cylinder-core/src/journal.rs" = 1
+"crates/cylinder-core/tests/generic.rs" = 1
+"crates/cylinder-hub/src/store.rs" = 1
+"crates/cylinder-plugin-conformance/tests/process.rs" = 1
+"crates/cylinder-plugin-sdk/src/manifest.rs" = 1
+"crates/cylinder-sys/src/codesign.rs" = 1
+"src/github/oauth.rs" = 1
+"src/plugins/sources.rs" = 1
+"src/plugins/trust.rs" = 1
+"src/privileged/server.rs" = 1
+"tests/keychain_default.rs" = 1
+"tests/plugin_kinds.rs" = 2
+"tests/plugin_sources.rs" = 1
+"tests/project_policy.rs" = 1
+"tests/secret_delivery.rs" = 1
+"tests/support/mod.rs" = 1
+
+[layers]
+"src/cache.rs" = 2
+"src/kernel/mod.rs" = 1
+"src/kernel/prompt.rs" = 2
+"src/plugins/kinds.rs" = 3
+"src/privileged/client.rs" = 1
+"src/privileged/mod.rs" = 1
+"src/scope.rs" = 1
+"src/state.rs" = 3
+"src/workspace.rs" = 2
+
+[long-file]
+"crates/cylinder-core/src/journal.rs" = 1400
+"crates/cylinder-hub/src/dev/world.rs" = 1300
+"crates/cylinder-plugin-host/src/host.rs" = 1600
+"crates/cylinder-plugin-sdk/src/manifest.rs" = 1250
+"src/approval/owner.rs" = 1100
+"src/approval/sync.rs" = 1300
+"src/cli.rs" = 1550
+"src/grant/mod.rs" = 2550
+"src/k8s.rs" = 1450
+"src/plugins/cli.rs" = 1650
+"src/plugins/kinds.rs" = 1100
+"src/plugins/trust.rs" = 1050
+"src/secrets/root.rs" = 1100
+
+[print]
+"src/bind_cli.rs" = 35
+"src/plugins/cli.rs" = 9
+"src/redact.rs" = 1
+"src/secret_cli.rs" = 23
+
+[pure]
+
+[raw-write]
+"src/delivery.rs" = 1
+"src/grant/approve.rs" = 1
+"src/k8s.rs" = 1
+"src/plugins/archive.rs" = 1
+"src/plugins/trust.rs" = 3
+"src/privileged/server.rs" = 1
+"src/secrets/identity.rs" = 2
+"src/secrets/sops.rs" = 1
+"src/sshkeys.rs" = 1
+
+[secret-debug]
+"crates/cylinder-plugin-sdk/src/protocol.rs" = 1
+"src/privileged/request.rs" = 1
+
+[temp-path]
+"src/plugins/trust.rs" = 1
+
+[unused-public]
+"crates/cylinder-approval/src/soft.rs" = 3
+"crates/cylinder-core/src/config.rs" = 1
+"crates/cylinder-core/src/event.rs" = 2
+"crates/cylinder-core/src/journal.rs" = 1
+"crates/cylinder-core/src/runtime.rs" = 3
+"crates/cylinder-core/src/shared_state.rs" = 1
+"crates/cylinder-core/src/store.rs" = 1
+"crates/cylinder-hub/src/serve.rs" = 1
+"crates/cylinder-plugin-host/src/bridge.rs" = 1
+"crates/cylinder-plugin-host/src/host.rs" = 4
+"crates/cylinder-plugin-sdk/src/codegen.rs" = 2
+"src/app.rs" = 1
+"src/cache.rs" = 1
+"src/clock.rs" = 1
+"src/config.rs" = 1
+"src/k8s.rs" = 1
+"src/plugins/trust.rs" = 1
+"src/rootstore.rs" = 1
+"src/secrets/recipients.rs" = 1

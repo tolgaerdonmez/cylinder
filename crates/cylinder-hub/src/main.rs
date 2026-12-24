@@ -1,5 +1,7 @@
 //! `cy-hub`: carries approval requests and decisions between boxes and the approver apps.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;

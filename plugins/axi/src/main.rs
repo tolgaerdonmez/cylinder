@@ -4,6 +4,8 @@
 //! - `cy-axi bundle <dir>` writes an installable plugin directory: the manifest, this binary, the
 //!   skill and the TOON notice. Install it with `cy plugin add <dir>`.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 use std::path::Path;
 
 use cylinder_axi::{Ctx, MANIFEST, TOON_LICENSE, Vars, run, skill_text};

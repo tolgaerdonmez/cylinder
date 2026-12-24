@@ -8,6 +8,8 @@
 //! Like `cylinder-core`, the host knows nothing about the application built on it: the
 //! application supplies its events and services through a [`Bridge`].
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 pub mod bridge;
 mod confine;
 mod conn;

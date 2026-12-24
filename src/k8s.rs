@@ -857,7 +857,8 @@ impl Kubectl<'_> {
         create_private_dir(&cache)?;
         let mut cmd = Command::new(self.program);
         cmd.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            // Under `cy-priv` the fixed PATH, never the caller's.
+            .env("PATH", crate::privileged::child_path().unwrap_or_default())
             .env("HOME", &home)
             .env("KUBERC", "off")
             .current_dir(self.root)

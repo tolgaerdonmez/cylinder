@@ -12,6 +12,8 @@
 //!
 //! On other platforms the crate is empty.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 #[cfg(target_os = "macos")]
 mod cf;
 #[cfg(target_os = "macos")]

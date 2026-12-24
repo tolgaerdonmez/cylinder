@@ -184,7 +184,10 @@ fn pin(dir: &Path, project: &str, name: &str, value: Option<Pin>) -> Result<bool
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the options of one command, passed on as clap parsed them"
+)]
 fn bind_add(
     app: &App,
     dir: &Path,

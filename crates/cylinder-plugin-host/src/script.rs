@@ -56,7 +56,10 @@ pub(crate) fn resolve(dir: &Path, script: &str) -> Option<PathBuf> {
 
 /// Runs `script`. A `confined` one gets no variable of the caller, may write [`OUTPUT_LIMIT`]
 /// bytes, and is stopped with everything it started when this is dropped.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "all that one run of a script needs"
+)]
 pub(crate) async fn run(
     plugin: &str,
     dir: &Path,

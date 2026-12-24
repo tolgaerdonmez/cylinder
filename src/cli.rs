@@ -480,6 +480,10 @@ fn runtime() -> CyResult<tokio::runtime::Runtime> {
 ///
 /// Only in debug builds, on purpose, when `CYLINDER_DEBUG_PANIC_WITH` is set (a test hook).
 #[must_use]
+#[cfg_attr(
+    debug_assertions,
+    expect(clippy::panic, reason = "a test hook, compiled out of release builds")
+)]
 pub fn main() -> u8 {
     redact::install_panic_hook();
     #[cfg(debug_assertions)]
@@ -500,7 +504,7 @@ pub fn main() -> u8 {
     rt.block_on(dispatch(command, json))
 }
 
-#[allow(clippy::too_many_lines)] // one match over every command
+#[expect(clippy::too_many_lines, reason = "one match over every command")]
 async fn dispatch(command: Command, json: bool) -> u8 {
     let app = match privileged::client::Client::detect() {
         Some(client) => App::for_client(client),
@@ -644,7 +648,6 @@ async fn dispatch(command: Command, json: bool) -> u8 {
 
 /// Runs a command on a privileged box: the workspace commands handle `cy-priv` themselves, the
 /// others become one `cy-priv` request; everything else is refused.
-#[allow(clippy::too_many_lines)] // one match over every command
 async fn client_dispatch(app: &App, command: Command, json: bool) -> u8 {
     let Some(client) = app.client() else {
         return output::EXIT_ERROR;
@@ -1304,7 +1307,10 @@ pub(crate) async fn doctor(app: &App, offline: bool) -> CyResult<Report> {
     Ok(doctor_report(app, &report, github.as_ref(), &extra))
 }
 
-#[allow(clippy::too_many_lines)] // one report: JSON and its text rendering side by side
+#[expect(
+    clippy::too_many_lines,
+    reason = "one report: JSON and its text rendering side by side"
+)]
 fn doctor_report(
     app: &App,
     report: &cylinder_core::journal::JournalReport,

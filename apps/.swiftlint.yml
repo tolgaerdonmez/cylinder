@@ -1,0 +1,52 @@
+# SwiftLint for the code that ships: few rules, each for a crash or a silent loss.
+# Run by `cargo xtask check` on a Mac and by apps/scripts/test.sh. The compiler does the rest.
+# Tests, the fake hub and the fixtures may crash: that is how they fail.
+excluded:
+  - CylinderApproverKit/.build
+  - CylinderApproverKit/Tests
+  - CylinderApproverKit/Sources/FakeHub
+  - CylinderApproverKit/Sources/fake-hub
+  - CylinderApproverKit/Sources/ApproverCore/Fixtures.swift
+  - ApproverIOSTouch
+  - Gallery
+  - build
+
+only_rules:
+  # A crash in the app that approves is a refused approval nobody sees.
+  - force_cast
+  - force_try
+  - force_unwrapping
+  - implicitly_unwrapped_optional
+  - fatal_error_message
+  # An error thrown in a Task is lost.
+  - unhandled_throwing_task
+  # Memory and lifetime.
+  - discarded_notification_center_observer
+  - unowned_variable_capture
+  - weak_delegate
+  # A copied or half-finished edit.
+  - identical_operands
+  - unavailable_function
+  # One function with so many branches cannot be reviewed.
+  - cyclomatic_complexity
+  # A rule is silenced for one place, and only while it is needed.
+  - blanket_disable_command
+  - superfluous_disable_command
+  - custom_rules
+
+cyclomatic_complexity:
+  ignores_case_statements: true
+  warning: 20
+
+custom_rules:
+  disable_with_reason:
+    name: "Disable with a reason"
+    regex: 'swiftlint:disable(?!.* - \S+ \S+ \S+)'
+    match_kinds: [comment]
+    message: "say why: `// swiftlint:disable:next rule - the reason`"
+  pure_protocol:
+    name: "No I/O and no clock in ApprovalProtocol"
+    included: 'Sources/ApprovalProtocol/'
+    regex: '\b(Date\(\)|Date\.now|FileManager|URLSession|UserDefaults|ProcessInfo|SecItem\w+)\b'
+    match_kinds: [identifier, typeidentifier]
+    message: "the checks get the time and what they need from the caller"

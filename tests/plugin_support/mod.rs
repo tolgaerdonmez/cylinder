@@ -1,6 +1,9 @@
 //! Shared helpers for the plugin integration tests.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 use std::path::Path;
 use std::time::Duration;
@@ -9,7 +12,11 @@ use cylinder::plugins::Session;
 use cylinder_plugin_host::{HostOptions, Installed};
 use serde_json::Value;
 
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    clippy::allow_attributes,
+    reason = "each test file that includes this module uses some of them"
+)]
 pub use cylinder_plugin_conformance::{copy_tree, python_fixture, repo};
 
 pub mod fixtures;

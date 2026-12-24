@@ -56,7 +56,7 @@ struct OwnerFile {
     #[serde(default)]
     kernel: KernelConfig,
     #[serde(default)]
-    #[allow(
+    #[expect(
         dead_code,
         reason = "validated as a table here, read by the plugin catalog"
     )]

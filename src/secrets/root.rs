@@ -948,7 +948,13 @@ pub fn status(state_dir: &Path) -> Status {
 }
 
 // Only the macOS platform reads the Keychain; elsewhere every read fails before one is built.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "only the macOS platform constructs a Keychain read"
+    )
+)]
 enum Read {
     Found(Zeroizing<Vec<u8>>),
     Missing,

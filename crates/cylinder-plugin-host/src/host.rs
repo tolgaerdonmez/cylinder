@@ -445,7 +445,10 @@ impl Host {
     }
 
     /// Registers the stubs of plugin `name` in `ctx` (its fiber's start).
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one registration after the other, each for a part of the manifest"
+    )]
     fn wire(&self, name: &str, ctx: &Ctx) -> Result<(), String> {
         let installed = self
             .installed(name)
@@ -1021,7 +1024,10 @@ impl PluginRef {
         guard(&inner.background).push(task);
     }
 
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear flow: check the tree, start the script, answer its calls"
+    )]
     async fn script(
         &self,
         installed: &Installed,

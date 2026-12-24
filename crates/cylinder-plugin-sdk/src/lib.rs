@@ -9,6 +9,8 @@
 //!
 //! The crate has no runtime: a plugin binary built with it pulls no SQLite and no async runtime.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 pub mod codegen;
 pub mod manifest;
 pub mod protocol;

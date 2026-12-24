@@ -32,7 +32,7 @@ const MAX_PAYLOAD: usize = 4096;
 const MAX_COLLAPSE_ID: usize = 64;
 
 /// A push as it arrived.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Received {
     /// The device token from the address.
     pub token: String,
@@ -175,6 +175,7 @@ impl StandIn {
 
     /// The different provider tokens that came.
     #[must_use]
+    // allow(unused-public): the push tests check the provider reuses its token
     pub fn provider_tokens(&self) -> usize {
         locked(&self.state.tokens).len()
     }

@@ -4,7 +4,11 @@
 //! makes; with `CYLINDER_WRITE_VECTORS=1` it writes them.
 
 // The generator reads as a list of cases; borrowing and splitting would only add noise.
-#![allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
+#![allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_lines,
+    reason = "a generator: long lists of vectors, built from literals"
+)]
 
 use std::path::Path;
 

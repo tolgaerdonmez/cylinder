@@ -1,7 +1,10 @@
 //! A box with a roster, an owner key and devices with software keys, and a hub in memory that
 //! checks a box's calls like the real one. No Keychain, no prompt, no network.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file that includes this module uses some of it"
+)]
 
 use std::sync::{Arc, Mutex};
 

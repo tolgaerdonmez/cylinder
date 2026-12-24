@@ -1,0 +1,96 @@
+# The slow checks: do the tests notice broken code, how much of the approval checks they reach,
+# and new advisories for old dependencies. Once a week and by hand; nothing waits for it.
+#
+# By hand on a Mac, one after the other (tools: nix shell --inputs-from . nixpkgs#cargo-mutants …):
+#   cargo mutants -p cylinder-approval -j1
+#   cargo mutants -p cylinder -f 'src/grant/scope.rs' -j1
+name: Weekly quality
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TEST_TOOLS: nixpkgs#bun nixpkgs#git nixpkgs#openssh nixpkgs#openssl nixpkgs#python3 nixpkgs#sops
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: rustup toolchain install
+      - run: nix shell --inputs-from . nixpkgs#cargo-deny -c cargo-deny --workspace --log-level error check advisories
+
+  coverage:
+    name: coverage of cylinder-approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: |
+          rustup toolchain install
+          rustup component add llvm-tools
+      - name: cargo llvm-cov
+        run: |
+          nix shell --inputs-from . nixpkgs#cargo-llvm-cov -c \
+            cargo llvm-cov --package cylinder-approval --ignore-filename-regex 'soft\.rs' --summary-only |
+            tee "$RUNNER_TEMP/coverage.txt"
+          { echo '```'; cat "$RUNNER_TEMP/coverage.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+  # Each mutant is one small mistake (a flipped comparison, a constant for a result). Those no
+  # test notices are listed in the summary of the run: a report, not a gate. Conditions inside SQL
+  # text are not touched, so a check that lives there needs its own test.
+  mutants:
+    name: mutants (${{ matrix.part }} ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: approval, shard: 0/1 }
+          - { part: journal, shard: 0/1 }
+          - { part: grant, shard: 0/6 }
+          - { part: grant, shard: 1/6 }
+          - { part: grant, shard: 2/6 }
+          - { part: grant, shard: 3/6 }
+          - { part: grant, shard: 4/6 }
+          - { part: grant, shard: 5/6 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: rustup toolchain install
+      - name: cargo mutants
+        env:
+          PART: ${{ matrix.part }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          case "$PART" in
+            approval) args=(-p cylinder-approval) ;;
+            journal) args=(-p cylinder-core -f 'crates/cylinder-core/src/journal.rs') ;;
+            grant) args=(-p cylinder -f 'src/grant/*.rs' -f 'src/kernel/*.rs') ;;
+          esac
+          code=0
+          # shellcheck disable=SC2086 # TEST_TOOLS is a list of installables
+          nix shell --inputs-from . nixpkgs#cargo-mutants $TEST_TOOLS -c \
+            cargo mutants "${args[@]}" --in-place --shard "$SHARD" --timeout 300 || code=$?
+          {
+            echo "### Mistakes no test noticed ($PART $SHARD)"
+            echo '```'
+            cat mutants.out/missed.txt
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          # 2: some were missed, 3: some took too long. Anything else is a broken run.
+          case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac

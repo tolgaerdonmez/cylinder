@@ -145,7 +145,11 @@ impl Node {
     /// Equality that treats `10` and `10.0` as the same number, as Python does.
     #[must_use]
     pub fn same(&self, other: &Node) -> bool {
-        #[allow(clippy::cast_precision_loss, clippy::float_cmp)]
+        #[expect(
+            clippy::cast_precision_loss,
+            clippy::float_cmp,
+            reason = "Python compares an int with a float the same way"
+        )]
         match (self, other) {
             (Self::Int(a), Self::Float(b)) | (Self::Float(b), Self::Int(a)) => *a as f64 == *b,
             _ => self == other,
@@ -281,7 +285,10 @@ impl<'de> Visitor<'de> for NodeVisitor {
         Ok(Node::Int(n))
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "only numbers above i64::MAX get here, and JSON readers make them floats too"
+    )]
     fn visit_u64<E>(self, n: u64) -> Result<Node, E> {
         Ok(i64::try_from(n).map_or(Node::Float(n as f64), Node::Int))
     }

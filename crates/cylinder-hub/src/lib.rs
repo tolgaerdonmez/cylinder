@@ -7,6 +7,8 @@
 //! [`serve::start`] runs it in the current process (tests do); `cy-hub serve` is the program.
 //! [`dev`] plays a box and a device with software keys.
 
+#![warn(clippy::unwrap_used, clippy::panic, clippy::iter_over_hash_type)]
+
 mod api_box;
 mod api_client;
 pub mod apns;

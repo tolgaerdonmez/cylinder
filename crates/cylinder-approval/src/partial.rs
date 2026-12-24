@@ -81,7 +81,7 @@ pub fn check(all: &[String], required: &[String], allowed: &[String]) -> Result<
         if !all.contains(c) {
             return Err(format!("the request does not ask for `{c}`"));
         }
-        if allowed[..i].contains(c) {
+        if allowed.iter().take(i).any(|earlier| earlier == c) {
             return Err(format!("`{c}` is named twice"));
         }
     }

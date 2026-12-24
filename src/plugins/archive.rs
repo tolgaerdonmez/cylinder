@@ -23,7 +23,10 @@ pub enum Format {
 impl Format {
     /// The format a file name or URL path ends with.
     #[must_use]
-    #[allow(clippy::case_sensitive_file_extension_comparisons)] // lowercased first
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "lowercased first"
+    )]
     pub fn of(name: &str) -> Option<Self> {
         let name = name.to_ascii_lowercase();
         let name = name.split(['?', '#']).next().unwrap_or_default();

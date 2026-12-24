@@ -47,6 +47,10 @@ fn close(pending: &Mutex<Pending>, why: &HostError) {
         p.dead.get_or_insert_with(|| why.clone());
         std::mem::take(&mut p.calls)
     };
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each caller gets the same answer, in any order"
+    )]
     for (_, reply) in calls {
         let _ = reply.send(Err(why.clone()));
     }

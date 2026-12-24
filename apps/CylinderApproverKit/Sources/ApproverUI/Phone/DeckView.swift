@@ -221,10 +221,10 @@ struct CardText: View {
 
     /// What happened to it before, over everything else.
     @ViewBuilder private var notes: some View {
-        if let decision = card.decision {
-            switch decision.notice {
-            case .changed?, .refused?:
-                CareNote(message: Wording.notice(decision.notice!)) { Button("OK") { decision.dismissNotice() } }
+        if let decision = card.decision, let notice = decision.notice {
+            switch notice {
+            case .changed, .refused:
+                CareNote(message: Wording.notice(notice)) { Button("OK") { decision.dismissNotice() } }
             default: EmptyView()
             }
         }

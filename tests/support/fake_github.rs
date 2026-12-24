@@ -5,7 +5,11 @@
 //! real one), hands out tokens, accepts git requests only with a live token that covers the
 //! repository, and records every request.
 
-#![allow(dead_code, clippy::cast_possible_truncation)]
+#![allow(
+    dead_code,
+    clippy::cast_possible_truncation,
+    reason = "test support: used in parts, with small numbers"
+)]
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -450,7 +454,7 @@ fn iso(secs: i64) -> String {
         .to_string()
 }
 
-#[allow(clippy::too_many_lines)] // one router for the whole fake API
+#[expect(clippy::too_many_lines, reason = "one router for the whole fake API")]
 fn handle(mut stream: TcpStream, shared: &Arc<Mutex<State>>, base: &str) -> std::io::Result<()> {
     let Some(req) = read_request(&mut stream)? else {
         return Ok(());
