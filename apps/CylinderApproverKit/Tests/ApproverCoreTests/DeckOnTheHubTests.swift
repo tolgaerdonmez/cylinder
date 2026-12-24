@@ -257,6 +257,7 @@ extension CoreTests {
                 await until("it is held") { if case .held = card.phase { deck.outcome != nil } else { false } }
                 await until("it left the list") { rig.session.pending.requests.isEmpty }
                 let outcome = try #require(deck.outcome)
+                await until("undo is possible") { outcome.stage == .undo && !outcome.isQuiet }
                 try #require(
                     outcome.stage == .undo && !outcome.isQuiet,
                     "dx=\(dx) stage=\(outcome.stage) quiet=\(outcome.isQuiet) phase=\(card.phase) undoEnds=\(String(describing: card.decision?.undoEnds))")

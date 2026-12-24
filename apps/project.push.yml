@@ -1,8 +1,6 @@
 # Merged into project.yml when APPROVER_PUSH = YES.
 targets:
   ApproverIOS:
-    settings:
-      CODE_SIGN_ENTITLEMENTS: ApproverIOS/ApproverIOS.push.entitlements
     dependencies:
       - target: ApproverNotificationService
 

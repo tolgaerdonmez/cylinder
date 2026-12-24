@@ -74,6 +74,12 @@ APPROVER_MAC_ENTITLEMENTS_team = ApproverMac/ApproverMac.entitlements
 APPROVER_MAC_ENTITLEMENTS_release = ApproverMac/ApproverMac.entitlements
 APPROVER_MAC_ENTITLEMENTS = $(APPROVER_MAC_ENTITLEMENTS_$(APPROVER_SIGN_MODE))
 
+// Push is an entitlement of the iPhone app. It is chosen here and not in project.push.yml, because
+// XcodeGen lets project.yml win over a file it includes.
+APPROVER_IOS_ENTITLEMENTS_NO = ApproverIOS/ApproverIOS.entitlements
+APPROVER_IOS_ENTITLEMENTS_YES = ApproverIOS/ApproverIOS.push.entitlements
+APPROVER_IOS_ENTITLEMENTS = $(APPROVER_IOS_ENTITLEMENTS_$(APPROVER_PUSH))
+
 // The Mac app is hardened in every mode, and its release configuration never carries the debugging
 // entitlement that Xcode otherwise adds to a development-signed build.
 ENABLE_HARDENED_RUNTIME[sdk=macosx*] = YES
