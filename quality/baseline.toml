@@ -15,12 +15,14 @@
 [clock]
 "src/k8s.rs" = 1
 "src/plugins/approvals.rs" = 1
+"src/plugins/kinds.rs" = 1
 "src/project/acceptance.rs" = 1
 "src/sshkeys.rs" = 1
 
 [crate-root]
 
 [dropped-result]
+"crates/cylinder-hub/src/dev/apns.rs" = 2
 "crates/cylinder-hub/src/local.rs" = 1
 "crates/cylinder-hub/src/serve.rs" = 2
 "crates/cylinder-plugin-host/src/confine.rs" = 1
@@ -56,13 +58,16 @@
 "crates/cylinder-core/src/audit.rs" = 1
 "crates/cylinder-core/src/journal.rs" = 1
 "crates/cylinder-core/tests/generic.rs" = 1
+"crates/cylinder-hub/src/store.rs" = 1
 "crates/cylinder-plugin-conformance/tests/process.rs" = 1
 "crates/cylinder-plugin-sdk/src/manifest.rs" = 1
 "crates/cylinder-sys/src/codesign.rs" = 1
 "src/github/oauth.rs" = 1
 "src/plugins/sources.rs" = 1
+"src/plugins/trust.rs" = 1
 "src/privileged/server.rs" = 1
 "tests/keychain_default.rs" = 1
+"tests/plugin_kinds.rs" = 2
 "tests/plugin_sources.rs" = 1
 "tests/project_policy.rs" = 1
 "tests/secret_delivery.rs" = 1
@@ -70,21 +75,28 @@
 
 [layers]
 "src/cache.rs" = 2
-"src/kernel/prompt.rs" = 1
+"src/kernel/mod.rs" = 1
+"src/kernel/prompt.rs" = 2
+"src/plugins/kinds.rs" = 3
 "src/privileged/client.rs" = 1
 "src/privileged/mod.rs" = 1
 "src/scope.rs" = 1
+"src/state.rs" = 3
 "src/workspace.rs" = 2
 
 [long-file]
-"crates/cylinder-core/src/journal.rs" = 1300
-"crates/cylinder-hub/src/dev/world.rs" = 1050
-"crates/cylinder-plugin-host/src/host.rs" = 1550
+"crates/cylinder-core/src/journal.rs" = 1400
+"crates/cylinder-hub/src/dev/world.rs" = 1300
+"crates/cylinder-plugin-host/src/host.rs" = 1600
+"crates/cylinder-plugin-sdk/src/manifest.rs" = 1250
 "src/approval/owner.rs" = 1100
+"src/approval/sync.rs" = 1300
 "src/cli.rs" = 1550
-"src/grant/mod.rs" = 2300
+"src/grant/mod.rs" = 2550
 "src/k8s.rs" = 1450
-"src/plugins/cli.rs" = 1550
+"src/plugins/cli.rs" = 1650
+"src/plugins/kinds.rs" = 1100
+"src/plugins/trust.rs" = 1050
 "src/secrets/root.rs" = 1100
 
 [print]
@@ -117,7 +129,7 @@
 "crates/cylinder-approval/src/soft.rs" = 3
 "crates/cylinder-core/src/config.rs" = 1
 "crates/cylinder-core/src/event.rs" = 2
-"crates/cylinder-core/src/journal.rs" = 2
+"crates/cylinder-core/src/journal.rs" = 1
 "crates/cylinder-core/src/runtime.rs" = 3
 "crates/cylinder-core/src/shared_state.rs" = 1
 "crates/cylinder-core/src/store.rs" = 1

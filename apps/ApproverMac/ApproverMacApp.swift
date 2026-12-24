@@ -82,8 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             // Not for ever: the hub may not answer.
             let limit = Task {
-                try await Task.sleep(for: .seconds(4))
-                sender.reply(toApplicationShouldTerminate: true)
+                do {
+                    try await Task.sleep(for: .seconds(4))
+                    sender.reply(toApplicationShouldTerminate: true)
+                } catch {
+                    // The hub answered first, so the limit is not needed.
+                }
             }
             await sending.value
             guard !limit.isCancelled else { return }

@@ -697,7 +697,6 @@ impl<'a> Hands<'a> {
 /// `answer` taken apart: what it gives, or in words why cylinder does not take that; and the handle.
 /// The outer error is for an answer without a handle that can be kept. No text of the answer is
 /// repeated in an error, because it may be the credential in the wrong place.
-#[allow(clippy::type_complexity)]
 fn checked(
     answer: Value,
     o: &Offered,

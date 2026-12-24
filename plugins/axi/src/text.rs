@@ -139,7 +139,7 @@ pub fn help(command: &str) -> Option<&'static str> {
 
 /// The cy-axi skill, generated from the same description and command table as the CLI.
 #[must_use]
-#[allow(clippy::too_many_lines)] // one text
+#[expect(clippy::too_many_lines, reason = "one text")]
 pub fn skill_text() -> String {
     let description = serde_json::to_string(
         "Work with cylinder (`cy`) through `cy axi` - grants, approvals, secret names and health \

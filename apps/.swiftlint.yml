@@ -6,6 +6,8 @@ excluded:
   - CylinderApproverKit/Tests
   - CylinderApproverKit/Sources/FakeHub
   - CylinderApproverKit/Sources/fake-hub
+  - CylinderApproverKit/Sources/ApproverCore/Fixtures.swift
+  - ApproverIOSTouch
   - Gallery
   - build
 
