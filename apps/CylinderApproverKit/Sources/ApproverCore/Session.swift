@@ -451,7 +451,8 @@ final class Session: SessionProviding {
                 decided: { [weak self] in
                     self?.pendingStore.refreshSoon()
                     self?.grantsStore.refreshSoon()
-                }))
+                },
+                takesBack: { [weak self] in self?.notificationModel.takesBack(requestID) }))
         decisions.setObject(decision, forKey: requestID as NSString)
         // The list has the signed bytes already.
         if let row = pendingStore.rows.first(where: { $0.id == requestID }) { decision.take(row) }

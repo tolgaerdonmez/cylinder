@@ -23,6 +23,8 @@ final class DecisionFlow: DecisionProviding {
         var keep: (DecisionFlow, Bool) -> Void = { _, _ in }
         /// Something was decided: the lists are old.
         var decided: () -> Void = {}
+        /// The owner takes his answer back.
+        var takesBack: () -> Void = {}
     }
 
     /// A signed decision that was sent or is to be sent. A retry sends this object again.
@@ -621,6 +623,7 @@ final class DecisionFlow: DecisionProviding {
             given != nil || phase == .working(.deny)
         else { return }
         takingBack = .sending
+        surroundings.takesBack()
         await next { await self.sendTakeBack() }
     }
 

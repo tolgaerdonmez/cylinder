@@ -142,6 +142,39 @@ extension CoreTests {
             #expect(await rig.hub.receivedCommands.isEmpty)
         }
 
+        /// The app is left right after approving a held request (while the signed approval is in flight): the
+        /// approval still arrives, nothing is sent for leaving, and it becomes final at the box after the hold
+        /// without the app.
+        @Test func anApprovalGoesOutWhenTheAppIsLeftAndCounts() async throws {
+            let rig = try await Rig.live(.quiet)
+            let request = rig.request(.docsTypo, holdMs: 6000)
+            _ = try await rig.hub.addRequest(request)
+            let deck = await deck(rig)
+            await until("it is there") { deck.count == 1 }
+            let card = try #require(deck.top)
+            await ready(card)
+            let gate = AsyncStream.makeStream(of: Void.self)
+            rig.wire.handle { (call, _) async throws(TransportError) in
+                if call.path.hasSuffix("/decision") { for await _ in gate.stream { break } }
+                return nil
+            }
+            swipe(deck, 200)
+            await until("it is signed and on its way") { rig.wire.calls.contains { $0.hasSuffix("/decision") } }
+            let sending = try #require(deck.appLeaves())
+            rig.session.setForeground(false)
+            gate.continuation.yield()
+            await sending.value
+            let decisions = await rig.decisions
+            #expect(decisions.count == 1 && decisions.first?.fields["decision"] as? String == "approve")
+            #expect(rig.prompts.reasons.count == 1 && deck.appLeaves() == nil)
+            #expect(await rig.hub.receivedCommands.isEmpty)
+            await rig.advance(by: .seconds(7))
+            rig.session.setForeground(true)
+            await until("it counts") {
+                if case .decidedHere = card.phase { true } else { false }
+            }
+        }
+
         @Test func withoutTheMacADenialIsNotLostSilently() async throws {
             let rig = try await Rig.live(.twoPending)
             let deck = await deck(rig)

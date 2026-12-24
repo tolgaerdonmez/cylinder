@@ -39,11 +39,12 @@ extension CoreTests.DecisionFlowTests {
     }
 
     /// The app is gone right after the answer, and it counts all the same.
-    @Test func anAnswerNeedsNoAppAnyMore() async throws {
+    @Test(arguments: [DecisionVerdict.approve, .deny])
+    func anAnswerNeedsNoAppAnyMore(_ verdict: DecisionVerdict) async throws {
         let rig = try await Rig.live(.quiet)
         let request = rig.request(.readPulls, holdMs: 6000)
         let flow = try await rig.open(request)
-        await flow.deny(try #require(flow.request), note: nil)
+        try await answer(verdict, flow)
         rig.session.setForeground(false)
         rig.wire.cut(.timedOut)
         rig.wire.forget()
@@ -207,6 +208,42 @@ extension CoreTests.DecisionFlowTests {
         // What the hub says of the request counts, and never "taken back" on a guess.
         await until("it says where it stands") { isHeld(flow) || isFinal(flow) }
         #expect(flow.phase != .open)
+    }
+
+    /// The Mac's app is always connected and tells of what is new. What he took back himself is not.
+    @Test func whatHeTookBackIsNoNews() async throws {
+        let rig = try await Rig.live(.quiet, platform: .macos)
+        let request = rig.request(.readPulls, holdMs: 6000)
+        let flow = try await rig.open(request)
+        await until("it was told") { rig.notifier.posts.map(\.id) == [request.id] }
+        await flow.deny(try #require(flow.request), note: nil)
+        await until("it is gone") { rig.notifier.shown.isEmpty && rig.session.pending.requests.isEmpty }
+        await flow.takeBack()
+        await until("it waits again") { rig.session.pending.requests.count == 1 && flow.phase == .open }
+        // Another one that is news, so that everything before it was delivered.
+        let other = rig.request(.docsTypo)
+        _ = try await rig.hub.addRequest(other)
+        await until("the other one is told") { rig.notifier.posts.contains { $0.id == other.id } }
+        #expect(rig.notifier.posts.map(\.id) == [request.id, other.id])
+    }
+
+    /// On iOS, taking an answer back and refreshing in the background still does not re-notify the same request.
+    @Test(arguments: [DecisionVerdict.approve, .deny])
+    func whatHeTookBackIsNoNewsInBackground(_ verdict: DecisionVerdict) async throws {
+        let rig = try await Rig.live(.quiet)
+        let request = rig.request(.readPulls, holdMs: 6000)
+        let flow = try await rig.open(request)
+        await until("it was told") { rig.notifier.posts.map(\.id) == [request.id] }
+        try await answer(verdict, flow)
+        await until("it is gone") { rig.notifier.shown.isEmpty && rig.session.pending.requests.isEmpty }
+        await flow.takeBack()
+        rig.session.setForeground(false)
+        #expect(await rig.session.refreshInBackground())
+        await until("it waits again") { rig.session.pending.requests.count == 1 }
+        let other = rig.request(.docsTypo)
+        _ = try await rig.hub.addRequest(other)
+        #expect(await rig.session.refreshInBackground())
+        #expect(rig.notifier.posts.map(\.id) == [request.id, other.id])
     }
 
     // MARK: A note after a denial
