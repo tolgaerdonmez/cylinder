@@ -91,7 +91,16 @@ final class Card: Identifiable {
     }
 
     nonisolated let id: String
-    private(set) var drawn: Drawn?
+    /// What `take` last drew from the list or the decision. The card keeps showing these bytes
+    /// until the deck takes the next ones.
+    private var storedDrawn: Drawn?
+    /// What is on screen now. Before the first `take` has a request, the one the decision already
+    /// has is drawn with it, so that its phase and its request are never one without the other.
+    var drawn: Drawn? {
+        if let storedDrawn { return storedDrawn }
+        if let request = decision?.request { return Drawn(request, decision) }
+        return nil
+    }
     /// Made when the app follows it live.
     private(set) var decision: (any DecisionProviding)?
     /// In the hub's list of what waits, at the last look.
@@ -148,7 +157,7 @@ final class Card: Identifiable {
 
     init(_ id: String, _ request: RequestModel? = nil) {
         self.id = id
-        drawn = request.map { Drawn($0, nil) }
+        storedDrawn = request.map { Drawn($0, nil) }
         isListed = request != nil
     }
 
@@ -193,18 +202,20 @@ final class Card: Identifiable {
     /// Draws what the core holds now, `listed` while nobody opened it. `true`: it is not the request that
     /// was on screen, or there is nothing to decide any more, so a movement under way ends here.
     func take(_ listed: RequestModel?) -> Bool {
-        let before = drawn?.request
-        if let new = (decision?.request ?? (decision == nil ? listed : nil)).map({ Drawn($0, decision) }), new != drawn {
-            drawn = new
+        let before = storedDrawn?.request
+        if let new = (decision?.request ?? (decision == nil ? listed : nil)).map({ Drawn($0, decision) }),
+            new != storedDrawn
+        {
+            storedDrawn = new
         }
-        guard let decision else { return before != nil && before != drawn?.request }
+        guard let decision else { return before != nil && before != storedDrawn?.request }
         if decision.revision != revision {
             revision = decision.revision
             renewals += 1
             (note, lifetime, showsExact, said) = ("", nil, false, nil)
             return true
         }
-        return before != nil && before != drawn?.request
+        return before != nil && before != storedDrawn?.request
     }
 
     /// What goes with a yes.
