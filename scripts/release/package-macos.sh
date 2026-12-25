@@ -11,11 +11,13 @@ umask 077
 work=$(mktemp -d)
 export CYLINDER_SIGN_KEYCHAIN="$work/release.keychain-db"
 export CYLINDER_NOTARY_PROFILE=cylinder-release
-trap 'security delete-keychain "$CYLINDER_SIGN_KEYCHAIN" 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null || true; security delete-keychain "$CYLINDER_SIGN_KEYCHAIN" 2>/dev/null || true; rm -rf "$work"' EXIT
 keychain_password=$(openssl rand -hex 32)
 security create-keychain -p "$keychain_password" "$CYLINDER_SIGN_KEYCHAIN"
 security unlock-keychain -p "$keychain_password" "$CYLINDER_SIGN_KEYCHAIN"
 security set-keychain-settings -l -u -t 10800 "$CYLINDER_SIGN_KEYCHAIN"
+# codesign only uses a signing identity whose keychain is on the user search list.
+security list-keychains -d user -s "$CYLINDER_SIGN_KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
 printf '%s' "$DEVELOPER_ID_P12" | base64 --decode >"$work/identity.p12"
 security import "$work/identity.p12" -k "$CYLINDER_SIGN_KEYCHAIN" -f pkcs12 \
   -P "$DEVELOPER_ID_PASSWORD" -T /usr/bin/codesign >/dev/null
