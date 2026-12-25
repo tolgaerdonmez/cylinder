@@ -1,7 +1,7 @@
 # The slow checks: do the tests notice broken code, how much of the approval checks they reach,
 # and new advisories for old dependencies. Once a week and by hand; nothing waits for it.
 #
-# By hand on a Mac, one after the other (tools: nix shell --inputs-from . nixpkgs#cargo-mutants …):
+# By hand on a Mac with cargo-mutants on PATH, one after the other:
 #   cargo mutants -p cylinder-approval -j1
 #   cargo mutants -p cylinder -f 'src/grant/scope.rs' -j1
 name: Weekly quality
@@ -16,7 +16,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TEST_TOOLS: nixpkgs#bun nixpkgs#git nixpkgs#openssh nixpkgs#openssl nixpkgs#python3 nixpkgs#sops
 
 defaults:
   run:
@@ -28,9 +27,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
       - run: rustup toolchain install
-      - run: nix shell --inputs-from . nixpkgs#cargo-deny -c cargo-deny --workspace --log-level error check advisories
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          mise_toml: |
+            [tools]
+            "aqua:EmbarkStudios/cargo-deny" = "0.20.2"
+      - run: cargo-deny --workspace --log-level error check advisories
 
   coverage:
     name: coverage of cylinder-approval
@@ -38,14 +41,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
       - run: |
           rustup toolchain install
           rustup component add llvm-tools
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          mise_toml: |
+            [tools]
+            "aqua:taiki-e/cargo-llvm-cov" = "0.9.0"
       - name: cargo llvm-cov
         run: |
-          nix shell --inputs-from . nixpkgs#cargo-llvm-cov -c \
-            cargo llvm-cov --package cylinder-approval --ignore-filename-regex 'soft\.rs' --summary-only |
+          cargo llvm-cov --package cylinder-approval --ignore-filename-regex 'soft\.rs' --summary-only |
             tee "$RUNNER_TEMP/coverage.txt"
           { echo '```'; cat "$RUNNER_TEMP/coverage.txt"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
 
@@ -70,8 +76,15 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
-      - uses: cachix/install-nix-action@v32
       - run: rustup toolchain install
+      # Git, OpenSSH, OpenSSL and Python are already on the runner.
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          mise_toml: |
+            [tools]
+            "github:sourcefrog/cargo-mutants" = { version = "27.1.0", asset_pattern = "cargo-mutants-x86_64-unknown-linux-gnu.tar.gz" }
+            bun = "1.4.2"
+            "aqua:getsops/sops" = "3.13.3"
       - name: cargo mutants
         env:
           PART: ${{ matrix.part }}
@@ -83,9 +96,7 @@ jobs:
             grant) args=(-p cylinder -f 'src/grant/*.rs' -f 'src/kernel/*.rs') ;;
           esac
           code=0
-          # shellcheck disable=SC2086 # TEST_TOOLS is a list of installables
-          nix shell --inputs-from . nixpkgs#cargo-mutants $TEST_TOOLS -c \
-            cargo mutants "${args[@]}" --in-place --shard "$SHARD" --timeout 300 || code=$?
+          cargo mutants "${args[@]}" --in-place --shard "$SHARD" --timeout 300 || code=$?
           {
             echo "### Mistakes no test noticed ($PART $SHARD)"
             echo '```'

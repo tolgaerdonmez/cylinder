@@ -8,7 +8,7 @@ The plan is the OpenSpec change `approval-apps`, the protocol is the contract of
 
 ## Test
 
-Needs a Mac with Xcode 26 or newer, and nix (it runs XcodeGen without installing it).
+Use a Mac with Xcode 26 or newer and the iOS SDK. Put XcodeGen and SwiftLint on `PATH` to run the scripts without Nix. If either tool is missing, its script can get it from the pinned flake via Nix.
 
 ```sh
 apps/scripts/test.sh            # check scripts, package tests, unsigned compile for macOS and iOS
@@ -19,7 +19,7 @@ apps/scripts/test.sh checks     # only the check scripts
 
 It needs no Apple account, no device, no simulator and no signing file, and shows no prompt.
 With an iOS simulator runtime installed it also compiles the iPhone app for the simulator.
-CI runs the same script (`.github/workflows/apps.yml`), only when something under `apps/` or the workflow itself changes.
+The apps job in `.github/workflows/ci.yml` runs the same script with pinned prebuilt tools when app files or CI routing change, and on manual runs.
 
 To work in Xcode, generate the project first. It is ignored by git; run this again after adding or removing a file in an app target:
 

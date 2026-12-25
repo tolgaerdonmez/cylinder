@@ -13,3 +13,9 @@
 ## 3. Integration
 
 - [x] 3.1 Run workflow, shell, quality and OpenSpec checks and report what requires hosted runners.
+
+## 4. Native Tools
+
+- [x] 4.1 Install pinned app tools on macOS, keep local fallbacks, and route flake changes only to Nix evaluation.
+- [x] 4.2 Install pinned weekly tools on Linux and preserve advisories, coverage and mutation sharding.
+- [x] 4.3 Verify the classifier, workflow and shell syntax, OpenSpec, local quality checks, and reachable app and weekly commands.

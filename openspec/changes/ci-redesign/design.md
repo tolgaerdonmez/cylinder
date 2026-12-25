@@ -10,11 +10,11 @@ Run OpenSpec and quality independently of change detection. A Git diff from the 
 | Rust, workspace config or plugin inputs | Yes | Yes | | |
 | Apps | | | Yes | |
 | Nix module or package | | | | Yes |
-| Flake inputs | | | Yes | Yes |
+| Flake inputs | | | | Yes |
 | Kubernetes tool setup | | Yes | | |
 | Normal CI workflow or classifier | Yes | Yes | Yes | Yes |
 
-The apps use tools pinned through the flake. Rust runs clippy and the workspace tests on Linux. Kubernetes uses a dedicated test lane because it needs a live control plane. Release validation runs the package matrix, full macOS Cargo suite, and independent NixOS checks. Scheduled quality continues its advisory, coverage and mutation checks.
+The apps use pinned prebuilt XcodeGen and SwiftLint on the macOS runner. Rust runs clippy and the workspace tests on Linux. Kubernetes uses a dedicated test lane because it needs a live control plane. Release validation runs the package matrix, full macOS Cargo suite, and independent NixOS checks. Scheduled quality uses pinned prebuilt tools for its advisory, coverage and sharded mutation checks. Nix in CI is limited to package and module evaluation, sandboxed package builds and NixOS VM validation.
 
 ## Design Decisions
 

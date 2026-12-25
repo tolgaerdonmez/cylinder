@@ -27,10 +27,7 @@ else
       apps/*)
         apps=true
         ;;
-      flake.nix | flake.lock)
-        apps=true nix=true
-        ;;
-      nix/*)
+      flake.nix | flake.lock | nix/*)
         nix=true
         ;;
       .github/* | docs/* | openspec/* | .claude/* | AGENTS.md | CLAUDE.md | README.md | SECURITY.md | LICENSE-* | .gitignore | .gitleaks.toml | deny.toml | quality/*)
