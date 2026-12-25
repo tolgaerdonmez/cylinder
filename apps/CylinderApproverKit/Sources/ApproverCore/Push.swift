@@ -123,10 +123,15 @@ enum PushTextImplementation {
         cache.save(memory)
         switch row.state {
         case .pending, .submitted:
+            let isQuiet = !isNew || row.state != .pending
             return PushArrival(
-                title: text.title, body: text.body, badge: badge, isQuiet: !isNew || row.state != .pending)
+                title: text.title, body: text.body, badge: badge, isQuiet: isQuiet,
+                isTimeSensitive: !isQuiet && request.content?.tier == .strong)
         // Apple kept the push while the phone was away, and meanwhile somebody answered.
-        default: return PushArrival(title: "A request is over", body: "On \(request.box)", badge: badge, isQuiet: true)
+        default:
+            return PushArrival(
+                title: "A request is over", body: "On \(request.box)", badge: badge,
+                isQuiet: true, isTimeSensitive: false)
         }
     }
 }
@@ -169,6 +174,8 @@ public final class PushAnswer: @unchecked Sendable {
         if arrival.isQuiet {
             changed.sound = nil
             changed.interruptionLevel = .passive
+        } else if arrival.isTimeSensitive {
+            changed.interruptionLevel = .timeSensitive
         }
         handler(changed)
     }
