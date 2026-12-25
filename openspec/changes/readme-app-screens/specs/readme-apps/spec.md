@@ -2,7 +2,7 @@
 
 ### Requirement: README explains coordinated access and shows the apps
 
-The README SHALL describe how a coordinator, superagent, or captain manages access for workers, subagents, and remote agents. It SHALL show the Mac panel and iPhone deck using Gallery screenshots with synthetic requests.
+The README SHALL describe how a coordinator, superagent, or captain manages access for workers, subagents, and remote agents. It SHALL show the Mac panel, the iPhone approval deck, and active iPhone grants in standalone Gallery screenshots with synthetic requests.
 
 #### Scenario: Reader looks for the apps
 

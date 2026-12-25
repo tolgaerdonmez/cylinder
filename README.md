@@ -53,13 +53,28 @@ You are asked only when your rules say so.
 
 ## The apps
 
-Review access requests, see active grants, and end access from the Cylinder menu bar app on Mac or the iPhone app.
+### Mac menu bar app
 
-[Download Cylinder for Mac](https://github.com/tolgaerdonmez/cylinder/releases/latest) · **iPhone app coming soon to the App Store**
+[Download Cylinder for Mac](https://github.com/tolgaerdonmez/cylinder/releases/latest)
 
 <p align="center">
-  <img src="docs/assets/screens/cylinder-mac-panel.webp" width="388" alt="Cylinder Mac menu bar panel reviewing a request to change code and open a pull request">
-  <img src="docs/assets/screens/cylinder-iphone-deck.webp" width="271" alt="Cylinder iPhone approval deck with a pending request and Deny and Approve buttons">
+  <img src="docs/assets/screens/cylinder-mac-panel.webp" width="440" alt="Cylinder Mac menu bar panel reviewing a request to change code and open a pull request">
+</p>
+
+### iPhone app
+
+**Coming soon to the App Store.**
+
+Swipe through the approval deck to review pending requests.
+
+<p align="center">
+  <img src="docs/assets/screens/cylinder-iphone-deck.webp" width="320" alt="Cylinder iPhone approval deck with a pending request and Deny and Approve buttons">
+</p>
+
+Open Access now to see which grants are active and end access when needed.
+
+<p align="center">
+  <img src="docs/assets/screens/cylinder-iphone-access.webp" width="320" alt="Cylinder iPhone Access now screen with two active grants and buttons to end them">
 </p>
 
 ## The problem
