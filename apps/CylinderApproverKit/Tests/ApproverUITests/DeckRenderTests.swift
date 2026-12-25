@@ -98,6 +98,29 @@ import Testing
         }
     }
 
+    /// A notification opens a card before its request is loaded. The decision gets the request
+    /// while the phase turns open, and the card must draw all of it, not just its header.
+    @Test func aColdNotificationOpenDrawsTheWholeCard() async throws {
+        let session = FixtureSession(fixtures, pending: [])
+        let deck = Deck(session: session)
+        let screen = Screen(DeckView(deck: deck), width: 402, height: 900)
+        deck.show(fixtures.strongRequest.id)
+        let decision = session.decision(for: fixtures.strongRequest.id) as! FixtureDecision
+        decision.phase = .loading
+        deck.update()
+        for _ in 0..<5 { try? await Task.sleep(for: .milliseconds(10)); screen.settle() }
+        #expect(screen.spoken.contains { $0.contains("Asking your Mac") })
+
+        decision.request = fixtures.strongRequest
+        decision.phase = .open
+        session.fixturePending.requests = [fixtures.strongRequest]
+        deck.update()
+        for _ in 0..<20 { try? await Task.sleep(for: .milliseconds(10)); screen.settle() }
+        #expect(screen.spoken.contains { $0.contains("Strong request") })
+        #expect(screen.spoken.contains { $0.contains("An agent says") })
+        #expect(screen.spoken.contains { $0.contains("Deny") })
+    }
+
     @Test func anotherDeviceDecides() {
         let spoken = screen(fixtures.notDecidableRequest).spoken
         #expect(spoken.contains { $0.contains("Not on this device") })

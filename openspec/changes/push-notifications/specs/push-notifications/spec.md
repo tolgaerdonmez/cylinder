@@ -102,6 +102,10 @@ A tap on a push SHALL open the app with the card of that request on top, also wh
 - **WHEN** the owner taps a push whose text could not be replaced
 - **THEN** the app opens that request
 
+#### Scenario: The app was not running
+- **WHEN** the app was force-quit and the owner taps a push whose request it has not loaded yet
+- **THEN** the app opens that request, and its whole card is drawn once loaded, never only its header
+
 ### Requirement: The app says which of the two applies
 The iPhone app SHALL ask iOS for a push token only when it was built with push and the hub offers it, and SHALL register the token at every connection. Its settings SHALL say that a request arrives within seconds only while the hub holds the app's registration, else that it can arrive late and why, and SHALL say when notifications are turned off for the app.
 
