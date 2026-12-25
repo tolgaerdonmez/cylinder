@@ -1,0 +1,243 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/release*.yml'
+      - 'scripts/release/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.ref }}
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "cylinder") | .version')
+          python3 scripts/release/artifacts.py "$version"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$GITHUB_REF" = "refs/tags/v$version"
+            git merge-base --is-ancestor HEAD origin/main
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+            commit=$(git rev-parse HEAD)
+            gh api "$runs?event=push&branch=main&head_sha=$commit&status=success" \
+              --jq '.total_count' | grep -Eq '^[1-9][0-9]*$'
+            gh api "repos/$GITHUB_REPOSITORY/immutable-releases" --jq '.enabled' | grep -Fx true
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          cache: false
+          mise_toml: |
+            [tools]
+            "aqua:EmbarkStudios/cargo-deny" = "0.20.2"
+            "aqua:bnjbvr/cargo-machete" = "0.9.2"
+            "aqua:gitleaks/gitleaks" = "8.30.1"
+            "aqua:koalaman/shellcheck" = "0.11.0"
+            "aqua:rhysd/actionlint" = "1.7.12"
+      - run: cargo xtask check
+      - run: cargo deny --workspace --log-level error check advisories
+
+  nix-and-macos-validation:
+    needs: preflight
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/release-validation.yml
+
+  rust-build:
+    needs: preflight
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: macos-26
+            target: aarch64-apple-darwin
+          - os: macos-26-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          scripts/release/build-rust.sh "$TARGET" "$RUNNER_TEMP/rust"
+          mkdir "$RUNNER_TEMP/packages"
+          cd "$RUNNER_TEMP/rust/packages"
+          if [[ "$TARGET" == *-apple-darwin ]]; then
+            tar -czf "$RUNNER_TEMP/packages/intermediate-$TARGET.tar.gz" ./*
+          else
+            for package in *; do
+              tar -czf "$RUNNER_TEMP/packages/$package.tar.gz" "$package"
+            done
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: rust-${{ matrix.target }}
+          path: ${{ runner.temp }}/packages/*
+          if-no-files-found: error
+
+  mac-sign-and-notarize:
+    needs: [preflight, rust-build, nix-and-macos-validation]
+    if: github.event_name == 'push'
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rust-*-apple-darwin
+          merge-multiple: true
+          path: ${{ runner.temp }}/unsigned
+      - name: Get pinned XcodeGen
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --retry 3 -o xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
+          echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  xcodegen.zip' | shasum -a 256 -c
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >>"$GITHUB_PATH"
+      - name: Sign, notarize and assemble macOS assets
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_PASSWORD: ${{ secrets.DEVELOPER_ID_PASSWORD }}
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: scripts/release/package-macos.sh "$VERSION" "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-release
+          path: ${{ runner.temp }}/signed/*
+          if-no-files-found: error
+
+  release:
+    needs: [preflight, mac-sign-and-notarize]
+    runs-on: ubuntu-latest
+    environment: release-publication
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: rust-*-unknown-linux-gnu
+          merge-multiple: true
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: macos-release
+          path: release
+      - env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          git archive --prefix="cylinder-sdk-$VERSION/" -o "release/cylinder-sdk-$VERSION.tar.gz" \
+            HEAD sdk plugins/samples/office-hours LICENSE-APACHE LICENSE-MIT scripts/release/SDK.md
+          python3 scripts/release/artifacts.py "$VERSION" manifest release
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: release/*
+      - uses: sigstore/cosign-installer@cad07c2e89fa2edd6e2d7bab4c1aa38e53f76003 # v4.1.1
+      - name: Sign and verify the checksum manifest and provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cosign sign-blob --yes --bundle release/SHA256SUMS.sigstore.json release/SHA256SUMS
+          cosign verify-blob --bundle release/SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com release/SHA256SUMS
+          (cd release && sha256sum --strict -c SHA256SUMS)
+          gh attestation verify release/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-ref "$GITHUB_REF"
+      - name: Upload a complete draft, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Cylinder ${GITHUB_REF_NAME#v}" \
+            --notes-file scripts/release/notes.md release/*
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+          gh release view "$GITHUB_REF_NAME" --json isImmutable --jq '.isImmutable' | grep -Fx true
+
+  homebrew:
+    needs: [preflight, release]
+    runs-on: macos-26
+    environment: homebrew
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: tolgaerdonmez/homebrew-cylinder
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          ref: main
+          path: tap
+      - uses: sigstore/cosign-installer@cad07c2e89fa2edd6e2d7bab4c1aa38e53f76003 # v4.1.1
+      - name: Verify the public release and update the tap
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          version=$(gh release view --json tagName --jq '.tagName')
+          test "$version" = "$GITHUB_REF_NAME"
+          gh release download "$GITHUB_REF_NAME" -p SHA256SUMS -p SHA256SUMS.sigstore.json
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+          python3 scripts/release/artifacts.py "$VERSION" tap tap SHA256SUMS
+          git -C tap config user.name cylinder-release
+          git -C tap config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C tap add Casks/cylinder.rb Formula/cylinder-cli.rb
+          git -C tap diff --cached --quiet && exit 0
+          git -C tap commit -m "Release Cylinder $VERSION"
+          brew tap tolgaerdonmez/cylinder "$PWD/tap"
+          brew trust --formula tolgaerdonmez/cylinder/cylinder-cli
+          brew trust --cask tolgaerdonmez/cylinder/cylinder
+          brew audit --strict --formula tolgaerdonmez/cylinder/cylinder-cli
+          brew audit --strict --cask tolgaerdonmez/cylinder/cylinder
+          brew install tolgaerdonmez/cylinder/cylinder-cli
+          brew test tolgaerdonmez/cylinder/cylinder-cli
+          brew uninstall tolgaerdonmez/cylinder/cylinder-cli
+          brew install --cask --appdir="$RUNNER_TEMP/Applications" tolgaerdonmez/cylinder/cylinder
+          xcrun stapler validate "$RUNNER_TEMP/Applications/Cylinder.app"
+          brew uninstall --cask tolgaerdonmez/cylinder/cylinder
+          git -C tap push origin HEAD:main
