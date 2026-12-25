@@ -5,9 +5,13 @@
   </picture>
 </p>
 
+<p align="center">
+  <img src="docs/assets/cylinder-dark.png" width="800" alt="Cylinder's 3D Kolon object">
+</p>
+
 <h3 align="center">Give your agents access, not your keys.</h3>
 
-<p align="center">Agent access management (AAM) for coding agents: short-lived, approved access to GitHub, secrets and Kubernetes.</p>
+<p align="center"><strong>Agent Access Management</strong> (AAM) for coding agents: short-lived, approved access to GitHub, secrets and Kubernetes.</p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
@@ -18,8 +22,22 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/cylinder-dark.png" width="800" alt="Cylinder's 3D Kolon object">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
+    <img alt="How cylinder hands an agent a GitHub token: orchestrator, cy, agent job, GitHub App and project repository, in six numbered steps" src="docs/assets/architecture-light.svg" width="900">
+  </picture>
 </p>
+
+<h2 id="give-this-to-your-agent">Give this to your agent</h2>
+
+<p>cylinder is a tool for agents, so an agent sets it up. Paste this into your coding agent on the machine that will run agent jobs:</p>
+
+```text
+Set up cylinder (https://github.com/tolgaerdonmez/cylinder) on this machine.
+Follow the Quick start in its README: do every "Agent" step yourself
+and ask me only for the "You" steps.
+```
 
 cylinder is a command-line tool, `cy`, that stands between your coding agents and your credentials.
 An agent job asks for a grant; `cy` decides it against rules you wrote, gives the job short-lived GitHub access to the repositories it named and the secrets it may read, and takes it back when the job ends.
@@ -56,14 +74,6 @@ It also honors per-project policy and provisions remote boxes over SSH. The [gui
 
 ## How it works
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
-    <img alt="How cylinder hands an agent a GitHub token: orchestrator, cy, agent job, GitHub App and project repository, in six numbered steps" src="docs/assets/architecture-light.svg" width="900">
-  </picture>
-</p>
-
 One token request, start to finish:
 
 1. The orchestrator (the agent or script that hands out work) asks for a grant: `cy grant fix-123 --repo acme/app`.
@@ -74,15 +84,6 @@ One token request, start to finish:
 6. git pushes with it. When the agent exits, the grant ends: the workspace and its secret files are removed, `app-bot` tokens are revoked, and the pushed commits are recorded in the audit log.
 
 ## Quick start
-
-cylinder is a tool for agents, so an agent sets it up.
-Paste this into your coding agent on the machine that will run agent jobs:
-
-```text
-Set up cylinder (https://github.com/tolgaerdonmez/cylinder) on this machine.
-Follow the Quick start in its README: do every "Agent" step yourself
-and ask me only for the "You" steps.
-```
 
 On a fresh Mac the agent does the work. Besides confirming its proposed config, you are needed twice, both in the browser, for things an agent must not do for you. There is no passphrase: later, a `strong` approval asks for your Touch ID.
 
