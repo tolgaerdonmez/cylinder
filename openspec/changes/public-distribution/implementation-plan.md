@@ -205,3 +205,14 @@ Each row covers every scenario of its named requirement. Automated tests run on 
 - `shasum -a 256 -c SHA256SUMS`; `cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-identity <expected protected workflow identity> SHA256SUMS`; `gh attestation verify <asset> --repo tolgaerdonmez/cylinder` - all pass; modified bytes/wrong identity fail.
 - `brew audit --strict Formula/cylinder-cli.rb`; `brew audit --strict --cask Casks/cylinder.rb`; fresh install/upgrade/uninstall on supported available systems - all pass with release checksums.
 - App Review notes are rehearsed from a clean device against the synthetic demo hub; no real user data or authority is reachable. TestFlight internal/external and App Store approval evidence is recorded before public release.
+
+## Desktop rollout
+
+Bootstrap the Homebrew cask from the original verified 0.1.0 ZIP. The first
+complete release uses the next version and publishes the CLI, hub, helper,
+axi, SDK and DMG together. Keep the existing Mac bundle and Keychain
+identities during this rollout so the published app can upgrade in place.
+Use the current helper name until the Rust and Nix privilege entrypoints can
+move together. The phone distribution and hub migration are independent
+follow-ups. Keep the GitHub release immutable before making it available
+to the tap.
