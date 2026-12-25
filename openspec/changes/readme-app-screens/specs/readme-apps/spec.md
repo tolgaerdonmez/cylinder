@@ -4,6 +4,8 @@
 
 The README SHALL describe how a coordinator, superagent, or captain manages access for workers, subagents, and remote agents. It SHALL show the Mac panel, the iPhone approval deck, and active iPhone grants in standalone Gallery screenshots with synthetic requests.
 
+The README SHALL show one separate looping interaction clip for each app, with the iPhone clip recorded in a simulator.
+
 #### Scenario: Reader looks for the apps
 
 - **WHEN** a reader reaches the apps section

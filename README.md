@@ -58,12 +58,28 @@ You are asked only when your rules say so.
 [Download Cylinder for Mac](https://github.com/tolgaerdonmez/cylinder/releases/latest)
 
 <p align="center">
+  <img src="docs/assets/screens/cylinder-mac-interaction.webp" width="440" alt="Mac demo showing the menu bar panel opening a request, denying it, and returning to the queue">
+</p>
+
+<details>
+<summary>Mac screenshot</summary>
+
+<p align="center">
   <img src="docs/assets/screens/cylinder-mac-panel.webp" width="440" alt="Cylinder Mac menu bar panel reviewing a request to change code and open a pull request">
 </p>
+
+</details>
 
 ### iPhone app
 
 **Coming soon to the App Store.**
+
+<p align="center">
+  <img src="docs/assets/screens/cylinder-iphone-interaction.webp" width="320" alt="iPhone demo showing the approval deck approving a request and undoing the approval">
+</p>
+
+<details>
+<summary>iPhone screenshots</summary>
 
 Swipe through the approval deck to review pending requests.
 
@@ -76,6 +92,8 @@ Open Access now to see which grants are active and end access when needed.
 <p align="center">
   <img src="docs/assets/screens/cylinder-iphone-access.webp" width="320" alt="Cylinder iPhone Access now screen with two active grants and buttons to end them">
 </p>
+
+</details>
 
 ## The problem
 
