@@ -28,7 +28,7 @@ path_buf_push_overwrite = "warn"
 
 [package]
 name = "cylinder"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
