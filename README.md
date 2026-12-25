@@ -13,8 +13,11 @@
 
 <p align="center"><strong>Agent Access Management</strong> (AAM) for coding agents: short-lived, approved access to GitHub, secrets and Kubernetes.</p>
 
+<p align="center">Cylinder works best with a coordinator, superagent, or captain that manages access for your workers, subagents, and remote agents.</p>
+
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="#the-apps">Apps</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#commands">Commands</a> ·
   <a href="#security-model-and-limits">Security</a> ·
@@ -48,6 +51,17 @@ You are asked only when your rules say so.
 > Agents are kept apart from cylinder's own keys only on NixOS boxes with the bundled module; on a Mac, the rules guide well-behaved agents but do not stop a hostile one.
 > Read [Security model and limits](#security-model-and-limits) before you rely on it.
 
+## The apps
+
+Review access requests, see active grants, and end access from the Cylinder menu bar app on Mac or the iPhone app.
+
+[Download Cylinder for Mac](https://github.com/tolgaerdonmez/cylinder/releases/latest) · **iPhone app coming soon to the App Store**
+
+<p align="center">
+  <img src="docs/assets/screens/cylinder-mac-panel.webp" width="388" alt="Cylinder Mac menu bar panel reviewing a request to change code and open a pull request">
+  <img src="docs/assets/screens/cylinder-iphone-deck.webp" width="271" alt="Cylinder iPhone approval deck with a pending request and Deny and Approve buttons">
+</p>
+
 ## The problem
 
 Coding agents need credentials: a GitHub token to push a branch and open a pull request, an API key for a deploy script, a kubeconfig to read logs.
@@ -68,7 +82,7 @@ Today there are two common answers, and both are bad:
 
 - **Modular.** Each kind of access comes from a provider: GitHub access is itself a built-in plugin, and Kubernetes kubeconfigs (view-only or owner-declared roles) and per-box SSH keys sit beside it. Installed plugins add commands, services and output filters, in any language that speaks the `cylinder-plugin/1` protocol (SDKs for Rust, TypeScript and Python); each is pinned by content hash and installed only with your approval. A plugin can also guard your box: `cy` asks it about every new request, and it can refuse or tighten one, never loosen it ([guide](docs/guide.md#guards-plugins-that-can-refuse)). And it can offer new kinds of permissions for other systems, such as a deploy session on a server: `cy` decides them like its own and has them taken back ([guide](docs/guide.md#kinds-plugins-that-offer-new-permissions)).
 
-- **Approve from your phone or Mac.** Pair a device, and requests that need you show up there; the box checks the device's signature itself, and the hub that carries it cannot approve anything. The apps are still in development ([guide](docs/guide.md#remote-approvals), [protocol](docs/approval-contract.md)).
+- **Approve from your phone or Mac.** Pair a device, and requests that need you show up there; the box checks the device's signature itself, and the hub that carries it cannot approve anything. See [remote approvals](docs/guide.md#remote-approvals) and the [approval protocol](docs/approval-contract.md).
 
 It also honors per-project policy and provisions remote boxes over SSH. The [guide](docs/guide.md) covers each.
 
