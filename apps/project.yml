@@ -4,6 +4,11 @@ name: CylinderApprover
 
 options:
   minimumXcodeGenVersion: 2.44.1
+  # Treat Icon Composer packages as single resources on the pinned XcodeGen.
+  fileTypes:
+    icon:
+      file: true
+      buildPhase: resources
   # Every setting is written down in Config/ and here: presets would override the signing settings.
   settingPresets: none
   createIntermediateGroups: true
@@ -36,6 +41,7 @@ targets:
     sources:
       - path: ApproverMac
         excludes: ["Info.plist", "*.entitlements"]
+      - path: Brand/AppIcon.icon
     settings:
       SDKROOT: macosx
       PRODUCT_BUNDLE_IDENTIFIER: $(APPROVER_BUNDLE_PREFIX).approver.mac
@@ -53,6 +59,7 @@ targets:
     sources:
       - path: ApproverIOS
         excludes: ["Info.plist", "*.entitlements"]
+      - path: Brand/AppIcon.icon
     settings:
       SDKROOT: iphoneos
       PRODUCT_BUNDLE_IDENTIFIER: $(APPROVER_BUNDLE_PREFIX).approver
