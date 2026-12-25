@@ -1,0 +1,102 @@
+name: Release validation
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-validation-${{ github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  nix-validation:
+    name: Nix (${{ matrix.check }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: Linux package and NixOS VM
+            os: ubuntu-latest
+            kvm: true
+            installables: .#default .#checks.x86_64-linux.linux-priv
+          - check: NixOS worker evaluation
+            os: ubuntu-latest
+            kvm: false
+            installables: .#checks.x86_64-linux.worker-not-orchestrator
+          - check: macOS package
+            os: macos-latest
+            kvm: false
+            installables: .#default
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Make room for the Nix store
+        if: matrix.kvm
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Enable KVM
+        if: matrix.kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: ${{ matrix.kvm && 'system-features = nixos-test benchmark big-parallel kvm' || '' }}
+      - name: Build and verify Nix targets
+        env:
+          INSTALLABLES: ${{ matrix.installables }}
+        # The Linux VM shares the package build and its sandboxed tests on this runner.
+        run: |
+          read -r -a targets <<< "$INSTALLABLES"
+          nix build -L --no-link "${targets[@]}"
+
+  macos-test:
+    name: Rust clippy and tests (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          cache: false
+          mise_toml: |
+            [tools]
+            bun = "1.4.2"
+            "aqua:getsops/sops" = "3.13.3"
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The Nix sandbox skips the keychain and code-signing tests. Run those here.
+      # Only skip the six tests that require runtime enforcement when SIP is disabled.
+      - name: Run workspace tests
+        run: |
+          sip=$(csrutil status)
+          printf '%s\n' "$sip"
+          if [[ "$sip" == 'System Integrity Protection status: disabled.' ]]; then
+            cargo test --locked --workspace -- \
+              --skip dyld_injection_is_blocked \
+              --skip an_updated_cy_waits_for_the_owner \
+              --skip the_approved_program_gets_its_secrets_only_over_the_pipe \
+              --skip a_hardened_cy_passes_its_own_check \
+              --skip an_unhardened_cy_refuses_and_doctor_reports_it \
+              --skip exec_refuses_a_stale_or_rolled_back_manifest
+          else
+            cargo test --locked --workspace
+          fi
