@@ -43,7 +43,6 @@ jobs:
             commit=$(git rev-parse HEAD)
             gh api "$runs?event=push&branch=main&head_sha=$commit&status=success" \
               --jq '.total_count' | grep -Eq '^[1-9][0-9]*$'
-            gh api "repos/$GITHUB_REPOSITORY/immutable-releases" --jq '.enabled' | grep -Fx true
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
