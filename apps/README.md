@@ -239,7 +239,7 @@ Choose "Paste a link" in the app, compare the six words, type `yes` in the hub's
 - **Notifications**: the permission is asked for after pairing. The text names the box and whether the request is strong, more only with "Show details" on. The one action is "Open", the same as a tap. No banner while the deck is on screen.
 - **Background refresh** is `<bundle id>.refresh`, asked for when the app leaves the screen and again in each refresh. On an iPhone, a debugger can start it: `_simulateLaunchForTaskWithIdentifier:`.
 - **Widget**: reloaded when a count, the nearest end or the pairing changes, and when the app leaves the screen.
-- **App icon**: `Assets.xcassets/AppIcon.appiconset`, each size as default, dark and tinted. Keep the single sizes: 1024 px is a different drawing, and its maze is unreadable on the phone.
+- **App icon**. Both app targets use `Brand/AppIcon.icon`. Open the package with Xcode’s Icon Composer to edit the hex frame, C and core as separate layers. Preview Default, Dark, Clear and Tinted on iOS and macOS. Xcode compiles the package and generates the platform icon resources.
 - **Push**: `AppDelegate` gets the token and the silent push that a request is over; a tap on a push opens its card. To see what a push does, without Apple and without a hub that pushes: `apps/scripts/ios-simulator.sh push <request id>`. The extension has no keys in a simulator, so there the generic text stays.
 
 ## Fake hub
