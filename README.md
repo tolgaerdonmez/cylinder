@@ -1,11 +1,10 @@
-<p align="center">
+<h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cylinder-dark.png">
-    <img src="docs/assets/cylinder-light.png" width="600" alt="cylinder">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/mark-on-dark.svg">
+    <img src="docs/assets/brand/mark-on-light.svg" width="56" height="56" alt="">
   </picture>
-</p>
-
-<h1 align="center">cylinder</h1>
+  cylinder
+</h1>
 
 <h3 align="center">Give your agents access, not your keys.</h3>
 
@@ -17,6 +16,10 @@
   <a href="#commands">Commands</a> ·
   <a href="#security-model-and-limits">Security</a> ·
   <a href="docs/guide.md">Guide</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/cylinder-dark.png" width="800" alt="Cylinder's 3D Kolon object">
 </p>
 
 cylinder is a command-line tool, `cy`, that stands between your coding agents and your credentials.
