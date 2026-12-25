@@ -1,10 +1,9 @@
-<h1 align="center">
+<p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/mark-on-dark.svg">
-    <img src="docs/assets/brand/mark-on-light.svg" width="56" height="56" alt="">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/logo-on-dark.svg">
+    <img src="docs/assets/brand/logo-on-light.svg" width="280" alt="cylinder">
   </picture>
-  cylinder
-</h1>
+</p>
 
 <h3 align="center">Give your agents access, not your keys.</h3>
 
