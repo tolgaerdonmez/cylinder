@@ -127,5 +127,5 @@ What went wrong and with which environment, once until something changes. Never 
 - [An answer from Apple is lost and the alert goes out twice] → same collapse id, so it replaces the first, and the extension makes it quiet.
 - [The silent push does not come: iOS holds it back, or the app was force-quit] → the notification stays until the app is opened; a tap says how the request ended.
 - [The phone is off the tailnet] → the generic text stays, and the app says why it cannot show the request.
-- [Focus modes hold the notification back like any other] → the owner can allow the app there. Time-sensitive notifications need another entitlement.
+- [Focus holds back ordinary alerts] → on iPhone, the service extension marks only new, verified, pending strong requests Time Sensitive. The APNs payload stays generic. If the check fails, the notification stays ordinary; if the request is already known or over, it stays quiet. iOS and the owner's Focus settings can still suppress the alert; verify both settings on a signed physical device.
 - [What only a real phone shows] → `apps/docs/manual-checks.md`.

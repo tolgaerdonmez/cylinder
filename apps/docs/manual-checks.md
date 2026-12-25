@@ -95,6 +95,7 @@ cy grant push-1 --profile try-strong --what "Try push" --why "First run"
 | Lock the phone, wait a minute, make a request. Note the seconds | One notification with a sound: "A strong request is waiting", "On <box>". No title, no agent's words. The badge counts it |
 | The same after ending the app in the app switcher, and after a night | The same. This is what push is for |
 | The same with a `word` request | "A request is waiting", "On <box>" |
+| Set a Focus that silences Cylinder but allows Time Sensitive notifications, then send a new strong request and a word request | Only the verified strong alert can interrupt. Turn off Time Sensitive notifications and repeat: neither interrupts. With the phone off the tailnet, the unverified generic alert is not elevated |
 | "Show details" on in the app's settings, then another request | Also cylinder's title. Never the agent's words |
 | Tap it on the lock screen, with the app closed and with it open on another page | The card of that request is on top. Nothing is approved |
 | Tailscale off on the phone, then a request | "cylinder", "A request is waiting": the text of the push itself. A tap opens the app, which says that Tailscale is off |

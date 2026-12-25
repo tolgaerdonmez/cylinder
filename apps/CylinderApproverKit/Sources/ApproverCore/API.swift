@@ -1411,6 +1411,8 @@ public struct PushArrival: Hashable, Sendable {
     public let badge: Int?
     /// No sound and no banner: the owner was told already, or the request ended before he was.
     public let isQuiet: Bool
+    /// Only a new, verified, pending strong request can be eligible for Time Sensitive delivery.
+    public let isTimeSensitive: Bool
 }
 
 /// For the notification service extension.
