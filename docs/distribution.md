@@ -16,7 +16,7 @@ The iPhone app is coming soon to the App Store.
 
 ## CLI and hub
 
-The Homebrew formula becomes available with the first complete desktop release. It installs `cy`, `cy-hub`, and the `cy-priv` helper together.
+The Homebrew formula installs `cy`, `cy-hub`, and the `cy-priv` helper together.
 
 ```sh
 brew tap tolgaerdonmez/cylinder
@@ -24,12 +24,11 @@ brew trust --formula tolgaerdonmez/cylinder/cylinder-cli
 brew install tolgaerdonmez/cylinder/cylinder-cli
 ```
 
-The complete release also includes `cylinder-cli-<version>-<target>.tar.gz` for macOS and GNU Linux on ARM64 and x86-64.
+Releases also include `cylinder-cli-<version>-<target>.tar.gz` for macOS and GNU Linux on ARM64 and x86-64.
 On Linux, use glibc 2.35 or later. Verify the archive, extract it, and install the three executables together in a directory on your PATH.
 Keep the helper at mode 0755. Use the [NixOS module](guide.md#linux-boxes-and-remote-boxes) for a separated Linux box.
 
-Until the prebuilt CLI is available, use `nix profile install github:tolgaerdonmez/cylinder` for the CLI, hub, and helper.
-From a checkout, use `cargo install --locked --path .` for the CLI and helper and `cargo install --locked --path crates/cylinder-hub` for the hub.
+Other ways to install: `nix profile install github:tolgaerdonmez/cylinder`; from a checkout, `cargo install --locked --path .` for the CLI and helper and `cargo install --locked --path crates/cylinder-hub` for the hub.
 On macOS, use the Nix build or run `scripts/sign-macos.sh "$(command -v cy)"` on your Cargo build before using the Keychain features.
 Install `git` and [sops](https://github.com/getsops/sops) 3.10 or later when setting up a box outside Homebrew.
 Follow the [setup walkthrough](setup.md) for box configuration and [hub setup](guide.md#remote-approvals) for running the service.
@@ -44,7 +43,7 @@ xcrun stapler validate Cylinder.app
 spctl --assess --type execute --verbose=2 Cylinder.app
 ```
 
-For complete releases, download `SHA256SUMS`, `SHA256SUMS.sigstore.json`, and your chosen artifact. Set `tag` and `asset` to the release tag and downloaded filename:
+Download `SHA256SUMS`, `SHA256SUMS.sigstore.json`, and your chosen artifact. Set `tag` and `asset` to the release tag and downloaded filename:
 
 ```sh
 repo=tolgaerdonmez/cylinder

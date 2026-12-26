@@ -47,7 +47,7 @@ An agent job asks for a grant; `cy` decides it against rules you wrote, gives th
 You are asked only when your rules say so.
 
 > [!NOTE]
-> cylinder is young (0.1.0) and runs on macOS and Linux.
+> cylinder is young (0.1.1) and runs on macOS and Linux.
 > Agents are kept apart from cylinder's own keys only on NixOS boxes with the bundled module; on a Mac, the rules guide well-behaved agents but do not stop a hostile one.
 > Read [Security model and limits](#security-model-and-limits) before you rely on it.
 
@@ -132,15 +132,17 @@ One token request, start to finish:
 
 ## Quick start
 
-Install the Mac app with Homebrew:
+Install the Mac app and the CLI with Homebrew:
 
 ```sh
 brew tap tolgaerdonmez/cylinder
 brew trust --cask tolgaerdonmez/cylinder/cylinder
 brew install --cask tolgaerdonmez/cylinder/cylinder
+brew trust --formula tolgaerdonmez/cylinder/cylinder-cli
+brew install tolgaerdonmez/cylinder/cylinder-cli
 ```
 
-The `cylinder-cli` Homebrew formula will ship with the first complete signed release and install `cy`, `cy-hub`, and the CLI helper. For now, install the CLI and hub with `nix profile install github:tolgaerdonmez/cylinder`.
+The `cylinder-cli` formula installs `cy`, `cy-hub`, and the `cy-priv` helper. The signed CLI archives are also on [GitHub Releases](https://github.com/tolgaerdonmez/cylinder/releases); Nix remains an alternative (`nix profile install github:tolgaerdonmez/cylinder`).
 
 [Install the CLI and hub](docs/distribution.md) · [Set up a box with your agent](docs/setup.md)
 
@@ -216,11 +218,10 @@ Planned:
 - `cy` setup for Linux without NixOS (users, sudo rules, config).
 - Isolating agent jobs from each other on Linux, and routing the remaining state-changing commands through `cy-priv`.
 - Real agent separation and a tamper-proof Keychain item on macOS.
-- Keeping delivered secret files off disk on macOS.
 - Per-program secret binding on Linux, and allowing only approved code to start a bound program.
 - A plugin sandbox.
-- Approvals in a pop-up on Linux too (macOS already uses a Touch ID prompt), and `cy axi audit` for agents.
-- The approver apps for iPhone and Mac, and notifications while they are closed.
+- Approvals in a pop-up on Linux too (macOS already uses a Touch ID prompt).
+- `cy axi audit` for agents.
 - A central audit server across boxes.
 
 ## Development
