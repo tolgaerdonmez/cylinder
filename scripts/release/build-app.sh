@@ -27,7 +27,10 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Con
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = "$prefix.approver.mac"
 test "$(/usr/libexec/PlistBuddy -c 'Print :ApproverKeychainGroup' "$app/Contents/Info.plist")" = "$group"
 exec_name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-for arch in arm64 x86_64; do lipo -verify_arch "$arch" "$app/Contents/MacOS/$exec_name"; done
+archs=$(lipo -archs "$app/Contents/MacOS/$exec_name")
+for arch in arm64 x86_64; do
+  case " $archs " in *" $arch "*) ;; *) echo "missing architecture $arch in $exec_name (have: $archs)" >&2; exit 1 ;; esac
+done
 
 # The Mac target currently links Swift packages statically. Assert that there
 # are no additional Mach-O members requiring their own signing step.
