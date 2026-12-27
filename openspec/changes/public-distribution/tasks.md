@@ -2,9 +2,9 @@
 
 ## 1. Clean baseline and release guardrails
 
-- [ ] 1.1 Rebase the implementation branch only after PR 44 (`plugin-kinds`), `decision-undo`, `apps-undo`, and the real-device `push-entitlement` fix are merged; verify `git log` contains their merge commits and the full required CI is green on the rebased SHA
+- [x] 1.1 Rebase the implementation branch only after PR 44 (`plugin-kinds`), `decision-undo`, `apps-undo`, and the real-device `push-entitlement` fix are merged; verify `git log` contains their merge commits and the full required CI is green on the rebased SHA
 - [ ] 1.2 **OWNER:** create protected `release`, `homebrew`, and `ios-testflight` environments and a `v*` tag ruleset; verify an unapproved test dispatch cannot read protected secrets or publish
-- [ ] 1.3 Add preflight version/SHA checks, gitleaks source/history scanning, `cargo deny check`, and `cargo audit` to the release tooling; verify injected version mismatch, secret fixture, and failing audit each stop before any signing/upload job
+- [x] 1.3 Add preflight version/SHA checks, gitleaks source/history scanning, `cargo deny check`, and `cargo audit` to the release tooling; verify injected version mismatch, secret fixture, and failing audit each stop before any signing/upload job
 
 ## 2. Rust and Nix public naming
 
@@ -33,24 +33,24 @@
 
 ## 6. Unsigned release assembly
 
-- [ ] 6.1 Implement locked four-target `cylinder-cli`/`cylinder-hub`/`cylinder-axi` builds and CLI archive packaging; verify every archive has the exact name, licences/notes, 0755 binaries, target architecture, version/offline-doctor smoke results, and GNU glibc 2.35 compatibility
-- [ ] 6.2 Implement per-platform `cy-axi bundle` archives and the source-only SDK/`office-hours` archive; verify direct-URL install/conformance passes for each available target, `tests/plugin_sources.rs` accepts every axi name, and no conformance/deployment sample enters the source archive
+- [x] 6.1 Implement locked four-target `cylinder-cli`/`cylinder-hub`/`cylinder-axi` builds and CLI archive packaging; verify every archive has the exact name, licences/notes, 0755 binaries, target architecture, version/offline-doctor smoke results, and GNU glibc 2.35 compatibility
+- [x] 6.2 Implement per-platform `cy-axi bundle` archives and the source-only SDK/`office-hours` archive; verify direct-URL install/conformance passes for each available target, `tests/plugin_sources.rs` accepts every axi name, and no conformance/deployment sample enters the source archive
 - [ ] 6.3 Implement sorted `SHA256SUMS` generation and artifact contract checks in `scripts/release/test-release.sh`; verify wrong tag/app/CLI versions, reused iOS build numbers, wrong architecture/mode, extra assets and modified bytes all fail before signing
 
 ## 7. Apple signing and local release rehearsal
 
-- [ ] 7.1 **OWNER:** create the CSR-backed exportable Developer ID Application identity and team App Store Connect API key, then store only their values in the protected release environment; verify a non-logging CI credential check sees the expected identity/team and no credential file is tracked
-- [ ] 7.2 Add `scripts/release/sign-macos.sh` with ephemeral-keychain support, timestamped hardened Developer ID signatures and all entitlement/Team ID/dylib/architecture checks; verify negative ad-hoc/debug-entitlement/non-system-dylib fixtures fail and every release Mach-O verifies
-- [ ] 7.3 Add idempotent `scripts/release/notarize-macos.sh` for exact-binary CLI/plugin zips with saved submission IDs/logs; verify Apple returns Accepted and the command log contains no attempt to staple a bare executable or zip
-- [ ] 7.4 Extend Mac release packaging for a universal Cylinder.app and signed DMG with `/Applications` link, app then DMG notarization/stapling; verify `lipo`, `codesign`, `stapler`, `spctl`, mounted-DMG contents and fresh quarantined launch all pass
+- [x] 7.1 **OWNER:** create the CSR-backed exportable Developer ID Application identity and team App Store Connect API key, then store only their values in the protected release environment; verify a non-logging CI credential check sees the expected identity/team and no credential file is tracked
+- [x] 7.2 Add `scripts/release/sign-macos.sh` with ephemeral-keychain support, timestamped hardened Developer ID signatures and all entitlement/Team ID/dylib/architecture checks; verify negative ad-hoc/debug-entitlement/non-system-dylib fixtures fail and every release Mach-O verifies
+- [x] 7.3 Add idempotent `scripts/release/notarize-macos.sh` for exact-binary CLI/plugin zips with saved submission IDs/logs; verify Apple returns Accepted and the command log contains no attempt to staple a bare executable or zip
+- [x] 7.4 Extend Mac release packaging for a universal Cylinder.app and signed DMG with `/Applications` link, app then DMG notarization/stapling; verify `lipo`, `codesign`, `stapler`, `spctl`, mounted-DMG contents and fresh quarantined launch all pass
 - [ ] 7.5 **OWNER-ASSISTED:** run the SIP-enabled first-install, same-team upgrade, downgrade/replacement, `cy keychain trust`, and app pairing matrix; verify `docs/distribution.md` and `apps/docs/manual-checks.md` record the observed behavior with no unverified prompt-free-update promise
 
 ## 8. GitHub Releases and Homebrew
 
-- [ ] 8.1 Add `release.yml` with `preflight`, matrix `rust-build`, `mac-sign`, `notarize-macos`, `plugin-and-source-artifacts`, `release`, and ordered `homebrew`; verify workflow tests and a nonpublishing rehearsal stop all publication after any failed dependency
-- [ ] 8.2 Add keyless Sigstore signing of `SHA256SUMS` and GitHub build provenance with least workflow permissions; verify public `cosign verify-blob`/`gh attestation verify` instructions pass for final assets and fail for tampering or the wrong workflow identity
-- [ ] 8.3 **OWNER:** create `tolgaerdonmez/homebrew-cylinder` and its least-scope tap token; add formula `cylinder-cli` and cask `cylinder` plus install/verify/update documentation; verify `brew audit --strict` and fresh install/upgrade/uninstall use released checksums without compiling
-- [ ] 8.4 **OWNER-APPROVED:** run the protected `vX.Y.Z` desktop release and tap update; verify the immutable GitHub Release contains every CLI/axi/SDK/DMG/checksum/signature asset and the tap installs those exact bytes on each available macOS/Linux architecture
+- [x] 8.1 Add `release.yml` with `preflight`, matrix `rust-build`, `mac-sign`, `notarize-macos`, `plugin-and-source-artifacts`, `release`, and ordered `homebrew`; verify workflow tests and a nonpublishing rehearsal stop all publication after any failed dependency
+- [x] 8.2 Add keyless Sigstore signing of `SHA256SUMS` and GitHub build provenance with least workflow permissions; verify public `cosign verify-blob`/`gh attestation verify` instructions pass for final assets and fail for tampering or the wrong workflow identity
+- [x] 8.3 **OWNER:** create `tolgaerdonmez/homebrew-cylinder` and its least-scope tap token; add formula `cylinder-cli` and cask `cylinder` plus install/verify/update documentation; verify `brew audit --strict` and fresh install/upgrade/uninstall use released checksums without compiling
+- [x] 8.4 **OWNER-APPROVED:** run the protected `vX.Y.Z` desktop release and tap update; verify the immutable GitHub Release contains every CLI/axi/SDK/DMG/checksum/signature asset and the tap installs those exact bytes on each available macOS/Linux architecture
 
 ## 9. iOS TestFlight and App Store
 
